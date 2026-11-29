@@ -1,0 +1,154 @@
+package source
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"quic-image/internal/media"
+	"quic-image/internal/media/scratch"
+)
+
+// Opener owns no resources. Each Open pins one archive or directory until Close.
+type Opener struct {
+	Scratch       *scratch.Store
+	PopplerBinDir string
+}
+
+// NewOpener uses shared extraction scratch and resolves Poppler in popplerDir
+// (or PATH if empty). Neither setting is required for the zero-value opener.
+func NewOpener(store *scratch.Store, popplerDir string) Opener {
+	return Opener{Scratch: store, PopplerBinDir: popplerDir}
+}
+
+func extension(name string) string {
+	name = strings.ToLower(name)
+	for _, ext := range []string{".tar.gz", ".tar.zst"} {
+		if strings.HasSuffix(name, ext) {
+			return ext
+		}
+	}
+	return path.Ext(name)
+}
+func archiveFormat(ext string) media.Format {
+	switch ext {
+	case ".zip", ".cbz":
+		return media.FormatZIP
+	case ".rar", ".cbr":
+		return media.FormatRAR
+	case ".7z", ".cb7":
+		return media.FormatSevenZip
+	case ".tar", ".tar.gz", ".tgz", ".tar.zst", ".tzst":
+		return media.FormatTAR
+	case ".pdf":
+		return media.FormatPDF
+	}
+	return ""
+}
+
+var _ media.SourceOpener = Opener{}
+
+func (o Opener) Open(root *os.Root, rel string, format media.Format) (media.MediaSource, error) {
+	if !(rel == "." && format == media.FormatFolder) && !visible(rel) {
+		return nil, errors.New("invalid source path")
+	}
+	switch format {
+	case media.FormatZIP:
+		return openZIP(root, rel)
+	case media.FormatRAR, media.FormatSevenZip, media.FormatTAR, media.FormatPDF:
+		return o.openArchive(root, rel, format)
+	case media.FormatFolder:
+		return openFolder(root, rel)
+	}
+	return nil, media.ErrUnsupportedFormat
+}
+
+func openRegular(root *os.Root, path string) (*os.File, error) {
+	f, err := root.OpenFile(path, os.O_RDONLY|nonblock, 0)
+	if err != nil {
+		return nil, err
+	}
+	s, err := f.Stat()
+	if err != nil || !s.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("not a regular file")
+	}
+	return f, nil
+}
+
+func (Opener) Discover(ctx context.Context, root *os.Root) ([]media.DiscoveredItem, error) {
+	var out []media.DiscoveredItem
+	dirs := []string{"."}
+	for len(dirs) > 0 {
+		dir := dirs[len(dirs)-1]
+		dirs = dirs[:len(dirs)-1]
+		title := path.Base(dir)
+		if dir == "." {
+			title = filepath.Base(root.Name())
+		}
+		item := media.DiscoveredItem{RelPath: dir, Title: title, Format: media.FormatFolder}
+		images := 0
+		err := readDir(ctx, root, dir, func(e os.DirEntry) error {
+			name := e.Name()
+			if !visible(name) {
+				return nil
+			}
+			rel := path.Join(dir, name)
+			if len(rel) > 4096 {
+				return nil
+			}
+			if e.IsDir() {
+				dirs = append(dirs, rel)
+				return nil
+			}
+			ext := extension(name)
+			format := archiveFormat(ext)
+			archive := format != ""
+			if !e.Type().IsRegular() || !archive && !imageName(name) {
+				return nil
+			}
+			st, err := root.Lstat(rel)
+			if err != nil {
+				return err
+			}
+			if !st.Mode().IsRegular() {
+				return nil
+			}
+			if archive {
+				out = append(out, media.DiscoveredItem{RelPath: rel, Title: name[:len(name)-len(ext)], Format: format, SizeBytes: st.Size(), ModTimeUnixNS: st.ModTime().UnixNano()})
+			} else {
+				// Avoid reporting folders containing only misnamed non-image files.
+				f, err := openRegular(root, rel)
+				if err != nil {
+					return err
+				}
+				var header [12]byte
+				n, err := io.ReadFull(f, header[:])
+				f.Close()
+				if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+					return err
+				}
+				if sniff(header[:n]) == "" {
+					return nil
+				}
+				images++
+				item.SizeBytes += st.Size()
+				item.ModTimeUnixNS = max(item.ModTimeUnixNS, st.ModTime().UnixNano())
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if images > 0 {
+			out = append(out, item)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return NaturalLess(out[i].RelPath, out[j].RelPath) })
+	return out, nil
+}

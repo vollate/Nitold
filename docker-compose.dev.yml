@@ -1,0 +1,35 @@
+# Standalone dev stack, not an override for the production manifest.
+name: quic-image-dev
+services:
+  postgres:
+    image: docker.io/library/postgres:latest
+    environment:
+      POSTGRES_DB: quic_image
+      POSTGRES_PASSWORD: qi_dev_admin
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./build/dev/init-roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro,Z
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "quic_image"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: docker.io/library/redis:latest
+    command: [redis-server, /etc/redis/redis.conf]
+    ports:
+      - "127.0.0.1:63799:6379"
+    volumes:
+      - ./build/dev/redis.conf:/etc/redis/redis.conf:ro,Z
+    tmpfs: [/data]
+    # Allow allocator/connection overhead above Redis's 256mb data budget.
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  pgdata:

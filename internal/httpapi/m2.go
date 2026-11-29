@@ -1,0 +1,102 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"quic-image/internal/auth"
+	"quic-image/internal/authz"
+)
+
+// scoped resolves the policy once, using primary authorization for mutations.
+// Collection endpoints have a nil id; malformed resource IDs never reach services.
+type scope struct {
+	context.Context
+	user, id uuid.UUID
+	policy   *authz.UserPolicy
+}
+type scopedEndpoint func(scope, http.ResponseWriter, *http.Request) error
+
+func (a *API) scoped(fn scopedEndpoint) http.HandlerFunc {
+	return handle(func(w http.ResponseWriter, r *http.Request) error {
+		p, err := a.policy(r)
+		if err != nil {
+			return err
+		}
+		s := scope{Context: r.Context(), user: p.UserID, policy: p}
+		if chi.URLParam(r, "id") != "" {
+			s.id, err = pathID(r)
+			if err != nil {
+				return err
+			}
+		}
+		return fn(s, w, r)
+	})
+}
+func pagination(r *http.Request) (limit, offset int, err error) {
+	limit = 100
+	q := r.URL.Query()
+	if q.Has("limit") {
+		limit, err = strconv.Atoi(q.Get("limit"))
+		if err != nil || limit < 1 || limit > 100 {
+			return 0, 0, auth.ErrInvalidInput
+		}
+	}
+	if q.Has("offset") {
+		offset, err = strconv.Atoi(q.Get("offset"))
+		if err != nil || offset < 0 {
+			return 0, 0, auth.ErrInvalidInput
+		}
+	}
+	return
+}
+func reply(w http.ResponseWriter, status int, v any, err error) error {
+	if err != nil {
+		return err
+	}
+	if status == 204 {
+		w.WriteHeader(status)
+	} else {
+		respond(w, status, v)
+	}
+	return nil
+}
+func (a *API) catalogChanged(ctx context.Context) {
+	a.Cache.InvalidateAllPolicies()
+	_ = a.Redis.Delete(context.WithoutCancel(ctx), a.Redis.LabelsDictKey())
+}
+func (a *API) m2Reads(r chi.Router) {
+	r.Get("/jobs", a.scoped(a.listJobs))
+	r.Get("/jobs/{id}", a.scoped(a.oneJob))
+	r.Get("/jobs/{id}/events", a.scoped(a.events))
+	r.Get("/categories", a.scoped(a.listCategories))
+	r.Get("/categories/{id}/archives", a.scoped(a.categoryPage))
+	r.Get("/me/favorites", a.scoped(a.favorites))
+	r.Get("/me/bookmarks", a.scoped(a.allBookmarks))
+	r.Get("/me/preferences", a.scoped(a.preferences))
+	r.Get("/archives/{id}/bookmarks", a.scoped(a.bookmarks))
+	r.Get("/archives/{id}/note", a.scoped(a.note))
+	r.Get("/archives/{id}/reader-settings", a.scoped(a.readerSettings))
+}
+func (a *API) m2Writes(r chi.Router) {
+	r.Post("/libraries/{id}/scan-jobs", a.scoped(a.enqueueScan))
+	r.Post("/jobs/{id}/cancel", a.scoped(a.oneJob))
+	r.Post("/categories", a.scoped(a.createCategory))
+	r.Patch("/categories/{id}", a.scoped(a.updateCategory))
+	r.Delete("/categories/{id}", a.scoped(a.deleteCategory))
+	r.Post("/categories/{id}/archives", a.scoped(a.editMembers))
+	r.Put("/categories/{id}/order", a.scoped(a.editMembers))
+	r.Delete("/categories/{id}/archives/{archiveId}", a.scoped(a.removeMember))
+	r.Put("/archives/{id}/favorite", a.scoped(a.favorite))
+	r.Delete("/archives/{id}/favorite", a.scoped(a.favorite))
+	r.Post("/archives/{id}/bookmarks", a.scoped(a.bookmarks))
+	r.Delete("/bookmarks/{id}", a.scoped(a.deleteBookmark))
+	r.Put("/archives/{id}/note", a.scoped(a.note))
+	r.Delete("/archives/{id}/note", a.scoped(a.note))
+	r.Put("/me/preferences", a.scoped(a.preferences))
+	r.Put("/archives/{id}/reader-settings", a.scoped(a.readerSettings))
+}

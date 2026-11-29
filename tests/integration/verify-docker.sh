@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Disposable M0 + M1 + M2 acceptance run. Requires Docker/Podman, the two cached images,
+# Go, host PostgreSQL binaries, and free loopback ports (override QI_PG_PORT/QI_REDIS_PORT).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+pgport=${QI_PG_PORT:-54349}
+redisport=${QI_REDIS_PORT:-63809}
+work=$(mktemp -d)
+pg=''; redis=''
+cleanup() {
+    if [[ -n $redis ]]; then docker rm -f -v "$redis"; fi
+    if [[ -n $pg ]]; then docker rm -f -v "$pg"; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+go mod tidy
+go vet ./...
+go build ./...
+# Track created IDs (not names); even a failed port bind is cleaned up.
+cp build/dev/init-roles.sql build/dev/redis.conf "$work/"
+pg=$(docker create --pull=never -p "127.0.0.1:$pgport:5432" \
+    -e POSTGRES_PASSWORD=qi_dev_admin -e POSTGRES_DB=quic_image \
+    -v "$work/init-roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro,Z" \
+    docker.io/library/postgres:latest)
+redis=$(docker create --pull=never -p "127.0.0.1:$redisport:6379" \
+    -v "$work/redis.conf:/etc/redis/redis.conf:ro,Z" \
+    docker.io/library/redis:latest redis-server /etc/redis/redis.conf)
+docker start "$pg" "$redis"
+for ((i=0; i<60; ++i)); do
+    if docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres; then break; fi
+    sleep 1
+done
+docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres
+docker exec "$redis" redis-cli ping | grep -x PONG
+export DATABASE_URL="postgres://qi_app_login:qi_dev_app@127.0.0.1:$pgport/quic_image?sslmode=disable"
+export MIGRATOR_DATABASE_URL="postgres://postgres:qi_dev_admin@127.0.0.1:$pgport/quic_image?sslmode=disable"
+export REDIS_URL="redis://127.0.0.1:$redisport/0"
+export QI_TEST_DATABASE_URL="$MIGRATOR_DATABASE_URL" QI_TEST_APP_DATABASE_URL="$DATABASE_URL" QI_TEST_REDIS_URL="$REDIS_URL"
+go build -o "$work/quic-image" ./cmd/quic-image
+"$work/quic-image" migrate
+"$work/quic-image" admin bootstrap --login smoke --name Smoke --password qi_dev_smoke
+docker exec "$pg" createdb -U postgres qi_baseline
+MIGRATOR_DATABASE_URL="${MIGRATOR_DATABASE_URL/quic_image/qi_baseline}" "$work/quic-image" migrate
+docker exec -i "$pg" psql -X -v ON_ERROR_STOP=1 -U postgres -d qi_baseline < tests/sql/verify_baseline.sql
+export QI_TEST_APP_BIN="$work/quic-image" QI_TEST_MEDIA_WORKER="$work/qi-media-worker" QI_M1_TEST_PG=1 QI_M2_TEST_PG=1 QI_LRR_TEST_REDIS=1
+go build -race -o "$QI_TEST_MEDIA_WORKER" ./cmd/qi-media-worker
+# Exercise the real embedded UI when the local web toolchain is available.
+# QI_TEST_BROWSER=1 forces it (missing dependencies then fail the run).
+if [[ -z ${QI_TEST_BROWSER+x} && -d web/node_modules/playwright-core ]] && command -v "${CHROME_BIN:-google-chrome}" >/dev/null; then
+    export QI_TEST_BROWSER=1
+fi
+go test -race -v -count=1 ./...

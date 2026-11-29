@@ -1,0 +1,298 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api, admin } from '../api/client'
+import { JobMonitor } from './Jobs'
+import type { AdminLibrary, JobDTO, Scan } from '../api/types'
+import { useI18n } from '../i18n'
+import { ErrorBox, Loading, useRequiredFieldMessages } from '../ui'
+import {
+  Form,
+  SubjectSelect,
+  subject,
+  useActions,
+  useDirectory,
+  useLibraries,
+  val,
+  who,
+} from './shared'
+
+function ScanTools({ id }: { id: string }) {
+  const { t } = useI18n()
+  const [report, setReport] = useState<Scan>(),
+    [job, setJob] = useState<JobDTO>(),
+    { busy, run, feedback } = useActions()
+  return (
+    <div className="scan">
+      <div className="actions">
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              setJob((await api.startScanJob(id)).job)
+              setReport(undefined)
+            }, 'libraries.scanSubmitted')
+          }
+        >
+          {t('libraries.startScan')}
+        </button>
+        <button
+          disabled={busy}
+          onClick={() => run(async () => setReport(await api.scan(id)), 'libraries.scanComplete')}
+        >
+          {t(busy ? 'libraries.scanning' : 'libraries.scanNow')}
+        </button>
+        <Link className="button" to={'/?' + new URLSearchParams({ library_id: id, q: 'untag' })}>
+          {t('libraries.organize')} →
+        </Link>
+      </div>
+      {feedback}
+      {job && <JobMonitor key={job.id} initial={job} />}
+      {report && (
+        <div className="scan-report" role="status">
+          <b>{t('libraries.summary')}</b>
+          <p>
+            {t('libraries.counts', {
+              discovered: report.discovered,
+              created: report.created,
+              updated: report.updated,
+              skipped: report.skipped,
+              failed: report.failed,
+            })}
+          </p>
+          {report.errors?.length > 0 && (
+            <details>
+              <summary>{t('libraries.errors')}</summary>
+              <ul>
+                {report.errors.map((e, i) => (
+                  <li key={i}>{e}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+export function ManagerLibraries() {
+  const { t } = useI18n()
+  const libs = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
+  if (libs.error) return <ErrorBox error={libs.error} retry={libs.refetch} />
+  if (!libs.data) return <Loading />
+  const managed = libs.data.items.filter((l) => l.can_manage)
+  return (
+    <div className="stack">
+      {managed.map((l) => (
+        <section className="panel" key={l.id}>
+          <h2>{l.name}</h2>
+          <p>
+            {t('browser.count', { count: l.archive_count })} · {l.root_path || t('libraries.root')}
+          </p>
+          <ScanTools id={l.id} />
+        </section>
+      ))}
+      {!managed.length && <div className="empty">{t('libraries.empty')}</div>}
+    </div>
+  )
+}
+function LibraryFields({ library }: { library?: AdminLibrary }) {
+  const { t } = useI18n()
+  return (
+    <>
+      <div className="form-grid">
+        <label>
+          {t('common.name')}
+          <input name="name" defaultValue={library?.name} required />
+        </label>
+        <label>
+          {t('libraries.path')}
+          <input
+            name="root_path"
+            defaultValue={library?.root_path}
+            placeholder={t('libraries.pathHint')}
+          />
+        </label>
+      </div>
+      <label className="check">
+        <input
+          type="checkbox"
+          name="visible"
+          defaultChecked={library?.default_label_visible ?? true}
+        />
+        {t('libraries.visible')}
+      </label>
+    </>
+  )
+}
+
+function LibraryActions({ library }: { library: AdminLibrary }) {
+  const { t } = useI18n()
+  const fieldMessages = useRequiredFieldMessages()
+  const client = useQueryClient()
+  const [mode, setMode] = useState<'edit' | 'delete' | null>(null)
+  async function refresh() {
+    await Promise.all(
+      [['admin', 'libraries'], ['libraries'], ['archives'], ['labels'], ['categories']].map(
+        (queryKey) => client.invalidateQueries({ queryKey }),
+      ),
+    )
+    setMode(null)
+  }
+  const update = useMutation({
+    mutationFn: (data: FormData) =>
+      admin.updateLibrary(library.id, {
+        name: val(data, 'name'),
+        root_path: val(data, 'root_path'),
+        default_label_visible: data.has('visible'),
+      }),
+    onSuccess: refresh,
+  })
+  const remove = useMutation({
+    mutationFn: () => admin.deleteLibrary(library.id),
+    onSuccess: refresh,
+  })
+  function cancel() {
+    setMode(null)
+    update.reset()
+    remove.reset()
+  }
+  if (mode === 'edit')
+    return (
+      <form
+        {...fieldMessages}
+        onSubmit={(e) => {
+          e.preventDefault()
+          update.mutate(new FormData(e.currentTarget))
+        }}
+      >
+        <fieldset disabled={update.isPending} className="panel stack">
+          <LibraryFields library={library} />
+          {update.error && <ErrorBox error={update.error} />}
+          <div className="actions">
+            <button className="primary" type="submit">
+              {t('common.save')}
+            </button>
+            <button type="button" onClick={cancel}>
+              {t('common.cancel')}
+            </button>
+          </div>
+        </fieldset>
+      </form>
+    )
+  if (mode === 'delete')
+    return (
+      <fieldset className="alert" disabled={remove.isPending}>
+        <h3>{t('libraries.deleteTitle', { name: library.name })}</h3>
+        <p>{t('libraries.deleteRecords')}</p>
+        <p>
+          <strong>{t('libraries.deleteFilesSafe')}</strong>
+        </p>
+        {remove.error && <ErrorBox error={remove.error} />}
+        <div className="actions">
+          <button type="button" className="danger" onClick={() => remove.mutate()}>
+            {t('libraries.confirmDelete')}
+          </button>
+          <button type="button" onClick={cancel}>
+            {t('common.cancel')}
+          </button>
+        </div>
+      </fieldset>
+    )
+  return (
+    <div className="actions">
+      <button type="button" onClick={() => setMode('edit')}>
+        {t('common.editRename')}
+      </button>
+      <button type="button" className="danger" onClick={() => setMode('delete')}>
+        {t('common.delete')}
+      </button>
+    </div>
+  )
+}
+
+export function AdminLibraries() {
+  const { t } = useI18n()
+  const libs = useLibraries(),
+    { users, groups } = useDirectory(),
+    { run, busy, feedback } = useActions()
+  const error = libs.error || users.error || groups.error
+  if (error)
+    return (
+      <ErrorBox
+        error={error}
+        retry={() => {
+          void libs.refetch()
+          void users.refetch()
+          void groups.refetch()
+        }}
+      />
+    )
+  if (!libs.data || !users.data || !groups.data) return <Loading />
+  const us = users.data.items,
+    gs = groups.data.items
+  return (
+    <>
+      {feedback}
+      <fieldset disabled={busy} className="stack">
+        <Form
+          title={t('libraries.create')}
+          action={t('libraries.create')}
+          submit={(d) =>
+            run(() =>
+              admin.createLibrary({
+                name: val(d, 'name'),
+                root_path: val(d, 'root_path') || undefined,
+                default_label_visible: d.has('visible'),
+              }),
+            )
+          }
+        >
+          <LibraryFields />
+        </Form>
+        {libs.data.items.map((l) => (
+          <section key={l.id} className="panel">
+            <div className="eyebrow">{t('libraries.kicker')}</div>
+            <h2>{l.name}</h2>
+            <p className="mono">
+              {l.root_path || t('libraries.root')} ·{' '}
+              {t(l.default_label_visible ? 'libraries.visible' : 'libraries.hidden')}
+            </p>
+            <LibraryActions library={l} />
+            <ScanTools id={l.id} />
+            <details>
+              <summary>{t('libraries.grants', { count: l.grants?.length || 0 })}</summary>
+              <ul className="rows">
+                {(l.grants || []).map((g) => (
+                  <li key={g.id}>
+                    <span>
+                      {who(g, us, gs, t)} ·{' '}
+                      {t(g.can_manage ? 'libraries.canManage' : 'libraries.canRead')}
+                    </span>
+                    <button className="danger" onClick={() => run(() => admin.revoke(l.id, g.id))}>
+                      {t('libraries.revoke')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <Form
+                title={t('libraries.grantForm')}
+                action={t('libraries.grant')}
+                submit={(d) =>
+                  run(() => admin.grant(l.id, { ...subject(d), can_manage: d.has('manage') }))
+                }
+              >
+                <SubjectSelect users={us} groups={gs} />
+                <label className="check">
+                  <input type="checkbox" name="manage" />
+                  {t('libraries.allowManage')}
+                </label>
+              </Form>
+            </details>
+          </section>
+        ))}
+      </fieldset>
+    </>
+  )
+}

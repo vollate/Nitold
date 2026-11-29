@@ -1,0 +1,74 @@
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { formatApiError, useI18n } from './i18n'
+
+export function Brand() {
+  const { t } = useI18n()
+  return (
+    <Link className="brand" to="/" aria-label={t('shell.home')}>
+      <span className="brand-mark" aria-hidden>
+        Q
+      </span>{' '}
+      Quic-Image
+    </Link>
+  )
+}
+export function ErrorBox({ error, retry }: { error: unknown; retry?: () => void }) {
+  const { t } = useI18n()
+  return (
+    <div className="alert" role="alert">
+      {formatApiError(error, t)} {retry && <button onClick={retry}>{t('common.retry')}</button>}
+    </div>
+  )
+}
+export function Loading({ children }: { children?: ReactNode }) {
+  const { t } = useI18n()
+  return (
+    <div className="notice" role="status">
+      <span className="pulse" />
+      {children ?? t('common.loading')}
+    </div>
+  )
+}
+// Keep native constraint validation and focus behavior while using the selected UI language.
+export function useRequiredFieldMessages() {
+  const { t } = useI18n()
+  return {
+    onInvalidCapture({ target }: FormEvent<HTMLFormElement>) {
+      if (
+        (target instanceof HTMLInputElement || target instanceof HTMLSelectElement) &&
+        target.validity.valueMissing
+      )
+        target.setCustomValidity(t('common.requiredField'))
+    },
+    onInput({ target }: FormEvent<HTMLFormElement>) {
+      if (target instanceof HTMLInputElement || target instanceof HTMLSelectElement)
+        target.setCustomValidity('')
+    },
+  }
+}
+export function Heading({
+  kicker,
+  title,
+  children,
+}: {
+  kicker: string
+  title: string
+  children?: ReactNode
+}) {
+  return (
+    <div className="heading">
+      <div className="eyebrow">{kicker}</div>
+      <h1>{title}</h1>
+      {children && <p>{children}</p>}
+    </div>
+  )
+}
+export function useDebounce<T>(value: T, delay: number) {
+  const [v, set] = useState(value)
+  useEffect(() => {
+    const t = setTimeout(() => set(value), delay)
+    return () => clearTimeout(t)
+  }, [value, delay])
+  return v
+}

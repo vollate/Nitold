@@ -1,0 +1,39 @@
+# Local deployment inputs, secrets, and runtime data
+/.env
+/.env.*
+!/.env.example
+/secrets/
+/library/
+/cache/
+/scratch/
+/data/
+/tmp/
+
+# Go build, test, and coverage artifacts
+/bin/
+/quic-image
+/qi-media-worker
+/qi-plugin-runner
+*.test
+*.out
+/coverage.out
+/coverage.html
+
+# Frontend dependencies and tool caches (keep web/dist/ for Go embed.FS)
+node_modules/
+.pnpm-store/
+web/.vite/
+*.tsbuildinfo
+
+# Logs and local temporary files
+*.log
+*.tmp
+
+# OS and editor metadata
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

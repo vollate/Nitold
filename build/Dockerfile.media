@@ -1,0 +1,55 @@
+# bindings-check can be built independently of the worker CLI:
+# docker build --target bindings-check -f build/Dockerfile.media .
+FROM docker.io/library/golang:1.24.13-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac AS native
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    meson ninja-build pkg-config libglib2.0-dev libgirepository1.0-dev \
+    libexpat1-dev zlib1g-dev libjpeg-dev libpng-dev libwebp-dev libheif-dev \
+    libexif-dev liblcms2-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN curl -fsSLo vips.tar.xz https://github.com/libvips/libvips/releases/download/v8.18.1/vips-8.18.1.tar.xz && \
+    echo '3a0d641175013df712a348d5c528e5f0b46fcbfa4b00b30fcf228c631ffee485  vips.tar.xz' | sha256sum -c - && \
+    tar -xf vips.tar.xz && meson setup out vips-8.18.1 --prefix=/opt/vips --libdir=lib \
+      --buildtype=release --wrap-mode=nofallback -Dauto_features=disabled \
+      -Dmodules=disabled -Dcplusplus=false -Dexamples=false -Dintrospection=enabled \
+      -Djpeg=enabled -Dpng=enabled -Dwebp=enabled -Dheif=enabled -Dnsgif=true \
+      -Dexif=enabled -Dlcms=enabled -Dzlib=enabled \
+      -Drsvg=disabled -Dpoppler=disabled -Dpdfium=disabled -Dmagick=disabled \
+      -Dppm=false -Danalyze=false -Dradiance=false && \
+    meson compile -C out -j 4 && meson install -C out
+ENV PKG_CONFIG_PATH=/opt/vips/lib/pkgconfig LD_LIBRARY_PATH=/opt/vips/lib CGO_ENABLED=1
+RUN go install github.com/cshum/vipsgen/v2/cmd/vipsgen@v2.1.3
+
+FROM native AS bindings-check
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN set -eu; dir=internal/media/vips; mkdir -p "$dir"; vipsgen -out "$dir"; \
+    for file in "$dir"/*.go "$dir"/*.c; do \
+      if grep -q '^//go:build ' "$file"; then \
+        sed -i 's@^//go:build \(.*\)@//go:build libvips \&\& cgo \&\& (\1)@' "$file"; \
+      else sed -i '1i//go:build libvips \&\& cgo\n' "$file"; fi; \
+    done; \
+    for loader in Jpeg Png Webp Gif Heif; do grep -q "func New${loader}loadSource(" "$dir/image.go"; done; \
+    if grep -E 'func New(Svg|Pdf|Magick)load' "$dir/image.go"; then exit 1; fi
+COPY internal/media/vips ./internal/media/vips
+RUN go build -mod=readonly -tags "libvips cgo" ./internal/media/vips
+
+FROM bindings-check AS builder
+RUN go mod download
+COPY migrations ./migrations
+COPY internal ./internal
+COPY cmd/qi-media-worker ./cmd/qi-media-worker
+RUN go build -mod=readonly -tags "libvips cgo" -trimpath -o /out/qi-media-worker ./cmd/qi-media-worker
+
+FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# Poppler is a separate executable, never a libvips loader. No compiler or
+# stock Debian libvips (and hence no extra loader modules) in the worker.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    poppler-utils libglib2.0-0 libexpat1 zlib1g libjpeg62-turbo libpng16-16 \
+    libwebp7 libwebpmux3 libwebpdemux2 libheif1 libexif12 liblcms2-2 && \
+    rm -rf /var/lib/apt/lists/* && install -d -o 10001 -g 10001 /cache /scratch /run/qi-media
+COPY --from=native /opt/vips/lib/libvips.so.* /opt/vips/lib/
+COPY --from=builder /out/qi-media-worker /usr/local/bin/qi-media-worker
+ENV LD_LIBRARY_PATH=/opt/vips/lib VIPS_CONCURRENCY=1
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/qi-media-worker"]
+CMD ["supervise"]
