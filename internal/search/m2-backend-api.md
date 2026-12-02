@@ -11,10 +11,25 @@ reader := personal.NewService(pool, loader)
 - For a dynamic category, parse the DSL and serialize `AST.Root` (not the M1 compatibility field `Terms`). The schema version is 1. An empty query matches every readable archive **in the category's library**. A name matching several visible categories matches the union of their members; use a UUID to select just one. Stored queries may not reference any category.
 - All category and personal service calls require an authenticated actor. Pass the current read policy; writes reload policy from the primary. Shared/global categories must be enabled for lists/search. The baseline RLS update policy requires `owner_user_id` of a shared row to equal its metadata editor on update; personal ownership never changes. `List` computes `ArchiveCount` for its caller.
 - Notes, preferences, and per-archive reader settings: `expectedRowVersion=0` means create only; a positive version means update exactly that row version. Missing settings read as `{}` with version 0. Missing notes return `pgx.ErrNoRows`. Duplicate bookmarks return `personal.ErrVersionConflict`.
-- HTTP mapping: `pgx.ErrNoRows` → 404, `categories.ErrVersionConflict` and `personal.ErrVersionConflict` → 409. New errors `search.ErrInvalidCursor` and `categories.ErrInvalidInput` → 400; existing `search.ErrInvalidQuery`, `search.ErrInvalidOptions`, `personal.ErrInvalidInput`, `catalog.ErrInvalidInput` (autocomplete) remain 400. No routes or app wiring changed here.
+- HTTP mapping: `pgx.ErrNoRows` → 404, `categories.ErrVersionConflict` and `personal.ErrVersionConflict` → 409. New errors `search.ErrInvalidCursor` and `categories.ErrInvalidInput` → 400; existing `search.ErrInvalidQuery`, `search.ErrInvalidOptions`, `personal.ErrInvalidInput`, `catalog.ErrInvalidInput` (autocomplete) remain 400. See the batch route contracts below.
 - `catalog.ArchiveSummary` adds `IsFavorite bool` (`json:"is_favorite"`). `readmodel.SummaryColumns` includes `readmodel.IsFavorite` under the same user transaction as other personal fields.
 
-## Exact Go declarations
+## Search and batch selection
+
+- Outside quotes, commas and spaces are AND separators; a leading, doubled or trailing comma is invalid. `-(...)` negates a group. For example: `"parody:touhou project"$, -(rating:r18 OR pages:>50)`.
+- Exact label matching is the default; `$` makes it explicit. `*` matches any sequence and `?` matches one character (never combine wildcards with an exact suffix). A whole quoted term without the suffix is still a phrase. `pages:` and `read:` compare the page count and the caller's current page on the active revision (zero if unset), respectively. Use `=`, `>`, `>=`, `<`, `<=` or just the integer for equality.
+- Dynamic categories return `query_text` derived from the v1 `query_ast` (omitted for match-all). Save edits using the existing `query` input. `search.FormatExpr` may use `+"..."` for literal Text and `*"..."` for literal Label keys/patterns where the old tree would otherwise be reinterpreted by the current parser.
+- All routes below are relative to `/api/v1`, use the authenticated CSRF-protected route group, and require `archive_ids` (1–200 distinct non-nil UUIDs). A batch write is all-or-nothing. `updated` counts selected archives set to the requested state, including no-ops.
+
+| Method and route | Additional JSON fields | Success response |
+| --- | --- | --- |
+| POST `categories/{id}/archives/remove` | — | `{"removed":n}` (actual deletions) |
+| POST `categories/memberships` | — | `{"counts":{"category-uuid":n}}` (nonzero counts, visible static categories and readable archives only) |
+| POST `archives/batch-labels` | `add_labels`, `remove_labels` (up to 50 each; removals first) | `{"updated":n}` |
+| PUT `archives/batch-favorite` | `is_favorite` (required boolean) | `{"updated":n}` |
+| PUT `archives/batch-read-status` | `read_status` (`unread`, `in_progress`, `read`) | `{"updated":n}` |
+
+## Baseline Go declarations
 
 The following `go doc -all` excerpts include M1 API retained for compatibility.
 
@@ -34,7 +49,7 @@ var ErrInvalidQuery = errors.New("invalid search query")
 FUNCTIONS
 
 func CompileExpr(expr Expr, start int) (authz.CompiledFilter, error)
-    CompileExpr produces a parameterized predicate for aliases a,r,s.
+    CompileExpr produces a parameterized predicate for aliases a,r,s,p.
     It does not grant access: callers MUST also apply BuildArchiveSQL.
     Category references require transaction-scoped resolution and are disallowed
     in stored queries.

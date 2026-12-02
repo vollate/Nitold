@@ -292,7 +292,12 @@ func TestM1E2E(t *testing.T) {
 			t.Fatal("original page mismatch", n)
 		}
 	}
-	_, raw := h.fetch(download, reader, 200, "")
+	rawHeaders, raw := h.fetch(download, reader, 200, "")
+	rawTag := rawHeaders.Get("ETag")
+	if rawTag == "" {
+		t.Fatal("missing raw archive ETag")
+	}
+	h.fetch(download, session{}, 401, rawTag)
 	if !bytes.Equal(raw, zipBytes) {
 		t.Fatal("not the raw CBZ")
 	}
@@ -359,6 +364,7 @@ func TestM1E2E(t *testing.T) {
 		}
 	}
 	h.fetch(folderPage, reader, 404, "")
+	h.fetch(download, reader, 404, rawTag)
 	changed, _ := h.call("PATCH", "/api/v1/admin/users/"+users["user"]+"/role", 200, obj{"role": "manager"}, boss, h.origin)
 	assertFields(t, changed, obj{"role": "manager", "login": "user"})
 }

@@ -113,7 +113,7 @@ func query(p authz.UserPolicy, o Options, expr Expr, after *cursor, resolve reso
 	// matched defines the ACL-filtered total before the seek. Hydrate only
 	// page-sized results, retaining the DB's exact sort values for the next seek.
 	sql := `WITH matched AS MATERIALIZED (
- SELECT a.id,` + sort.column + ` AS sort_key FROM qi.archives a ` + readmodel.RevisionJoin + readmodel.StateJoin + `
+ SELECT a.id,` + sort.column + ` AS sort_key FROM qi.archives a ` + readmodel.RevisionJoin + readmodel.StateJoin + readmodel.ProgressJoin + `
  WHERE ` + f.SQL + ` AND ` + cond.SQL + `), page AS (
  SELECT * FROM matched ` + seek + ` ORDER BY ` + order + ` LIMIT (` + bind(pageSize(o)) + `::integer+1) OFFSET ` + bind(o.Offset) + `)
  SELECT (SELECT count(*) FROM matched),coalesce(jsonb_agg(to_jsonb(item)-'sort_key' ORDER BY ` + order + `),'[]'),

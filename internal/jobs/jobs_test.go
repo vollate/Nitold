@@ -136,7 +136,18 @@ func TestQueue(t *testing.T) {
 	if d || replacement.ID == j.ID {
 		t.Fatal(replacement)
 	}
+	retryJob, err := s.Claim(ctx, worker, time.Minute)
+	check(err)
+	if retryJob == nil || retryJob.ID != replacement.ID {
+		t.Fatal(retryJob)
+	}
 	check(s.Cancel(ctx, replacement.ID))
+	check(s.Fail(ctx, replacement.ID, worker, retryJob.LeaseToken, "handler_failed", 0))
+	cancelledJob, err := s.Get(ctx, replacement.ID)
+	check(err)
+	if cancelledJob.Status != "cancelled" || cancelledJob.ErrorCode != nil {
+		t.Fatal(cancelledJob)
+	}
 	next, err = s.Claim(ctx, worker, time.Minute)
 	check(err)
 	if next != nil {
@@ -214,12 +225,18 @@ func TestQueue(t *testing.T) {
 
 // One page for each discovered item; this fixture deliberately knows nothing
 // about decoding. Format-specific decoders have their own media/source tests.
-type allFormats struct{ items []media.DiscoveredItem }
+type allFormats struct {
+	items   []media.DiscoveredItem
+	release chan struct{}
+}
 
 func (f allFormats) Discover(context.Context, *os.Root) ([]media.DiscoveredItem, error) {
 	return f.items, nil
 }
-func (allFormats) Open(_ *os.Root, _ string, format media.Format) (media.MediaSource, error) {
+func (f allFormats) Open(_ *os.Root, key string, format media.Format) (media.MediaSource, error) {
+	if key == "private/book.zip" {
+		<-f.release
+	}
 	return fixedPage{format}, nil
 }
 
@@ -248,15 +265,27 @@ func TestRunnerHeartbeatAndScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	f := allFormats{}
+	f := allFormats{release: make(chan struct{})}
+	if err := os.Mkdir(filepath.Join(root, "private"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	for _, format := range []media.Format{media.FormatZIP, media.FormatFolder, media.FormatRAR, media.FormatSevenZip, media.FormatTAR, media.FormatPDF} {
 		key := string(format)
+		if format == media.FormatZIP {
+			key = "private/book.zip"
+		}
 		if err := os.WriteFile(filepath.Join(root, key), []byte("test"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		f.items = append(f.items, media.DiscoveredItem{RelPath: key, Title: key, Format: format, SizeBytes: 4})
+		st, err := os.Stat(filepath.Join(root, key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.items = append(f.items, media.DiscoveredItem{RelPath: key, Title: key, Format: format, SizeBytes: st.Size(), ModTimeUnixNS: st.ModTime().UnixNano()})
 	}
-	r.RegisterLibraryScan(catalog.NewScanner(pool, f, root))
+	scanner := catalog.NewScanner(pool, f, root)
+	scanner.Concurrency = 1
+	r.RegisterLibraryScan(scanner)
 	start := make(chan struct{})
 	r.Register("block", func(ctx context.Context, _ Job, progress func(float64)) (any, error) {
 		close(start)
@@ -275,6 +304,9 @@ func TestRunnerHeartbeatAndScan(t *testing.T) {
 	done := make(chan struct{})
 	go func() { r.Run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(f.release) }) }
+	defer unblock()
 	select {
 	case <-start:
 	case <-ctx.Done():
@@ -293,11 +325,40 @@ func TestRunnerHeartbeatAndScan(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+	live := poll(scan.ID, func(v Job) bool { return v.EventSeq >= 2 })
+	var snapshot map[string]any
+	if err := json.Unmarshal(live.Result, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if live.Status != "running" || len(snapshot) != 8 || snapshot["current"] != "book.zip" {
+		t.Fatal(live, snapshot)
+	}
+	for key, n := range map[string]float64{"done": 0, "total": 6, "discovered": 6, "created": 0, "updated": 0, "skipped": 0, "failed": 0} {
+		if snapshot[key] != n {
+			t.Fatal(snapshot)
+		}
+	}
+	evs, err := s.ListEventsAfter(ctx, scan.ID, 0, 2)
+	if err != nil || len(evs) != 2 {
+		t.Fatal(evs, err)
+	}
+	for i, e := range evs {
+		var v map[string]any
+		if err := json.Unmarshal(e.Payload, &v); err != nil {
+			t.Fatal(err)
+		}
+		if v["done"] != float64(0) || v["total"] != float64(6) || v["rel_path"] != []string{"", "private/book.zip"}[i] {
+			t.Fatal(v)
+		}
+	}
+	unblock()
 	poll(block.ID, func(v Job) bool { return v.Progress == .25 })
 	if err := s.Cancel(ctx, block.ID); err != nil {
 		t.Fatal(err)
 	}
-	poll(block.ID, func(v Job) bool { return v.Status == "cancelled" })
+	if j := poll(block.ID, func(v Job) bool { return v.Status == "cancelled" }); j.ErrorCode != nil {
+		t.Fatalf("cancelled job has error code %q", *j.ErrorCode)
+	}
 	v := poll(scan.ID, func(j Job) bool { return j.FinishedAt != nil })
 	var rep catalog.ScanReport
 	if err := json.Unmarshal(v.Result, &rep); err != nil {
@@ -312,6 +373,13 @@ func TestRunnerHeartbeatAndScan(t *testing.T) {
 	}
 	if len(events) < 2 || events[0].EventType != "scan.progress" || events[len(events)-1].EventType != "scan.completed" {
 		t.Fatal(events)
+	}
+	var final map[string]any
+	if err := json.Unmarshal(events[len(events)-2].Payload, &final); err != nil {
+		t.Fatal(err)
+	}
+	if final["done"] != float64(6) || final["created"] != float64(6) {
+		t.Fatal(final)
 	}
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM qi.archive_revisions WHERE source_fingerprint->>'prefix_sha1'=$1`, fmt.Sprintf("%x", sha1.Sum([]byte("test")))).Scan(&n); err != nil || n != 5 {

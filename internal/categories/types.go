@@ -21,6 +21,7 @@ type Category struct {
 	Kind               string          `json:"kind"`
 	Name               string          `json:"name"`
 	Enabled            bool            `json:"enabled"`
+	QueryText          string          `json:"query_text,omitempty"`
 	QueryAST           json.RawMessage `json:"query_ast,omitempty"`
 	QuerySchemaVersion *int            `json:"query_schema_version,omitempty"`
 	RowVersion         int64           `json:"row_version"`

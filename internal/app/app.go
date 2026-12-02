@@ -156,7 +156,13 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 		Limiter: cache.NewRateLimiter(redis, c.RateLimitKey),
 	}
 	api.Catalog.SetSharedCache(redis)
-	api.Scanner.AfterPublish = local.InvalidateAllPolicies
+	api.Catalog.SetDimensionProber(opener, c.LibraryRoot)
+	api.Scanner.AfterPublish = func() {
+		local.InvalidateAllPolicies()
+		// A committed scan may have created a date_added label. Delete has
+		// its own short Redis timeout even when the parent is cancelled.
+		_ = redis.Delete(context.WithoutCancel(ctx), redis.LabelsDictKey())
+	}
 	sub, stop := context.WithCancel(ctx)
 	a := &App{Pool: pool, Redis: redis, Auth: svc, Handler: api.Router(), stop: stop}
 	runner := jobs.NewRunner(queue, c.JobWorkers)

@@ -71,7 +71,7 @@ func (s *Store) Claim(ctx context.Context, workerID uuid.UUID, lease time.Durati
 	j, err := readJob(s.pool.QueryRow(ctx, `UPDATE qi.jobs SET
         status='running',attempt=attempt+1,lease_owner=$1,
         lease_until=now()+$2::bigint*interval '1 microsecond',lease_token=lease_token+1,
-        progress=0,error_code=NULL,updated_at=now()
+        progress=0,result=NULL,error_code=NULL,updated_at=now()
         WHERE id=(SELECT id FROM qi.jobs WHERE status='queued' AND run_after<=now()
                   ORDER BY priority DESC,run_after,id LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING `+cols, workerID, lease.Microseconds()))
@@ -108,13 +108,18 @@ func (s *Store) AppendEvent(ctx context.Context, jobID uuid.UUID, eventType stri
 	return s.append(ctx, jobID, eventType, payload, nil)
 }
 func (s *Store) append(ctx context.Context, id uuid.UUID, kind string, p map[string]any, owned *Job) (JobEvent, error) {
+	snapshot := ""
 	where := ` WHERE id=$1`
 	args := []any{id, kind, obj(p)}
 	if owned != nil {
+		if kind == "scan.progress" {
+			// Commit the public snapshot and its private event under the same fence.
+			snapshot = `,result=($3::jsonb - 'rel_path')`
+		}
 		where += ` AND status='running' AND lease_owner=$4 AND lease_token=$5 AND lease_until>clock_timestamp() AND NOT cancel_requested`
 		args = append(args, owned.LeaseOwner, owned.LeaseToken)
 	}
-	e, err := readEvent(s.pool.QueryRow(ctx, `WITH bump AS (UPDATE qi.jobs SET event_seq=event_seq+1,updated_at=now()`+where+` RETURNING id,event_seq)
+	e, err := readEvent(s.pool.QueryRow(ctx, `WITH bump AS (UPDATE qi.jobs SET event_seq=event_seq+1,updated_at=now()`+snapshot+where+` RETURNING id,event_seq)
         INSERT INTO qi.job_events(job_id,seq,event_type,payload)
         SELECT id,event_seq,$2,$3 FROM bump RETURNING job_id,seq,event_type,payload,created_at`, args...))
 	if err == nil {
@@ -141,25 +146,25 @@ func (s *Store) Complete(ctx context.Context, jobID, workerID uuid.UUID, leaseTo
 	return err
 }
 
-const retry = `status=CASE WHEN cancel_requested THEN 'cancelled' WHEN attempt<max_attempts THEN 'queued' ELSE 'failed' END::qi.job_status,
+const retry = `result=NULL,status=CASE WHEN cancel_requested THEN 'cancelled' WHEN attempt<max_attempts THEN 'queued' ELSE 'failed' END::qi.job_status,
         finished_at=CASE WHEN cancel_requested OR attempt>=max_attempts THEN now() END,updated_at=now(),lease_owner=NULL,lease_until=NULL`
 
 func (s *Store) Fail(ctx context.Context, jobID, workerID uuid.UUID, leaseToken int64, errCode string, retryAfter time.Duration) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET `+retry+`,error_code=$4,run_after=now()+$5::bigint*interval '1 microsecond'`+fence, jobID, workerID, leaseToken, errCode, max(int64(0), retryAfter.Microseconds()))
+	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET `+retry+`,error_code=CASE WHEN NOT cancel_requested THEN nullif($4,'') END,run_after=now()+$5::bigint*interval '1 microsecond'`+fence, jobID, workerID, leaseToken, errCode, max(int64(0), retryAfter.Microseconds()))
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrLeaseLost
 	}
 	return err
 }
 func (s *Store) Cancel(ctx context.Context, jobID uuid.UUID) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET cancel_requested=true,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,finished_at=CASE WHEN status='queued' THEN now() ELSE finished_at END,updated_at=now() WHERE id=$1 AND status IN ('running','queued')`, jobID)
+	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET cancel_requested=true,error_code=NULL,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,finished_at=CASE WHEN status='queued' THEN now() ELSE finished_at END,updated_at=now() WHERE id=$1 AND status IN ('running','queued')`, jobID)
 	if err == nil && tag.RowsAffected() == 0 {
 		_, err = s.Get(ctx, jobID)
 	}
 	return err
 }
 func (s *Store) ReapExpired(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET `+retry+`,error_code='lease_expired',run_after=now() WHERE status='running' AND lease_until<=now()`)
+	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET `+retry+`,error_code=CASE WHEN NOT cancel_requested THEN 'lease_expired' END,run_after=now() WHERE status='running' AND lease_until<=now()`)
 	return tag.RowsAffected(), err
 }
 func (s *Store) Get(ctx context.Context, id uuid.UUID) (Job, error) {

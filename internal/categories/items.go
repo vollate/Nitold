@@ -7,6 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"quic-image/internal/authz"
+	"quic-image/internal/catalog/readmodel"
+	"quic-image/internal/storage/pg"
 )
 
 func uniqueIDs(ids []uuid.UUID) bool {
@@ -26,7 +28,14 @@ func (s *Service) editItems(ctx context.Context, user uuid.UUID, p *authz.UserPo
 	if !uniqueIDs(ids) {
 		return ErrInvalidInput
 	}
-	return s.write(ctx, user, p, func(tx pgx.Tx, p *authz.UserPolicy) error {
+	if !actor(user, p) {
+		return pgx.ErrNoRows
+	}
+	return s.editItemsAs(ctx, user, id, ids, fn)
+}
+
+func (s *Service) editItemsAs(ctx context.Context, user, id uuid.UUID, ids []uuid.UUID, fn func(pgx.Tx, Category) error) error {
+	return s.writeAs(ctx, user, func(tx pgx.Tx, p *authz.UserPolicy) error {
 		c, err := category(ctx, tx, p, id, true)
 		if err != nil {
 			return err
@@ -34,26 +43,8 @@ func (s *Service) editItems(ctx context.Context, user uuid.UUID, p *authz.UserPo
 		if c.Kind != "static" {
 			return ErrInvalidInput
 		}
-		f := authz.BuildArchiveSQL(*p, []uuid.UUID{c.LibraryID}, false, 2)
-		sql := ` FROM qi.archives a WHERE a.id=ANY($1::uuid[]) AND ` + f.SQL
-		args := append([]any{ids}, f.Args...)
-		rows, err := tx.Query(ctx, `SELECT a.id `+sql+` ORDER BY a.id FOR SHARE OF a`, args...)
-		if err != nil {
+		if _, err := readmodel.LockBatch(ctx, tx, p, []uuid.UUID{c.LibraryID}, ids, false); err != nil {
 			return err
-		}
-		n, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-		if err != nil {
-			return err
-		}
-		if len(n) != len(ids) {
-			return pgx.ErrNoRows
-		}
-		var count int
-		if err := tx.QueryRow(ctx, `SELECT count(*) `+sql, args...).Scan(&count); err != nil {
-			return err
-		}
-		if count != len(ids) {
-			return pgx.ErrNoRows
 		}
 		return fn(tx, c)
 	})
@@ -70,6 +61,49 @@ func (s *Service) AddMembers(ctx context.Context, user uuid.UUID, p *authz.UserP
 		return err
 	})
 	return count, err
+}
+
+// RemoveMembers is idempotent for visible non-members, but a hidden or
+// cross-library input rejects the entire batch before any deletion.
+func (s *Service) RemoveMembers(ctx context.Context, user, id uuid.UUID, ids []uuid.UUID) (int64, error) {
+	if !readmodel.ValidBatchIDs(ids) {
+		return 0, ErrInvalidInput
+	}
+	var n int64
+	err := s.editItemsAs(ctx, user, id, ids, func(tx pgx.Tx, _ Category) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM qi.category_archives WHERE category_id=$1 AND archive_id=ANY($2::uuid[])`, id, ids)
+		n = tag.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// Memberships intentionally omits zero counts. Unknown and unreadable input
+// IDs are indistinguishable; this endpoint never grants archive access.
+func (s *Service) Memberships(ctx context.Context, user uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]int64, error) {
+	if !readmodel.ValidBatchIDs(ids) {
+		return nil, ErrInvalidInput
+	}
+	p, err := s.loader.Load(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	f := authz.BuildArchiveSQL(*p, nil, false, 2)
+	counts := map[uuid.UUID]int64{}
+	err = pg.WithUserReadTx(ctx, s.pool, user, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT ca.category_id,count(*) FROM qi.category_archives ca JOIN qi.categories c ON c.id=ca.category_id JOIN qi.archives a ON a.id=ca.archive_id WHERE ca.archive_id=ANY($1::uuid[]) AND c.kind='static' AND `+visible+` AND `+f.SQL+` GROUP BY ca.category_id`, append([]any{ids}, f.Args...)...)
+		if err != nil {
+			return err
+		}
+		var id uuid.UUID
+		var n int64
+		_, err = pgx.ForEachRow(rows, []any{&id, &n}, func() error { counts[id] = n; return nil })
+		return err
+	})
+	return counts, err
 }
 func (s *Service) RemoveArchive(ctx context.Context, user uuid.UUID, p *authz.UserPolicy, id, archiveID uuid.UUID) error {
 	return s.editItems(ctx, user, p, id, []uuid.UUID{archiveID}, func(tx pgx.Tx, _ Category) error {

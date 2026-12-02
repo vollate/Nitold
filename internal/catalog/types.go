@@ -12,12 +12,13 @@ var ErrInvalidInput = errors.New("invalid catalog input")
 var ErrSystemLabelImmutable = errors.New("system labels are managed by the catalog")
 
 type LibrarySummary struct {
-	ID                  uuid.UUID `json:"id"`
-	Name                string    `json:"name"`
-	RootPath            string    `json:"root_path"`
-	DefaultLabelVisible bool      `json:"default_label_visible"`
-	CanManage           bool      `json:"can_manage"`
-	ArchiveCount        int64     `json:"archive_count"`
+	AutoTimestampNewArchives bool      `json:"auto_timestamp_new_archives"`
+	ID                       uuid.UUID `json:"id"`
+	Name                     string    `json:"name"`
+	RootPath                 string    `json:"root_path"`
+	DefaultLabelVisible      bool      `json:"default_label_visible"`
+	CanManage                bool      `json:"can_manage"`
+	ArchiveCount             int64     `json:"archive_count"`
 }
 
 type LabelDTO struct {
@@ -72,6 +73,13 @@ type UpdateArchiveInput struct {
 	CoverPageNo  *int     `json:"cover_page_no"`
 	AddLabels    []string `json:"add_labels"`
 	RemoveLabels []string `json:"remove_labels"`
+}
+
+// ScanProgress counts completed items only, including on item-start notifications.
+type ScanProgress struct {
+	Done, Total, Discovered           int
+	Created, Updated, Skipped, Failed int
+	RelPath                           string
 }
 
 type ScanReport struct {

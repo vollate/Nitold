@@ -3,7 +3,6 @@ package source
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -54,16 +53,28 @@ func archiveFormat(ext string) media.Format {
 var _ media.SourceOpener = Opener{}
 
 func (o Opener) Open(root *os.Root, rel string, format media.Format) (media.MediaSource, error) {
+	return o.OpenContext(context.Background(), root, rel, format)
+}
+
+// OpenContext allows a scan to cancel hashing, extraction and decoder startup.
+func (o Opener) OpenContext(ctx context.Context, root *os.Root, rel string, format media.Format) (media.MediaSource, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !(rel == "." && format == media.FormatFolder) && !visible(rel) {
 		return nil, errors.New("invalid source path")
 	}
 	switch format {
 	case media.FormatZIP:
-		return openZIP(root, rel)
+		return openZIP(ctx, root, rel)
 	case media.FormatRAR, media.FormatSevenZip, media.FormatTAR, media.FormatPDF:
-		return o.openArchive(root, rel, format)
+		return o.openArchive(ctx, root, rel, format)
 	case media.FormatFolder:
-		return openFolder(root, rel)
+		f, err := openFolder(ctx, root, rel)
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
 	}
 	return nil, media.ErrUnsupportedFormat
 }
@@ -122,23 +133,11 @@ func (Opener) Discover(ctx context.Context, root *os.Root) ([]media.DiscoveredIt
 			if archive {
 				out = append(out, media.DiscoveredItem{RelPath: rel, Title: name[:len(name)-len(ext)], Format: format, SizeBytes: st.Size(), ModTimeUnixNS: st.ModTime().UnixNano()})
 			} else {
-				// Avoid reporting folders containing only misnamed non-image files.
-				f, err := openRegular(root, rel)
-				if err != nil {
-					return err
-				}
-				var header [12]byte
-				n, err := io.ReadFull(f, header[:])
-				f.Close()
-				if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-					return err
-				}
-				if sniff(header[:n]) == "" {
-					return nil
-				}
 				images++
 				item.SizeBytes += st.Size()
-				item.ModTimeUnixNS = max(item.ModTimeUnixNS, st.ModTime().UnixNano())
+				if mtime := st.ModTime().UnixNano(); images == 1 || item.ModTimeUnixNS < mtime {
+					item.ModTimeUnixNS = mtime
+				}
 			}
 			return nil
 		})

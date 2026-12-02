@@ -39,6 +39,7 @@ type blob struct {
 }
 
 type recipe struct {
+	meta     record
 	filename string
 	blob     string
 	size     int64
@@ -184,7 +185,7 @@ func (s *Store) recover() error {
 					continue
 				}
 				b.refs++
-				s.recipes[e.Name()] = &recipe{e.Name(), r.name(), st.Size(), st.ModTime()}
+				s.recipes[e.Name()] = &recipe{meta: r, filename: e.Name(), blob: r.name(), size: st.Size(), used: st.ModTime()}
 			}
 			s.used += st.Size()
 		}
@@ -246,23 +247,20 @@ func (s *Store) trim(keep string) error {
 
 func (s *Store) hit(file string) (media.RenderedArtifact, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	idx := s.recipes[file]
 	if idx == nil {
+		s.mu.Unlock()
 		return media.RenderedArtifact{}, false
 	}
-	r, err := readRecord(s.path("recipes", file))
-	if err != nil || r.name() != idx.blob {
-		return media.RenderedArtifact{}, false
-	}
+	r := idx.meta
+	idx.used = time.Now()
+	s.mu.Unlock()
+
 	a := s.artifact(r)
 	st, err := os.Lstat(a.BlobPath)
 	if err != nil || !st.Mode().IsRegular() || st.Size() != r.Bytes {
 		return media.RenderedArtifact{}, false
 	}
-	now := time.Now()
-	idx.used = now
-	_ = os.Chtimes(s.path("recipes", file), now, now)
 	return a, true
 }
 
@@ -273,9 +271,6 @@ func (s *Store) atomic(path string, data []byte) error {
 	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
 	closeErr := f.Close()
 	if err != nil {
 		return err
@@ -283,15 +278,8 @@ func (s *Store) atomic(path string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = os.Rename(f.Name(), path); err != nil {
-		return err
-	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	// Rename publishes complete data; recovery discards incomplete blob/recipe pairs.
+	return os.Rename(f.Name(), path)
 }
 
 var errNoLocalBlob = errors.New("artifact blob unavailable")
@@ -338,7 +326,7 @@ func (s *Store) publish(file string, r record, data []byte) (media.RenderedArtif
 	b.refs++
 	s.used += int64(len(meta))
 	old := s.recipes[file]
-	s.recipes[file] = &recipe{file, name, int64(len(meta)), time.Now()}
+	s.recipes[file] = &recipe{meta: r, filename: file, blob: name, size: int64(len(meta)), used: time.Now()}
 	if old != nil {
 		s.used -= old.size
 		oldBlob := s.blobs[old.blob]
@@ -363,25 +351,15 @@ func (s *Store) GetOrRender(ctx context.Context, spec media.RenderSpec, load Loa
 	file := key + ".json"
 	raw, _ := hex.DecodeString(key)
 	redisKey := s.redis.ArtifactKey(s.node, [32]byte(raw))
-	// A Redis index avoids opening the recipe file on a hot turn. Match it
-	// against our local recipe ownership and verify the content-addressed blob.
-	var hint record
-	if s.redis.GetJSON(ctx, redisKey, &hint) == nil && hint.name() != "" {
-		a := s.artifact(hint)
-		s.mu.Lock()
-		idx := s.recipes[file]
-		if idx != nil && idx.blob == hint.name() {
-			st, e := os.Lstat(a.BlobPath)
-			if e == nil && st.Mode().IsRegular() && st.Size() == hint.Bytes {
-				idx.used = time.Now()
-				s.mu.Unlock()
-				return a, nil
+	if a, ok := s.hit(file); ok {
+		// The local index and blob are authoritative; refresh a stale shared hint.
+		if redisKey != "" {
+			r := record{a.SHA256, a.Bytes, a.Width, a.Height, a.MIME}
+			var hint record
+			if s.redis.GetJSON(ctx, redisKey, &hint) != nil || hint != r {
+				_ = s.redis.SetJSON(ctx, redisKey, r, coord.ArtifactTTL)
 			}
 		}
-		s.mu.Unlock()
-	}
-	if a, ok := s.hit(file); ok {
-		_ = s.redis.SetJSON(ctx, redisKey, record{a.SHA256, a.Bytes, a.Width, a.Height, a.MIME}, coord.ArtifactTTL)
 		return a, nil
 	}
 	fill := func(ctx context.Context) (any, error) {

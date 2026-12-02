@@ -138,7 +138,7 @@ func TestCatalogReaderPostgres(t *testing.T) {
 	}
 	d, err := cs.GetArchive(ctx, reader, rp, id)
 	ok(err)
-	if d.PageCount != 2 || len(d.Pages) != 2 || !d.Labels[0].IsSystem || d.RowVersion != 0 {
+	if d.Title != "夏日 Book" || d.PageCount != 2 || len(d.Pages) != 2 || len(d.Labels) != 1 || !d.Labels[0].IsSystem || d.RowVersion != 0 {
 		t.Fatal(d)
 	}
 	path, key, format, active, err := cs.ResolveArchiveSource(ctx, rp, id, rev)
@@ -151,12 +151,16 @@ func TestCatalogReaderPostgres(t *testing.T) {
 	expect(patch(catalog.UpdateArchiveInput{CoverPageNo: &page}), catalog.ErrInvalidInput)
 	expect(cs.UpdateArchive(ctx, reader, rp, id, catalog.UpdateArchiveInput{}), auth.ErrForbidden)
 	page = 2
-	ok(patch(catalog.UpdateArchiveInput{CoverPageNo: &page, AddLabels: []string{"Artist:Ａｌｉｃｅ"}}))
+	description, sourceURL := "test description", "https://example.org/book"
+	ok(patch(catalog.UpdateArchiveInput{Description: &description, SourceURL: &sourceURL, CoverPageNo: &page, AddLabels: []string{"Artist:Ａｌｉｃｅ"}}))
 	expect(patch(catalog.UpdateArchiveInput{RemoveLabels: []string{":UNTAG"}}), catalog.ErrSystemLabelImmutable)
 	d, err = cs.GetArchive(ctx, manager, mp, id)
 	ok(err)
 	if !d.CanManage || len(d.Labels) != 1 || d.Labels[0].NormalizedKey != "artist:alice" {
 		t.Fatal(d)
+	}
+	if d.Description != description || d.SourceURL == nil || *d.SourceURL != sourceURL || d.CoverPageNo == nil || *d.CoverPageNo != page {
+		t.Fatalf("missing updated metadata: %+v", d)
 	}
 	label := d.Labels[0].ID
 	sql(`INSERT INTO qi.label_aliases(label_id,namespace_key,name_key) VALUES($1,'artist','a')`, label)

@@ -286,6 +286,7 @@ hr {
   margin-bottom: 0.45rem;
 }
 .search-wrap {
+  min-width: 0;
   position: relative;
   flex: 1;
 }
@@ -347,10 +348,13 @@ hr {
 }
 .grid-books {
   display: grid;
+  grid-auto-rows: 1fr;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.2rem), 1fr));
   gap: clamp(0.7rem, 2vw, 1.4rem);
 }
 .book {
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -368,6 +372,8 @@ hr {
   overflow: hidden;
 }
 .cover img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -396,18 +402,31 @@ hr {
   color: #4b1628;
 }
 .book-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   padding: 0.85rem;
 }
 .book-title {
   font-size: 1.02rem;
   font-weight: 720;
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.35;
+  height: 2.7em;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 .book-title:hover {
   color: var(--mint);
 }
 .book-meta {
+  height: 1.6rem;
+  align-items: center;
+  overflow: auto;
+  white-space: nowrap;
+  gap: 0.25rem;
   display: flex;
   justify-content: space-between;
   color: var(--muted);
@@ -458,11 +477,60 @@ hr {
   overflow-wrap: anywhere;
   min-width: 0;
 }
+.card-labels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+.card-labels > .pill > button:first-child {
+  flex: 1;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.book .pill button:last-child {
+  flex: none;
+  margin-inline-start: auto;
+}
+.more-tags {
+  font-size: 0.8rem;
+  padding: 0 0.35rem;
+  justify-self: start;
+}
+.display-panel {
+  margin: auto;
+  width: min(90vw, 26rem);
+  max-height: 80dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.display-controls,
+.display-controls label,
+.pager form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.display-controls {
+  margin-top: 0.8rem;
+}
+.pager input:not([type]) {
+  width: 4.5rem;
+}
+.pager button[aria-current='page'] {
+  border-color: var(--mint);
+  color: var(--mint);
+  background: #23372f;
+}
 .pager {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 1rem;
+  gap: 0.35rem;
   margin: 2rem auto;
 }
 .empty {
@@ -580,6 +648,21 @@ hr {
   padding: 0.75rem 0;
   border-top: 1px solid var(--line);
 }
+.rows > li.job-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.job-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+.job-item .scan-report {
+  min-width: 0;
+  margin: 0;
+}
 .rows p {
   margin: 0.25rem 0 0;
 }
@@ -591,6 +674,15 @@ hr {
 }
 .scan-report p {
   color: inherit;
+}
+.scan-report .scan-current {
+  contain: inline-size;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 summary {
   cursor: pointer;
@@ -625,6 +717,11 @@ summary {
   flex-wrap: wrap;
   background: #14191e;
   border-block: 1px solid #2a323a;
+}
+/* Keep sync label changes from rewrapping the toolbar and resizing the page. */
+.reader-save {
+  inline-size: 14em;
+  max-inline-size: 100%;
 }
 .reader-options > * {
   font-size: 0.8rem;
@@ -862,18 +959,33 @@ summary {
   flex: 1;
   min-width: 0;
 }
-.category-dialog {
+.form-dialog {
   margin: auto;
   width: min(92vw, 28rem);
   color: var(--ink);
 }
-.category-dialog::backdrop {
+.form-dialog::backdrop {
   background: #000a;
 }
-.card-tools {
-  font-size: 0.76rem;
-  margin: 0.7rem 0;
-  align-items: flex-start;
+.actions.card-tools {
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+  margin: auto 0 0.5rem;
+  align-items: start;
+  font-size: 0.8rem;
+}
+.card-tools > div:last-child {
+  min-width: 0;
+}
+.card-tools > button,
+.card-tools > div > button {
+  height: 2rem;
+  min-width: 1.9rem;
+  max-width: 100%;
+  padding: 0 0.35rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .category-picker {
   margin-block: 0.4rem;
@@ -915,6 +1027,30 @@ summary {
   height: 100%;
   max-width: none;
 }
+/* Without a known ratio, the loaded image must size its page in normal flow. */
+.strip-page.strip-unprobed img {
+  position: static;
+  height: auto;
+}
+.webtoon.fit-height .strip-page.strip-unprobed {
+  width: auto;
+  max-width: 100%;
+  min-height: 12rem;
+}
+.webtoon.fit-height .strip-unprobed img {
+  max-height: 100cqh;
+  width: auto;
+  max-width: 100%;
+  margin-inline: auto;
+}
+/* Fit-width inherits 100% width on both the page and image. */
+.webtoon.fit-original .strip-page.strip-unprobed {
+  width: max-content;
+}
+.webtoon.fit-original .strip-unprobed img {
+  width: auto;
+  max-width: none;
+}
 /* Let even a short final page align to the top when restored or bookmarked. */
 .webtoon::after {
   content: '';
@@ -941,6 +1077,284 @@ summary {
   overflow: auto;
   color: var(--ink);
   box-shadow: 0 0.5rem 1rem #0006;
+}
+.category-source {
+  display: block;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.search-options,
+.syntax-help {
+  margin-block: 0.6rem;
+  font-size: 0.85rem;
+}
+.syntax-help summary {
+  cursor: pointer;
+  color: var(--mint);
+}
+.syntax-help code {
+  overflow-wrap: anywhere;
+}
+.gallery-section {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.gallery-section h2 {
+  margin-inline-end: auto;
+}
+.pager-top {
+  margin: 0.4rem auto 0.8rem;
+}
+.cover-frame {
+  position: relative;
+}
+.work-check {
+  flex: none;
+  cursor: pointer;
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+}
+.cover-frame .work-check {
+  position: absolute;
+  inset: 0.5rem 0.5rem auto auto;
+  opacity: 0;
+}
+.book:hover .work-check,
+.book:focus-within .work-check,
+.book.multi .work-check,
+.book[data-selected='true'] .work-check {
+  opacity: 1;
+}
+@media (hover: none) {
+  .cover-frame .work-check {
+    opacity: 1;
+  }
+}
+article[data-selected='true'] {
+  outline: 2px solid var(--mint);
+  outline-offset: -2px;
+  background: #243a32;
+}
+.gallery-list {
+  display: grid;
+  gap: 0.25rem;
+}
+.gallery-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.55rem;
+  border-radius: 0.4rem;
+  background: var(--panel);
+  min-width: 0;
+}
+.row-content,
+.work-title {
+  min-width: 0;
+  flex: 1;
+}
+.row-main {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+}
+.row-flags,
+.row-flags .flags {
+  position: static;
+  display: inline-flex;
+  gap: 0.2rem;
+  flex-wrap: wrap;
+}
+.row-flags {
+  max-width: 11rem;
+}
+.row-pages,
+.row-main time {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.row-pages progress {
+  display: block;
+  width: 100%;
+  max-width: 8rem;
+  height: 0.3rem;
+  accent-color: var(--mint);
+}
+.gallery-row .card-tools {
+  margin: 0;
+}
+.gallery-row .work-title {
+  position: relative;
+}
+.gallery-row .book-title {
+  display: block;
+  height: auto;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.gallery-row .hover-cover {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+  width: 7rem;
+  aspect-ratio: 3/4;
+  object-fit: cover;
+  top: 100%;
+  left: 0;
+}
+.extended {
+  align-items: flex-start;
+  padding: 0.8rem;
+}
+.extended .cover {
+  flex: 0 0 min(23%, 9rem);
+}
+.extended .row-main {
+  flex-wrap: wrap;
+}
+.extended .work-title {
+  order: -1;
+  flex: 1 0 100%;
+}
+.extended .book-title {
+  white-space: normal;
+}
+.gallery-row .pills {
+  margin: 0.2rem 0;
+}
+.tag-group {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  margin-block: 0.4rem;
+}
+.tag-group strong {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.summary {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.batch-bar {
+  position: fixed;
+  bottom: 0.6rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  width: max-content;
+  max-width: 96vw;
+  border-color: var(--mint);
+  box-shadow: 0 0.4rem 1.5rem #0008;
+  padding: 0.6rem;
+}
+.batch-bar fieldset,
+fieldset.stack {
+  min-width: 0;
+}
+.batch-bar button,
+.gallery-row .card-tools button {
+  font-size: 0.78rem;
+}
+.with-selection {
+  padding-bottom: 12rem;
+}
+.selected-tray > div,
+.order-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.4rem 0;
+}
+.selected-tray img {
+  width: 2.6rem;
+  aspect-ratio: 3/4;
+  object-fit: cover;
+}
+.selected-tray span,
+.order-list li span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.order-list {
+  padding: 0;
+  max-height: 56dvh;
+  overflow: auto;
+}
+.category-picker form {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+@media (max-width: 650px) {
+  .pager,
+  .pager form {
+    gap: 0.18rem;
+    font-size: 0.73rem;
+  }
+  .pager button {
+    padding: 0.3rem 0.38rem;
+    font-size: inherit;
+  }
+  .pager input:not([type]) {
+    width: 3rem;
+  }
+  .row-main {
+    flex-wrap: wrap;
+    gap: 0.2rem 0.45rem;
+  }
+  .row-flags {
+    max-width: 6rem;
+  }
+  .gallery-row .work-title {
+    min-width: 45%;
+  }
+  .row-main .card-tools {
+    margin-inline-start: auto;
+  }
+  .minimal .row-main {
+    display: grid;
+    grid-template-columns: minmax(2rem, auto) minmax(2rem, 1fr) min-content min-content auto;
+    gap: 0.3rem;
+  }
+  .minimal .row-flags {
+    max-width: 3.5rem;
+  }
+  .minimal .row-pages,
+  .minimal time {
+    font-size: 0.65rem;
+    line-height: 1.15;
+  }
+  .minimal .row-main .book-title {
+    font-size: 0.85rem;
+  }
+  .minimal .card-tools {
+    gap: 0.1rem;
+  }
+  .minimal .card-tools button {
+    min-width: 1.45rem;
+    padding-inline: 0.15rem;
+  }
+  .extended .work-title {
+    flex-basis: 100%;
+  }
+  .tag-group {
+    display: block;
+  }
+  .gallery-row .card-tools button {
+    height: 1.7rem;
+  }
+  .batch-bar .actions {
+    gap: 0.2rem;
+  }
+  .batch-bar button {
+    padding: 0.3rem 0.4rem;
+  }
 }
 .suggest [aria-selected='true'] {
   border-color: var(--mint);

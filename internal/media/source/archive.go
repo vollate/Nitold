@@ -63,10 +63,12 @@ func (f *fileSource) SourceSHA256(ctx context.Context) (sum [32]byte, err error)
 type archive struct {
 	fileSource
 	pages
-	store *scratch.Store
-	temp  string
-	entry *scratch.Entry
-	key   [32]byte
+	store   *scratch.Store
+	temp    string
+	entry   *scratch.Entry
+	key     [32]byte
+	keyed   bool
+	mtimeNS int64
 }
 
 func (a *archive) Close() error {
@@ -79,7 +81,7 @@ func (a *archive) Close() error {
 	}
 	return err
 }
-func (o Opener) openArchive(root *os.Root, path string, format media.Format) (_ media.MediaSource, err error) {
+func (o Opener) openArchive(ctx context.Context, root *os.Root, path string, format media.Format) (_ media.MediaSource, err error) {
 	f, err := openRegular(root, path)
 	if err != nil {
 		return nil, err
@@ -95,9 +97,9 @@ func (o Opener) openArchive(root *os.Root, path string, format media.Format) (_ 
 		return nil, err
 	}
 	a.size = st.Size()
-	ctx := context.Background()
+	a.mtimeNS = st.ModTime().UnixNano()
 	if format == media.FormatTAR && a.ext == ".tar" {
-		if err = a.indexTAR(); err != nil {
+		if err = a.indexTAR(ctx, f, a.size); err != nil {
 			return nil, err
 		}
 		return a, nil
@@ -114,12 +116,16 @@ func (o Opener) openArchive(root *os.Root, path string, format media.Format) (_ 
 			return nil, err
 		}
 	}
-	a.key, err = a.SourceSHA256(ctx)
+	a.key, err = a.fileSource.SourceSHA256(ctx)
 	if err != nil {
 		return nil, err
 	}
+	a.keyed = true
+	if err = a.checkKey(ctx); err != nil {
+		return nil, err
+	}
 	if format == media.FormatPDF {
-		return openPDF(a, o.PopplerBinDir)
+		return openPDF(ctx, a, o.PopplerBinDir)
 	}
 	a.entry, err = a.store.Get(ctx, a.key, func(w *scratch.Writer) error {
 		var err error
@@ -149,11 +155,26 @@ func (o Opener) openArchive(root *os.Root, path string, format media.Format) (_ 
 	return a, nil
 }
 func (a *archive) checkKey(ctx context.Context) error {
-	sum, err := a.SourceSHA256(ctx)
-	if err == nil && sum != a.key {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	st, err := a.file.Stat()
+	if err == nil && (st.Size() != a.size || st.ModTime().UnixNano() != a.mtimeNS) {
 		return ErrSourceChanged
 	}
 	return err
+}
+
+// Extracted archives were hashed before opening their scratch entry. Reuse
+// that immutable key only while the pinned descriptor's metadata still agrees.
+func (a *archive) SourceSHA256(ctx context.Context) ([32]byte, error) {
+	if !a.keyed { // Plain TAR is indexed without pre-hashing.
+		return a.fileSource.SourceSHA256(ctx)
+	}
+	if err := a.checkKey(ctx); err != nil {
+		return [32]byte{}, err
+	}
+	return a.key, nil
 }
 
 // RawArchive pins an original file for a download. Unlike opening a decoder,

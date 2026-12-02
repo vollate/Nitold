@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   BrowserRouter,
   Link,
@@ -16,6 +16,8 @@ import { api } from './api/client'
 import type { User } from './api/types'
 import { Brand, ErrorBox, Loading } from './ui'
 import { I18nProvider, LocaleSwitcher, useI18n } from './i18n'
+import { useBrowserPreferences } from './browser/preferences'
+import { ReaderPreferences } from './reader/preferences'
 import Auth from './Auth'
 import Browser from './Browser'
 import './styles.css'
@@ -57,7 +59,7 @@ function Header({ user }: { user: User }) {
               <option value="">{t('shell.allLibraries')}</option>
               {libraries.data?.items.map((l) => (
                 <option value={l.id} key={l.id}>
-                  {l.name}
+                  {l.name} ({l.archive_count})
                 </option>
               ))}
             </select>
@@ -98,9 +100,9 @@ function Header({ user }: { user: User }) {
     </>
   )
 }
-function ReaderRoute() {
+function ReaderRoute({ preferences }: { preferences: ReaderPreferences }) {
   const { archiveId = '' } = useParams()
-  return <Reader key={archiveId} id={archiveId} />
+  return <Reader key={archiveId} id={archiveId} preferences={preferences} />
 }
 function Private() {
   const me = useQuery({ queryKey: ['me'], queryFn: api.me })
@@ -109,7 +111,7 @@ function Private() {
       {me.error ? (
         <ErrorBox error={me.error} retry={me.refetch} />
       ) : me.data ? (
-        <PrivateRoutes user={me.data} />
+        <PrivateRoutes key={me.data.id} user={me.data} />
       ) : (
         <Loading />
       )}
@@ -117,6 +119,12 @@ function Private() {
   )
 }
 function PrivateRoutes({ user }: { user: User }) {
+  const display = useBrowserPreferences(user.id)
+  const [preferences] = useState(() => new ReaderPreferences(user.id))
+  useEffect(() => {
+    // Resume a save interrupted by a full navigation, even on the catalog route.
+    void preferences.flush().catch(() => {})
+  }, [preferences])
   return (
     <Suspense fallback={<Loading />}>
       <Routes>
@@ -125,7 +133,7 @@ function PrivateRoutes({ user }: { user: User }) {
           element={
             <>
               <Header user={user} />
-              <Browser role={user.role} />
+              <Browser role={user.role} {...display} />
             </>
           }
         />
@@ -142,7 +150,7 @@ function PrivateRoutes({ user }: { user: User }) {
             )
           }
         />
-        <Route path="/read/:archiveId" element={<ReaderRoute />} />
+        <Route path="/read/:archiveId" element={<ReaderRoute preferences={preferences} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>

@@ -16,7 +16,7 @@ pnpm test:browser # production bundle, headless Chrome, mocked HTTP responses
 
 Use the Vite browser origin (e.g. `http://localhost:5173`) as the backend's `PUBLIC_BASE_URL` in development. Access the frontend and its proxies at that same origin. The browser sets `Origin`; the client never fabricates it. For the browser test, install Google Chrome on PATH or set `CHROME_BIN` to a Chromium executable. No database, containers or real credentials are used by these tests.
 
-From the repository root, `go test ./web/... && go build ./web/...` verifies the embed handler. Mount `web.Handler()` as the **fallback after** the backend's `/api/`, `/media/` and service endpoints. Commit `dist/` (including its content-hashed assets) with source changes so Go-only builds work without Node. Only build caches and `node_modules/` are ignored in this package.
+From the repository root, `just web-build` generates `web/dist/` and `go test ./web/... && go build ./web/...` verifies the embed handler. Mount `web.Handler()` as the **fallback after** the backend's `/api/`, `/media/` and service endpoints. `dist/` is generated at build time (via `just` or the multi-stage Docker build) and is not committed to git.
 
 ## Reader behavior
 

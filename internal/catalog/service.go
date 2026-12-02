@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -18,10 +17,12 @@ import (
 )
 
 type Service struct {
-	pool      *pgxpool.Pool
-	loader    *authz.Loader
-	forbidden error
-	shared    *cache.RedisClient
+	pool        *pgxpool.Pool
+	loader      *authz.Loader
+	forbidden   error
+	shared      *cache.RedisClient
+	prober      media.DimensionProber
+	libraryRoot string
 }
 
 // NewService takes auth.ErrForbidden from the composition root: auth itself
@@ -45,12 +46,12 @@ func (s *Service) ListLibraries(ctx context.Context, p *authz.UserPolicy) ([]Lib
 		}
 	}
 	f := authz.BuildArchiveSQL(*p, nil, false, 3)
-	rows, err := s.pool.Query(ctx, `SELECT b.id,b.name,b.root_path,b.default_label_visible,(SELECT count(*) FROM qi.archives a WHERE a.library_id=b.id AND `+f.SQL+`) FROM qi.libraries b WHERE $1 OR b.id=ANY($2::uuid[]) ORDER BY b.name,b.id`, append([]any{admin, ids}, f.Args...)...)
+	rows, err := s.pool.Query(ctx, `SELECT b.id,b.name,b.root_path,b.default_label_visible,b.auto_timestamp_new_archives,(SELECT count(*) FROM qi.archives a WHERE a.library_id=b.id AND `+f.SQL+`) FROM qi.libraries b WHERE $1 OR b.id=ANY($2::uuid[]) ORDER BY b.name,b.id`, append([]any{admin, ids}, f.Args...)...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (v LibrarySummary, err error) {
-		err = row.Scan(&v.ID, &v.Name, &v.RootPath, &v.DefaultLabelVisible, &v.ArchiveCount)
+		err = row.Scan(&v.ID, &v.Name, &v.RootPath, &v.DefaultLabelVisible, &v.AutoTimestampNewArchives, &v.ArchiveCount)
 		v.CanManage = p.HasLibraryManage(v.ID)
 		return
 	})
@@ -58,6 +59,12 @@ func (s *Service) ListLibraries(ctx context.Context, p *authz.UserPolicy) ([]Lib
 
 // SetSharedCache configures optional DTO caching before serving requests.
 func (s *Service) SetSharedCache(c *cache.RedisClient) { s.shared = c }
+
+// SetDimensionProber configures optional lazy metadata enrichment before serving.
+func (s *Service) SetDimensionProber(prober media.DimensionProber, libraryRoot string) {
+	s.prober = prober
+	s.libraryRoot = libraryRoot
+}
 
 // No reader state, permission flags or storage paths may enter this DTO.
 type publicMetadata struct {
@@ -74,28 +81,27 @@ func (s *Service) GetArchive(ctx context.Context, userID uuid.UUID, p *authz.Use
 		return d, pgx.ErrNoRows
 	}
 	f := authz.BuildArchiveSQL(*p, nil, false, 2)
+	var version int64
 	err = pg.WithUserReadTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		var version int64
-		err := tx.QueryRow(ctx, `SELECT d.metadata_version,to_jsonb(d) FROM (SELECT a.metadata_version,a.id,a.library_id,a.active_revision_id,r.format,a.created_at,a.updated_at,`+readmodel.IsNew+` AS is_new,`+readmodel.ReadStatus+` AS read_status,`+readmodel.IsFavorite+` AS is_favorite,p.current_page,p.furthest_page,coalesce(p.row_version,0) AS row_version,coalesce(p.page_offset,0) AS page_offset,
+		return tx.QueryRow(ctx, `SELECT d.metadata_version,to_jsonb(d) FROM (
+ SELECT a.metadata_version,`+readmodel.SummaryColumns+`,a.source_url,coalesce(p.row_version,0) AS row_version,coalesce(p.page_offset,0) AS page_offset,
  (SELECT coalesce(jsonb_agg(to_jsonb(page) ORDER BY page.page_no),'[]') FROM (SELECT ap.page_no,ap.width,ap.height,ap.media_type FROM qi.archive_pages ap WHERE ap.archive_id=a.id AND ap.revision_id=r.id) page) AS pages
  FROM qi.archives a `+readmodel.RevisionJoin+readmodel.StateJoin+readmodel.ProgressJoin+` WHERE a.id=$1 AND `+f.SQL+`) d`, append([]any{id}, f.Args...)...).Scan(&version, &d)
-		if err != nil {
-			return err
-		}
-		key := s.shared.ArchiveMetaKey(id, version)
-		var m publicMetadata
-		if s.shared.GetJSON(ctx, key, &m) != nil {
-			err = tx.QueryRow(ctx, `SELECT a.title,a.description,a.cover_page_no,r.page_count,a.source_url,(SELECT coalesce(jsonb_agg(to_jsonb(lb) ORDER BY lb.normalized_key),'[]') FROM (SELECT l.id,n.name AS namespace,l.name,l.normalized_key,l.is_system FROM qi.archive_labels al JOIN qi.labels l ON l.id=al.label_id JOIN qi.namespaces n ON n.id=l.namespace_id WHERE al.archive_id=a.id) lb) FROM qi.archives a `+readmodel.RevisionJoin+` WHERE a.id=$1 AND a.metadata_version=$2`, id, version).Scan(&m.Title, &m.Description, &m.Cover, &m.Count, &m.SourceURL, &m.Labels)
-			if err != nil {
-				return err
-			}
-			_ = s.shared.SetJSON(ctx, key, m, cache.ArchiveMetaTTL)
-		}
-		d.Title, d.Description, d.CoverPageNo, d.PageCount, d.SourceURL, d.Labels = m.Title, m.Description, m.Cover, m.Count, m.SourceURL, m.Labels
-		return nil
 	})
 	if err == nil {
+		if s.shared != nil {
+			m := publicMetadata{Title: d.Title, Description: d.Description, Cover: d.CoverPageNo, Count: d.PageCount, Labels: d.Labels, SourceURL: d.SourceURL}
+			_ = s.shared.SetJSON(ctx, s.shared.ArchiveMetaKey(id, version), m, cache.ArchiveMetaTTL)
+		}
 		d.CanManage = p.HasLibraryManage(d.LibraryID)
+		if s.prober != nil {
+			for _, page := range d.Pages {
+				if page.Width == 0 {
+					s.probeArchive(ctx, p, &d)
+					break
+				}
+			}
+		}
 	}
 	return
 }
@@ -204,65 +210,49 @@ func (s *Service) UpdateArchive(ctx context.Context, actorID uuid.UUID, policy *
 				return err
 			}
 		}
-		for _, add := range []bool{false, true} {
-			labels := in.RemoveLabels
-			if add {
-				labels = in.AddLabels
-			}
-			for _, raw := range labels {
-				if err := editLabel(ctx, tx, actorID, id, raw, add); err != nil {
-					return err
-				}
-			}
+		if err := applyLabelChanges(ctx, tx, &actorID, []uuid.UUID{id}, in.AddLabels, in.RemoveLabels, "manual"); err != nil {
+			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO qi.audit_events(actor_user_id,library_id,action,object_type,object_id,outcome) VALUES($1,$2,'archive.update','archive',$3,'allowed')`, actorID, lib, id.String())
 		return err
 	})
 }
-func editLabel(ctx context.Context, tx pgx.Tx, actor, archive uuid.UUID, raw string, add bool) error {
-	ns, name, err := ParseLabel(raw)
+
+// BatchUpdateLabels authorizes the entire selection before changing any label:
+// an edit may itself make an archive invisible to its manager.
+func (s *Service) BatchUpdateLabels(ctx context.Context, actor uuid.UUID, ids []uuid.UUID, add, remove []string) (int, error) {
+	if !readmodel.ValidBatchIDs(ids) || len(add)+len(remove) == 0 || len(add) > 50 || len(remove) > 50 {
+		return 0, ErrInvalidInput
+	}
+	p, err := s.loader.Load(ctx, actor)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return 0, err
 	}
-	key := ns + ":" + name
-	if key == ":untag" {
-		return ErrSystemLabelImmutable
-	}
-	var label int64
-	var system bool
-	// The registry itself is deliberately not granted to qi_app. Its triggers
-	// guarantee at most one hit across these canonical and alias branches.
-	err = tx.QueryRow(ctx, `SELECT id,is_system FROM qi.labels WHERE normalized_key=$1 UNION ALL SELECT l.id,l.is_system FROM qi.label_aliases x JOIN qi.labels l ON l.id=x.label_id WHERE x.normalized_key=$1`, key).Scan(&label, &system)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if !add {
-			return nil
-		}
-		displayNS, displayName, hasNS := strings.Cut(raw, ":")
-		if !hasNS {
-			displayNS, displayName = "", raw
-		}
-		displayNS = strings.TrimSpace(displayNS)
-		displayName = strings.TrimSpace(displayName)
-		if utf8.RuneCountInString(displayNS) > 128 || utf8.RuneCountInString(displayName) > 500 {
-			return ErrInvalidInput
-		}
-		var nid int64
-		err = tx.QueryRow(ctx, `INSERT INTO qi.namespaces(name,name_key) VALUES($1,$2) ON CONFLICT(name_key) DO UPDATE SET name_key=excluded.name_key RETURNING id`, displayNS, ns).Scan(&nid)
+	err = pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
+		libs, err := readmodel.LockBatch(ctx, tx, p, nil, ids, true)
 		if err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO qi.labels(namespace_id,namespace_key,name,name_key) VALUES($1,$2,$3,$4) ON CONFLICT(namespace_id,name_key) DO UPDATE SET name_key=excluded.name_key RETURNING id,is_system`, nid, ns, displayName, name).Scan(&label, &system)
-	}
-	if err != nil {
+		for _, lib := range libs {
+			if !p.HasLibraryManage(lib) {
+				return s.forbidden
+			}
+		}
+		if err := applyLabelChanges(ctx, tx, &actor, ids, add, remove, "manual"); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO qi.audit_events(actor_user_id,action,object_type,outcome,details) VALUES($1,'archive.batch_update','archive','allowed',jsonb_build_object('archive_ids',$2::uuid[], 'add_count',$3::int,'remove_count',$4::int))`, actor, ids, len(add), len(remove))
 		return err
+	})
+	if err != nil {
+		return 0, err
 	}
-	if system {
-		return ErrSystemLabelImmutable
-	}
+	return len(ids), nil
+}
+
+func editLabel(ctx context.Context, tx pgx.Tx, actor *uuid.UUID, archive uuid.UUID, raw string, add bool, source string) error {
 	if add {
-		_, err = tx.Exec(ctx, `INSERT INTO qi.archive_labels(archive_id,label_id,added_by) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, archive, label, actor)
-	} else {
-		_, err = tx.Exec(ctx, `DELETE FROM qi.archive_labels WHERE archive_id=$1 AND label_id=$2`, archive, label)
+		return applyLabelChanges(ctx, tx, actor, []uuid.UUID{archive}, []string{raw}, nil, source)
 	}
-	return err
+	return applyLabelChanges(ctx, tx, actor, []uuid.UUID{archive}, nil, []string{raw}, source)
 }

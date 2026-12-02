@@ -15,8 +15,16 @@ import (
 )
 
 func (a *archive) extractTAR(ctx context.Context, w *scratch.Writer) error {
-	r := a.reader(ctx)
-	switch a.ext {
+	return walkCompressedTAR(ctx, a.reader(ctx), a.ext, func(name string, h *tar.Header, t *tar.Reader) error {
+		var src io.Reader
+		if h.Typeflag == tar.TypeReg && visible(name) && imageName(name) {
+			src = t
+		}
+		return w.Add(name, h.Size, src)
+	})
+}
+func walkCompressedTAR(ctx context.Context, r io.Reader, ext string, visit func(string, *tar.Header, *tar.Reader) error) error {
+	switch ext {
 	case ".tar.gz", ".tgz":
 		d, err := gzip.NewReader(r)
 		if err != nil {
@@ -32,7 +40,7 @@ func (a *archive) extractTAR(ctx context.Context, w *scratch.Writer) error {
 		defer d.Close()
 		r = d
 	}
-	t := tar.NewReader(r)
+	t := tar.NewReader(ctxReader{ctx, r})
 	for {
 		h, err := t.Next()
 		if err == io.EOF {
@@ -42,11 +50,7 @@ func (a *archive) extractTAR(ctx context.Context, w *scratch.Writer) error {
 			return err
 		}
 		name := strings.TrimPrefix(h.Name, "./")
-		var src io.Reader
-		if h.Typeflag == tar.TypeReg && visible(name) && imageName(name) {
-			src = t
-		}
-		if err = w.Add(name, h.Size, src); err != nil {
+		if err = visit(name, h, t); err != nil {
 			return err
 		}
 	}
@@ -54,12 +58,15 @@ func (a *archive) extractTAR(ctx context.Context, w *scratch.Writer) error {
 
 // Plain TAR needs no decompression or scratch: each ordinary member occupies
 // a contiguous range on the pinned descriptor. Sparse entries are not pages.
-func (a *archive) indexTAR() error {
-	raw := io.NewSectionReader(a.file, 0, a.size)
+func (p *pages) indexTAR(ctx context.Context, f io.ReaderAt, fileSize int64) error {
+	raw := io.NewSectionReader(f, 0, fileSize)
 	t := tar.NewReader(raw)
 	var ms []member
 	var total int64
 	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		h, err := t.Next()
 		if err == io.EOF {
 			break
@@ -88,10 +95,10 @@ func (a *archive) indexTAR() error {
 			return err
 		}
 		size := h.Size
-		if off > a.size-size {
+		if off > fileSize-size {
 			return io.ErrUnexpectedEOF
 		}
-		ms = append(ms, member{name, i, size, func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(a.file, off, size)), nil }})
+		ms = append(ms, member{name, i, size, func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(f, off, size)), nil }})
 	}
-	return a.init(ms)
+	return p.init(ms)
 }

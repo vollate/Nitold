@@ -200,6 +200,9 @@ func TestPreviewApply(t *testing.T) {
 	if a.ArchivesMatched != 3 || a.LabelsAdded != 5 || a.CategoriesCreated != 2 || a.CategoriesForReview != 1 {
 		t.Fatal(a)
 	}
+	if count(`SELECT count(*) FROM qi.archives WHERE id=$1 AND created_at=to_timestamp(10)`, p.Matches[0].ArchiveID) != 1 {
+		t.Fatal("date_added import did not update archive date")
+	}
 	a2, err := s.Apply(ctx, admin, p.RunID, ApplyOptions{EnableCategories: true})
 	check(t, err)
 	if a != a2 {
@@ -241,6 +244,9 @@ func TestPreviewApply(t *testing.T) {
 		svc := NewService(pool, root)
 		var b Backup
 		tags := strings.Repeat("x", 800) + ",batch label"
+		for i := range 110 {
+			b.Archives = append(b.Archives, Archive{ArcID: fmt.Sprintf("%040x", i+1000)})
+		}
 		for i := range 500 {
 			b.Archives = append(b.Archives, Archive{ArcID: fmt.Sprintf("%040x", i), Filename: "other.rar", Tags: tags})
 		}
@@ -249,7 +255,7 @@ func TestPreviewApply(t *testing.T) {
 		check(t, err)
 		p, err := svc.Preview(ctx, admin, lib, "large", bytes.NewReader(raw))
 		check(t, err)
-		if p.Matched != 500 || len(p.Matches) > 100 {
+		if p.Matched != 500 || p.Unmatched != 110 || len(p.Matches) != 100 || len(p.MatchedSamples) != 50 || len(p.UnmatchedSamples) != 50 || p.MatchedSamples[0].ArcID != b.Archives[110].ArcID || p.UnmatchedSamples[0].ArchiveID != nil {
 			t.Fatal(p)
 		}
 		res, err := svc.Apply(ctx, admin, p.RunID, ApplyOptions{EnableCategories: true})

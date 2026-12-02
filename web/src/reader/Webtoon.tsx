@@ -77,6 +77,8 @@ export default function Webtoon({
       }}
     >
       {archive.pages.map((p) => {
+        const probed = p.width > 0 && p.height > 0
+        const tiles = probed ? p.tiles : undefined
         const tileURL = (i: number) =>
           media.tile(
             archive.id,
@@ -90,20 +92,22 @@ export default function Webtoon({
           <div
             key={p.page_no}
             data-page={p.page_no}
-            className={p.tiles?.length ? 'strip-page strip-tiled' : 'strip-page'}
+            className={`strip-page${!probed ? ' strip-unprobed' : tiles?.length ? ' strip-tiled' : ''}`}
             style={
-              {
-                aspectRatio: `${p.width}/${p.height}`,
-                '--w': String(p.width),
-                '--h': String(p.height),
-                ...(p.tiles?.length && {
-                  '--tile-h': String(Math.max(...p.tiles.map((t) => t.height))),
-                }),
-              } as CSSProperties
+              probed
+                ? ({
+                    aspectRatio: `${p.width}/${p.height}`,
+                    '--w': String(p.width),
+                    '--h': String(p.height),
+                    ...(tiles?.length && {
+                      '--tile-h': String(Math.max(...tiles.map((t) => t.height))),
+                    }),
+                  } as CSSProperties)
+                : undefined
             }
           >
-            {p.tiles?.length ? (
-              p.tiles.map((tile) => (
+            {tiles?.length ? (
+              tiles.map((tile) => (
                 <img
                   key={tile.index}
                   alt={t('reader.tile', { page: p.page_no, tile: tile.index + 1 })}

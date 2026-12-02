@@ -1,17 +1,44 @@
-import { useEffect, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import type { JobDTO } from '../api/types'
 import { formatApiError, useI18n, type Translate } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
 
-const terminal = (j: JobDTO) => !['queued', 'running'].includes(j.status)
+export const terminal = (j: JobDTO) => !['queued', 'running'].includes(j.status)
 const fields = ['discovered', 'created', 'updated', 'skipped', 'failed'] as const
 const jobKind = (kind: string, t: Translate) =>
   kind === 'library.scan' ? t('jobs.kind.library.scan') : kind
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
-export function JobMonitor({ initial }: { initial: JobDTO }) {
+function refreshCatalog(client: QueryClient) {
+  for (const queryKey of [
+    ['libraries'],
+    ['admin', 'libraries'],
+    ['archives'],
+    ['labels'],
+    ['jobs'],
+  ]) {
+    void client.invalidateQueries({ queryKey })
+  }
+}
+function progressOf(job: JobDTO, counts = job.result, fallback = job.progress) {
+  const { done, total } = counts ?? {}
+  const fraction =
+    !terminal(job) && typeof done === 'number' && typeof total === 'number' && total > 0
+      ? done / total
+      : fallback
+  return Math.min(1, Math.max(0, fraction))
+}
+const percent = (progress: number) => `${(progress * 100).toFixed(1)}%`
+
+export function JobMonitor({
+  initial,
+  onUpdate,
+}: {
+  initial: JobDTO
+  onUpdate?: (job: JobDTO) => void
+}) {
   const { t } = useI18n()
   const id = initial.id,
     client = useQueryClient(),
@@ -46,20 +73,13 @@ export function JobMonitor({ initial }: { initial: JobDTO }) {
       } catch {
         return
       }
-      const p = object(data.payload ?? data),
-        progress =
-          typeof p.progress === 'number'
-            ? p.progress
-            : typeof p.done === 'number' && typeof p.total === 'number' && p.total > 0
-              ? p.done / p.total
-              : undefined
+      const p = object(data.payload ?? data)
       setLive((v) => ({
         ...v,
         ...p,
         ...object(p.counts),
         ...object(p.result),
         ...object(p.report),
-        ...(progress === undefined ? {} : { progress }),
       }))
       if (!['progress', 'scan.progress'].includes(String(data.event_type ?? event.type))) refresh()
     }
@@ -91,19 +111,35 @@ export function JobMonitor({ initial }: { initial: JobDTO }) {
     }
     return () => source.close()
   }, [id, stop, client])
+  const previousStatus = useRef(initial.status)
+  useEffect(() => {
+    if (
+      job.kind === 'library.scan' &&
+      job.status === 'succeeded' &&
+      previousStatus.current !== 'succeeded'
+    ) {
+      refreshCatalog(client)
+    }
+    previousStatus.current = job.status
+  }, [client, job.kind, job.status])
+
+  // If the stream disconnects, polling can eventually overtake the last event.
+  const snapshotAhead =
+    typeof live.done === 'number' &&
+    typeof job.result?.done === 'number' &&
+    job.result.done > live.done
+  const counts =
+    terminal(job) || snapshotAhead ? { ...live, ...job.result } : { ...job.result, ...live }
+  const progress = progressOf(
+    job,
+    counts,
+    !terminal(job) && typeof live.progress === 'number' ? live.progress : job.progress,
+  )
+  useEffect(() => {
+    onUpdate?.({ ...job, progress })
+  }, [job, progress, onUpdate])
   if (detail.error) return <ErrorBox error={detail.error} retry={detail.refetch} />
-  const counts = { ...live, ...job.result },
-    progress = Math.min(
-      1,
-      Math.max(
-        0,
-        terminal(job)
-          ? job.progress
-          : typeof live.progress === 'number'
-            ? live.progress
-            : job.progress,
-      ),
-    )
+  const { done, total, current } = counts
   return (
     <div className="scan-report">
       <b>
@@ -113,8 +149,9 @@ export function JobMonitor({ initial }: { initial: JobDTO }) {
         {t('jobs.attempt', {
           attempt: job.attempt,
           max: job.max_attempts,
-          percent: Math.round(progress * 100),
-        })}
+        })}{' '}
+        · {typeof done === 'number' && typeof total === 'number' && `${done} / ${total} · `}
+        {percent(progress)}
       </p>
       <progress aria-label={t('jobs.progress')} value={progress} max={1} />
       {job.kind === 'library.scan' && (
@@ -122,9 +159,14 @@ export function JobMonitor({ initial }: { initial: JobDTO }) {
           {fields
             .map(
               (k) =>
-                `${t(`jobs.${k}`)} ${typeof counts[k] === 'number' ? counts[k] : k === 'discovered' && typeof live.total === 'number' ? live.total : '—'}`,
+                `${t(`jobs.${k}`)} ${typeof counts[k] === 'number' ? counts[k] : k === 'discovered' && typeof total === 'number' ? total : '—'}`,
             )
             .join(' · ')}
+        </p>
+      )}
+      {!terminal(job) && typeof current === 'string' && current.length > 0 && (
+        <p className="scan-current" title={current}>
+          {t('jobs.scanCurrent', { current })}
         </p>
       )}
       {job.error_code && (
@@ -147,39 +189,73 @@ export function JobMonitor({ initial }: { initial: JobDTO }) {
     </div>
   )
 }
-export default function Jobs() {
+function JobRow({ job }: { job: JobDTO }) {
   const { t, locale } = useI18n()
+  const client = useQueryClient()
+  const [toggled, setToggled] = useState<boolean>()
+  const [monitored, setMonitored] = useState<JobDTO>()
+  // A mounted monitor has supplied a snapshot: keep it visible through completion.
+  const open = toggled ?? (!terminal(job) || monitored !== undefined)
+  const live = open && !terminal(job) ? monitored : undefined
+  const previousStatus = useRef(job.status)
+  useEffect(() => {
+    // Without a mounted detail monitor, the list poll detects completion instead.
+    if (
+      !open &&
+      job.kind === 'library.scan' &&
+      job.status === 'succeeded' &&
+      previousStatus.current !== 'succeeded'
+    ) {
+      refreshCatalog(client)
+    }
+    previousStatus.current = job.status
+  }, [client, job.kind, job.status, open])
+  return (
+    <li className="job-item">
+      <div className="job-header">
+        <span>
+          {jobKind(job.kind, t)} · {t(`jobs.status.${live?.status ?? job.status}`)} ·{' '}
+          {percent(live?.progress ?? progressOf(job))}
+          <br />
+          <small>
+            {job.library_id && `${job.library_id} · `}
+            <time dateTime={job.created_at}>
+              {new Date(job.created_at).toLocaleString(locale, {
+                dateStyle: 'short',
+                timeStyle: 'short',
+              })}
+            </time>
+          </small>
+        </span>
+        <button aria-expanded={open} onClick={() => setToggled(!open)}>
+          {t(open ? 'jobs.hide' : 'jobs.view')}
+        </button>
+      </div>
+      {open && <JobMonitor initial={job} onUpdate={setMonitored} />}
+    </li>
+  )
+}
+
+export default function Jobs() {
+  const { t } = useI18n()
   const list = useQuery({
-      queryKey: ['jobs'],
-      queryFn: () => api.listJobs({ limit: 30 }),
-      refetchInterval: 5000,
-    }),
-    [selected, setSelected] = useState<JobDTO>()
+    queryKey: ['jobs'],
+    queryFn: () => api.listJobs({ limit: 30 }),
+    refetchInterval: 5000,
+  })
   return (
     <section className="panel">
       <h2>{t('console.tab.jobs')}</h2>
-      {list.error ? (
-        <ErrorBox error={list.error} retry={list.refetch} />
-      ) : !list.data ? (
-        <Loading />
-      ) : (
+      {list.error && <ErrorBox error={list.error} retry={list.refetch} />}
+      {list.isPending && <Loading />}
+      {list.data && (
         <>
           <ul className="rows">
-            {list.data.items.map((j) => (
-              <li key={j.id}>
-                <span>
-                  {jobKind(j.kind, t)} · {t(`jobs.status.${j.status}`)}
-                  <br />
-                  <small>
-                    {j.library_id} · {new Date(j.created_at).toLocaleString(locale)}
-                  </small>
-                </span>
-                <button onClick={() => setSelected(j)}>{t('jobs.view')}</button>
-              </li>
+            {list.data.items.map((job) => (
+              <JobRow key={job.id} job={job} />
             ))}
           </ul>
           {!list.data.items.length && <p>{t('jobs.empty')}</p>}
-          {selected && <JobMonitor key={selected.id} initial={selected} />}
         </>
       )}
     </section>

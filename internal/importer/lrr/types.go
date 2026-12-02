@@ -38,19 +38,21 @@ type Match struct {
 	RevisionID *uuid.UUID `json:"revision_id,omitempty"`
 }
 type PreviewResult struct {
-	BySHA1        int       `json:"matched_by_sha1"`
-	ByFilename    int       `json:"matched_by_filename"`
-	Labels        int       `json:"total_labels"`
-	CategoryNames []string  `json:"category_previews"`
-	RunID         uuid.UUID `json:"run_id"`
-	SourceID      uuid.UUID `json:"source_id"`
-	InputDigest   string    `json:"input_digest"`
-	MappingDigest string    `json:"mapping_digest"`
-	Matched       int       `json:"matched"`
-	Ambiguous     int       `json:"ambiguous"`
-	Unmatched     int       `json:"unmatched"`
-	Categories    int       `json:"categories"`
-	Matches       []Match   `json:"matches"`
+	BySHA1           int       `json:"matched_by_sha1"`
+	ByFilename       int       `json:"matched_by_filename"`
+	Labels           int       `json:"total_labels"`
+	CategoryNames    []string  `json:"category_previews"`
+	RunID            uuid.UUID `json:"run_id"`
+	SourceID         uuid.UUID `json:"source_id"`
+	InputDigest      string    `json:"input_digest"`
+	MappingDigest    string    `json:"mapping_digest"`
+	Matched          int       `json:"matched"`
+	Ambiguous        int       `json:"ambiguous"`
+	Unmatched        int       `json:"unmatched"`
+	Categories       int       `json:"categories"`
+	MatchedSamples   []Match   `json:"matched_samples"`
+	UnmatchedSamples []Match   `json:"unmatched_samples"`
+	Matches          []Match   `json:"matches"`
 } // Matches is a bounded preview sample.
 type ApplyOptions struct {
 	Visibility       string `json:"category_visibility"`

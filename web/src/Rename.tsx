@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { useI18n, type MessageKey } from './i18n'
-import { ErrorBox, useRequiredFieldMessages } from './ui'
+import { Dialog, ErrorBox, useRequiredFieldMessages } from './ui'
 
 export default function Rename({
   value,
   label,
   save,
+  compact = false,
 }: {
   value: string
+  compact?: boolean
   label: MessageKey
   save: (name: string) => Promise<void>
 }) {
@@ -16,21 +18,23 @@ export default function Rename({
   const fieldMessages = useRequiredFieldMessages()
   const [draft, setDraft] = useState<string | null>(null)
   const rename = useMutation({ mutationFn: save, onSuccess: () => setDraft(null) })
-  if (draft === null)
-    return (
-      <button
-        type="button"
-        aria-label={t('common.renameItem', { name: value })}
-        onClick={() => {
-          rename.reset()
-          setDraft(value)
-        }}
-      >
-        {t('common.rename')}
-      </button>
-    )
+  const trigger = (
+    <button
+      type="button"
+      title={t('common.rename')}
+      aria-haspopup={compact ? 'dialog' : undefined}
+      aria-label={t('common.renameItem', { name: value })}
+      onClick={() => {
+        rename.reset()
+        setDraft(value)
+      }}
+    >
+      {compact ? '✎' : t('common.rename')}
+    </button>
+  )
+  if (draft === null) return trigger
   const name = draft.trim()
-  return (
+  const form = (
     <form
       {...fieldMessages}
       className="stack"
@@ -57,5 +61,19 @@ export default function Rename({
         </button>
       </div>
     </form>
+  )
+  return compact ? (
+    <>
+      {trigger}
+      <Dialog
+        title={t('common.renameItem', { name: value })}
+        close={() => setDraft(null)}
+        busy={rename.isPending}
+      >
+        {form}
+      </Dialog>
+    </>
+  ) : (
+    form
   )
 }

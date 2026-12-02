@@ -1,0 +1,297 @@
+import { useId, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
+import { api, media } from '../api/client'
+import type { Archive, Label } from '../api/types'
+import { useI18n } from '../i18n'
+import { cardLabels, type DisplaySettings } from './display'
+import { AddToCategory } from './MembershipPicker'
+import Favorite from '../Favorite'
+import Rename from '../Rename'
+import { labelTerm } from '../LabelSearch'
+
+type Filter = (term: string) => void
+function TagPill({
+  label,
+  filter,
+  nameOnly = false,
+}: {
+  label: Label
+  filter: Filter
+  nameOnly?: boolean
+}) {
+  const { t } = useI18n(),
+    key = labelTerm(label),
+    exclude = t('browser.exclude', { label: label.normalized_key })
+  return (
+    <span className="pill">
+      <button
+        title={t('browser.filter', { label: label.normalized_key })}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          filter('-' + key)
+        }}
+        onClick={(e) => filter((e.altKey ? '-' : '') + key)}
+      >
+        {label.namespace && !nameOnly ? label.normalized_key : label.name}
+      </button>
+      <button aria-label={exclude} title={exclude} onClick={() => filter('-' + key)}>
+        −
+      </button>
+    </span>
+  )
+}
+function Tools({ a, compact = false }: { a: Archive; compact?: boolean }) {
+  const client = useQueryClient()
+  return (
+    <div className="actions card-tools">
+      <Favorite compact id={a.id} value={a.is_favorite} />
+      {a.can_manage && (
+        <Rename
+          compact
+          value={a.title}
+          label="common.title"
+          save={async (title) => {
+            await api.patch(a.id, { title })
+            await client.invalidateQueries({ queryKey: ['archives'] })
+          }}
+        />
+      )}
+      <AddToCategory compact={compact} archiveId={a.id} libraryId={a.library_id} />
+    </div>
+  )
+}
+function CardLabels({
+  visible,
+  rest,
+  max,
+  filter,
+}: {
+  visible: Label[]
+  rest: Label[]
+  max: number
+  filter: Filter
+}) {
+  const { t } = useI18n(),
+    id = useId(),
+    ref = useRef<HTMLDivElement>(null),
+    [open, setOpen] = useState(false)
+  return (
+    <div className="pills card-labels" style={{ gridTemplateRows: `repeat(${max + 1}, 1.7rem)` }}>
+      {visible.map((l) => (
+        <TagPill key={l.id} label={l} filter={filter} />
+      ))}
+      {rest.length > 0 && (
+        <>
+          <button
+            className="more-tags"
+            popoverTarget={id}
+            aria-label={t('browser.moreTags', { count: rest.length })}
+          >
+            +{rest.length}
+          </button>
+          <div
+            popover="auto"
+            id={id}
+            ref={ref}
+            className="display-panel panel"
+            onToggle={(e) => setOpen(e.newState === 'open')}
+          >
+            <strong>{t('browser.moreTags', { count: rest.length })}</strong>
+            {open && (
+              <div className="pills">
+                {rest.map((l) => (
+                  <TagPill
+                    key={l.id}
+                    label={l}
+                    filter={(s) => {
+                      ref.current?.hidePopover()
+                      filter(s)
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+export function Gallery({
+  a,
+  back,
+  settings,
+  filter,
+  selected,
+  multi,
+  pick,
+}: {
+  a: Archive
+  back: string
+  settings: DisplaySettings
+  filter: Filter
+  selected: boolean
+  multi: boolean
+  pick: (range: boolean) => void
+}) {
+  const { t, locale } = useI18n(),
+    navigate = useNavigate(),
+    [preview, setPreview] = useState(false)
+  const mode = settings.viewMode,
+    thumbnail = mode === 'thumbnail',
+    extended = mode === 'extended',
+    compact = mode === 'compact',
+    labels = a.labels ?? [],
+    { visible, rest } = cardLabels(labels, settings)
+  const to = '/read/' + encodeURIComponent(a.id),
+    state = { back },
+    done = Math.min(a.current_page ?? 0, a.page_count),
+    date = new Date(a.created_at)
+  const check = (
+    <input
+      type="checkbox"
+      className="work-check"
+      aria-label={t('gallery.select', { title: a.title })}
+      checked={selected}
+      onChange={(e) => pick((e.nativeEvent as MouseEvent).shiftKey)}
+    />
+  )
+  const flags = (
+    <span className="flags">
+      {a.is_new && <b className="flag new">{t('browser.flag.new')}</b>}
+      {labels.some((l) => l.normalized_key === ':untag') && (
+        <b className="flag">{t('browser.flag.untag')}</b>
+      )}
+      {labels.some((l) => l.normalized_key === 'rating:r18') && (
+        <b className="flag rating">{t('browser.flag.r18')}</b>
+      )}
+    </span>
+  )
+  const format = (
+    <span className="badge">
+      {a.format === 'folder' || a.format === 'seven_zip'
+        ? t(`browser.format.${a.format}`)
+        : a.format?.toUpperCase()}
+    </span>
+  )
+  const pages = t('browser.pages', { done, total: a.page_count }),
+    progress = <progress aria-label={t('browser.progress')} value={done} max={a.page_count || 1} />
+  const cover = (
+    <Link
+      className="cover"
+      to={to}
+      state={state}
+      aria-label={t('browser.read', { title: a.title })}
+    >
+      <img loading="lazy" decoding="async" alt={a.title} src={media.cover(a.id)} />
+      {thumbnail && flags}
+    </Link>
+  )
+  const startPreview = () => {
+    if (!thumbnail && !extended && matchMedia('(hover:hover) and (pointer:fine)').matches)
+      setPreview(true)
+  }
+  const title = (
+    <span
+      className="work-title"
+      onMouseEnter={startPreview}
+      onMouseLeave={() => setPreview(false)}
+      onFocus={startPreview}
+      onBlur={() => setPreview(false)}
+    >
+      <Link className="book-title" title={a.title} to={to} state={state}>
+        {a.title}
+      </Link>
+      {preview && !thumbnail && !extended && (
+        <img className="hover-cover" alt="" src={media.cover(a.id)} />
+      )}
+    </span>
+  )
+  const groups = new Map<string, Label[]>()
+  if (extended)
+    for (const l of [...visible, ...rest]) {
+      const ns = l.normalized_key.split(':')[0]
+      if (!groups.has(ns)) groups.set(ns, [])
+      groups.get(ns)!.push(l)
+    }
+  return (
+    <article
+      data-id={a.id}
+      data-selected={selected}
+      className={(thumbnail ? 'book' : 'gallery-row ' + mode) + (multi ? ' multi' : '')}
+      onClickCapture={(e) => {
+        const target = e.target as HTMLElement
+        if (target.closest('button,input,select,textarea,dialog,[popover],label')) return
+        if (multi || e.ctrlKey || e.metaKey || e.shiftKey) {
+          e.preventDefault()
+          e.stopPropagation()
+          pick(e.shiftKey)
+        } else if (!target.closest('a')) navigate(to, { state })
+      }}
+    >
+      {thumbnail ? (
+        <>
+          <div className="cover-frame">
+            {cover}
+            {check}
+          </div>
+          <div className="book-body">
+            {title}
+            <div className="book-meta">
+              {format}
+              <span>{pages}</span>
+            </div>
+            <Tools a={a} />
+            {progress}
+            <CardLabels visible={visible} rest={rest} max={settings.maxTags} filter={filter} />
+          </div>
+        </>
+      ) : (
+        <>
+          {check}
+          {extended && cover}
+          <div className="row-content">
+            <div className="row-main">
+              <span className="row-flags">
+                {format}
+                {flags}
+              </span>
+              {title}
+              <span className="row-pages">
+                {pages}
+                {(compact || extended) && progress}
+              </span>
+              <time title={t('browser.sort.created_at')} dateTime={a.created_at}>
+                {Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString(locale)}
+              </time>
+              <Tools a={a} compact />
+            </div>
+            {compact && (
+              <div className="pills">
+                {visible.map((l) => (
+                  <TagPill key={l.id} label={l} filter={filter} />
+                ))}
+              </div>
+            )}
+            {extended && (
+              <>
+                {[...groups].map(([ns, tags]) => (
+                  <div className="tag-group" key={ns}>
+                    <strong>{ns || t('gallery.general')}</strong>
+                    <div className="pills">
+                      {tags.map((l) => (
+                        <TagPill nameOnly key={l.id} label={l} filter={filter} />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                {a.description && <p className="summary">{a.description}</p>}
+              </>
+            )}
+          </div>
+        </>
+      )}
+    </article>
+  )
+}

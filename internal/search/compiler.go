@@ -24,7 +24,7 @@ type categoryDef struct {
 }
 type resolver func(string) ([]categoryDef, error)
 
-// CompileExpr produces a parameterized predicate for aliases a,r,s. It does not
+// CompileExpr produces a parameterized predicate for aliases a,r,s,p. It does not
 // grant access: callers MUST also apply BuildArchiveSQL. Category references
 // require transaction-scoped resolution and are disallowed in stored queries.
 func CompileExpr(expr Expr, start int) (authz.CompiledFilter, error) {
@@ -85,18 +85,31 @@ func (c *compiler) expr(n node) (string, error) {
 
 var escapeLike = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
+// Replace in one pass: a wildcard '?' becomes SQL '_', but a literal '_' is escaped.
+var labelLike = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`, `*`, `%`, `?`, `_`)
+
 func pattern(v string) string { return "%" + escapeLike.Replace(v) + "%" }
 func (c *compiler) term(t TermExpr) (string, error) {
 	switch t.Kind {
 	case New, Unread, Favorite:
 		p := map[Kind]string{New: readmodel.IsNew, Unread: "(" + readmodel.ReadStatus + "='unread')", Favorite: readmodel.IsFavorite}[t.Kind]
 		return "(" + p + " = " + c.bind(t.Value == "true") + ")", nil
+	case Pages, Read:
+		col := "r.page_count"
+		if t.Kind == Read {
+			col = "coalesce(p.current_page, 0)"
+		}
+		op, n, err := comparison(t.Value)
+		if err != nil {
+			return "", err
+		}
+		return col + op + c.bind(n) + "::bigint", nil
 	case Label:
 		op := "="
 		v := t.Value
-		if strings.Contains(v, "*") {
+		if strings.ContainsAny(v, "*?") {
 			op = " LIKE "
-			v = strings.ReplaceAll(escapeLike.Replace(v), "*", "%")
+			v = labelLike.Replace(v)
 		}
 		k := op + c.bind(v)
 		return `EXISTS(SELECT FROM qi.archive_labels al JOIN qi.labels l ON l.id=al.label_id WHERE al.archive_id=a.id AND (l.normalized_key` + k + ` OR EXISTS(SELECT FROM qi.label_aliases x WHERE x.label_id=l.id AND x.normalized_key` + k + `)))`, nil

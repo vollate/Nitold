@@ -24,6 +24,8 @@ const (
 	Unread   Kind = "unread"
 	Favorite Kind = "favorite"
 	Category Kind = "category"
+	Pages    Kind = "pages"
+	Read     Kind = "read"
 )
 
 type Term struct {
@@ -39,14 +41,22 @@ type AST struct {
 }
 
 type token struct {
-	field, value             string
-	scoped, quoted, negative bool
+	field, value                    string
+	scoped, quoted, negative, exact bool
+	literal                         Kind // explicit quoted text/pattern for otherwise ambiguous v1 terms
 }
 
 // next consumes one entire term. Quotes may surround a literal or a field's
 // value, but may not straddle a term boundary or define a field name.
 func next(input string) (t token, rest string, err error) {
 	input, t.negative = strings.CutPrefix(input, "-")
+	if strings.HasPrefix(input, `+"`) || strings.HasPrefix(input, `*"`) {
+		t.literal = Text
+		if input[0] == '*' {
+			t.literal = Label
+		}
+		input = input[1:]
+	}
 	pos := strings.IndexFunc(input, func(r rune) bool { return r == ':' || r == '"' || delimiter(r) })
 	if pos >= 0 && input[pos] == ':' {
 		t.scoped = true
@@ -84,12 +94,14 @@ func next(input string) (t token, rest string, err error) {
 			return t, "", fmt.Errorf("%w: unclosed quote", ErrInvalidQuery)
 		}
 		t.value = b.String()
+		rest, t.exact = strings.CutPrefix(rest, "$")
 	} else {
 		n := strings.IndexFunc(input, delimiter)
 		if n < 0 {
 			n = len(input)
 		}
 		t.value, rest = input[:n], input[n:]
+		t.value, t.exact = strings.CutSuffix(t.value, "$")
 		if strings.ContainsRune(t.value, '"') {
 			return t, "", ErrInvalidQuery
 		}
@@ -105,17 +117,33 @@ func next(input string) (t token, rest string, err error) {
 	}
 	return t, rest, nil
 }
-func delimiter(r rune) bool { return r == '(' || r == ')' || unicode.IsSpace(r) }
+func delimiter(r rune) bool { return r == '(' || r == ')' || r == ',' || unicode.IsSpace(r) }
 func makeTerm(t token) (Term, error) {
 	var err error
 	term := Term{Kind: Text, Value: t.value, Negated: t.negative}
 	switch {
+	case t.exact:
+		ns, name := t.field, t.value
+		if !t.scoped && t.quoted {
+			if field, val, ok := strings.Cut(name, ":"); ok {
+				ns, name = field, val
+			}
+		}
+		term.Kind = Label
+		term.Value, err = catalog.CanonicalKey(ns, name)
+		if err != nil || t.literal != "" || strings.ContainsAny(term.Value, "*?") {
+			return Term{}, ErrInvalidQuery
+		}
+	case t.literal != "":
+		term.Kind = t.literal
 	case t.scoped:
 		switch catalog.NormalizeKey(t.field) {
 		case "title":
 			term.Kind = Title
 		case "category":
 			term.Kind = Category
+		case "pages", "read":
+			term.Kind = Kind(catalog.NormalizeKey(t.field))
 		case "new", "unread", "favorite":
 			term.Kind = Kind(catalog.NormalizeKey(t.field))
 			term.Value = strings.ToLower(t.value)
@@ -129,7 +157,7 @@ func makeTerm(t token) (Term, error) {
 				return Term{}, fmt.Errorf("%w: %v", ErrInvalidQuery, err)
 			}
 		}
-	case !t.quoted && strings.Contains(t.value, "*"):
+	case !t.quoted && strings.ContainsAny(t.value, "*?"):
 		term.Kind = Label
 		term.Value = catalog.NormalizeKey(t.value)
 	case t.quoted:
@@ -178,6 +206,16 @@ func Parse(q string) (AST, error) {
 	var ast AST
 	var p parser
 	for q = strings.TrimSpace(q); q != ""; q = strings.TrimLeftFunc(q, unicode.IsSpace) {
+		if strings.HasPrefix(q, "-(") {
+			p.tokens = append(p.tokens, lexeme{op: "NOT"})
+			q = q[1:]
+			continue
+		}
+		if q[0] == ',' { // An explicit separator requires terms on both sides.
+			p.tokens = append(p.tokens, lexeme{op: "AND"})
+			q = q[1:]
+			continue
+		}
 		if q[0] == '(' || q[0] == ')' {
 			p.tokens = append(p.tokens, lexeme{op: q[:1]})
 			q = q[1:]
@@ -188,7 +226,7 @@ func Parse(q string) (AST, error) {
 			return AST{}, err
 		}
 		q = rest
-		if !t.scoped && !t.quoted && !t.negative {
+		if !t.scoped && !t.quoted && !t.negative && !t.exact {
 			switch op := strings.ToUpper(t.value); op {
 			case "AND", "OR", "NOT":
 				p.tokens = append(p.tokens, lexeme{op: op})

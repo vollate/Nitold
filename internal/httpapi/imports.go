@@ -74,18 +74,10 @@ func (a *API) previewImport(w http.ResponseWriter, r *http.Request) error {
 	if e != nil {
 		return e
 	}
-	matched, unmatched := []lrr.Match{}, []lrr.Match{}
-	for _, m := range v.Matches {
-		if m.ArchiveID != nil {
-			matched = append(matched, m)
-		} else {
-			unmatched = append(unmatched, m)
-		}
-	}
 	if v.CategoryNames == nil {
 		v.CategoryNames = []string{}
 	}
-	respond(w, 200, map[string]any{"run_id": v.RunID, "source_id": v.SourceID, "library_id": id, "status": "preview", "summary": map[string]int{"total_archives": v.Matched + v.Unmatched + v.Ambiguous, "matched_by_sha1": v.BySHA1, "matched_by_filename": v.ByFilename, "unmatched": v.Unmatched, "ambiguous": v.Ambiguous, "total_labels": v.Labels, "total_categories": v.Categories}, "matched_samples": matched, "unmatched_samples": unmatched, "category_previews": v.CategoryNames})
+	respond(w, 200, map[string]any{"run_id": v.RunID, "source_id": v.SourceID, "library_id": id, "status": "preview", "summary": map[string]int{"total_archives": v.Matched + v.Unmatched + v.Ambiguous, "matched_by_sha1": v.BySHA1, "matched_by_filename": v.ByFilename, "unmatched": v.Unmatched, "ambiguous": v.Ambiguous, "total_labels": v.Labels, "total_categories": v.Categories}, "matched_samples": v.MatchedSamples, "unmatched_samples": v.UnmatchedSamples, "category_previews": v.CategoryNames})
 	return nil
 }
 func (a *API) applyImport(w http.ResponseWriter, r *http.Request) error {

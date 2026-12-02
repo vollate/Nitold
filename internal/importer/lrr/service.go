@@ -241,7 +241,7 @@ func planDigest(a, c hash.Hash) []byte {
 	return d[:]
 }
 func (s *Service) Preview(ctx context.Context, actorID, libraryID uuid.UUID, sourceName string, backupData io.Reader) (PreviewResult, error) {
-	var out PreviewResult
+	out := PreviewResult{MatchedSamples: []Match{}, UnmatchedSamples: []Match{}}
 	if backupData == nil || strings.TrimSpace(sourceName) == "" || len(sourceName) > 1024 {
 		return out, ErrInvalidBackup
 	}
@@ -301,7 +301,12 @@ func (s *Service) Preview(ctx context.Context, actorID, libraryID uuid.UUID, sou
 			default:
 				out.Matched++
 			}
-			if len(out.Matches) < 100 {
+			samples := &out.MatchedSamples
+			if match.ArchiveID == nil {
+				samples = &out.UnmatchedSamples
+			}
+			if len(*samples) < 50 {
+				*samples = append(*samples, match)
 				out.Matches = append(out.Matches, match)
 			}
 			if match.ArchiveID == nil {

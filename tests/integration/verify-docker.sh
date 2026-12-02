@@ -16,6 +16,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+if [[ ! -f web/dist/index.html ]]; then
+    (cd web && pnpm install --frozen-lockfile && pnpm run build)
+fi
 go mod tidy
 go vet ./...
 go build ./...

@@ -42,6 +42,7 @@ func publicResult(raw json.RawMessage) json.RawMessage {
 		return nil
 	}
 	delete(m, "errors")
+	delete(m, "rel_path")
 	b, _ := json.Marshal(m)
 	return b
 }
@@ -169,9 +170,6 @@ func (a *API) events(s scope, w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 		for _, ev := range evs {
-			if _, e = check(); e != nil {
-				return nil
-			}
 			if ev.EventType == "scan.progress" || ev.EventType == "scan.completed" {
 				var m map[string]json.RawMessage
 				if json.Unmarshal(ev.Payload, &m) != nil {

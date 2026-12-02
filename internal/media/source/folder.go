@@ -14,7 +14,8 @@ import (
 
 type folder struct {
 	pages
-	root *os.Root
+	fingerprint [32]byte
+	root        *os.Root
 }
 
 func (f *folder) Close() error         { return f.root.Close() }
@@ -38,7 +39,8 @@ func (f *folder) SourceSHA256(ctx context.Context) (sum [32]byte, err error) {
 	return sum, nil
 }
 
-func openFolder(root *os.Root, rel string) (_ media.MediaSource, err error) {
+func openFolder(ctx context.Context, root *os.Root, rel string) (_ *folder, err error) {
+	mtimes := make(map[string]int64)
 	r, err := root.OpenRoot(rel)
 	if err != nil {
 		return nil, err
@@ -49,7 +51,7 @@ func openFolder(root *os.Root, rel string) (_ media.MediaSource, err error) {
 		}
 	}()
 	ms := []member{}
-	err = readDir(context.Background(), r, ".", func(e os.DirEntry) error {
+	err = readDir(ctx, r, ".", func(e os.DirEntry) error {
 		name := e.Name()
 		if !visible(name) || !imageName(name) || !e.Type().IsRegular() {
 			return nil
@@ -61,6 +63,8 @@ func openFolder(root *os.Root, rel string) (_ media.MediaSource, err error) {
 		if !st.Mode().IsRegular() {
 			return nil
 		}
+		mtime := st.ModTime().UnixNano()
+		mtimes[name] = mtime
 		size := st.Size()
 		ms = append(ms, member{key: name, size: size, open: func() (io.ReadCloser, error) {
 			f, err := openRegular(r, name)
@@ -68,7 +72,7 @@ func openFolder(root *os.Root, rel string) (_ media.MediaSource, err error) {
 				return nil, err
 			}
 			now, err := f.Stat()
-			if err != nil || now.Size() != size {
+			if err != nil || now.Size() != size || now.ModTime().UnixNano() != mtime {
 				f.Close()
 				return nil, errors.New("folder member changed")
 			}
@@ -86,9 +90,15 @@ func openFolder(root *os.Root, rel string) (_ media.MediaSource, err error) {
 	if err = f.init(ms); err != nil {
 		return nil, err
 	}
-	for i := range f.sorted {
+	h := sha256.New()
+	io.WriteString(h, "qi-folder-v1:")
+	for i, m := range f.sorted {
 		f.sorted[i].index = i
+		io.WriteString(h, m.key)
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(m.size)))
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(mtimes[m.key])))
 	}
+	copy(f.fingerprint[:], h.Sum(nil))
 	return f, nil
 }
 

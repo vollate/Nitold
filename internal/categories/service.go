@@ -112,6 +112,10 @@ func (s *Service) write(ctx context.Context, user uuid.UUID, p *authz.UserPolicy
 	if !actor(user, p) {
 		return pgx.ErrNoRows
 	}
+	return s.writeAs(ctx, user, fn)
+}
+
+func (s *Service) writeAs(ctx context.Context, user uuid.UUID, fn func(pgx.Tx, *authz.UserPolicy) error) error {
 	fresh, err := s.loader.Load(ctx, user)
 	if err != nil {
 		return err
@@ -213,7 +217,7 @@ func (s *Service) Delete(ctx context.Context, user uuid.UUID, p *authz.UserPolic
 }
 
 // members returns the exact same ACL + match predicate for counts and pages.
-func members(c Category, p *authz.UserPolicy) (from, where string, args []any, err error) {
+func members(c *Category, p *authz.UserPolicy) (from, where string, args []any, err error) {
 	f := authz.BuildArchiveSQL(*p, []uuid.UUID{c.LibraryID}, false, 1)
 	from = ` FROM qi.archives a ` + readmodel.RevisionJoin + readmodel.StateJoin
 	args = f.Args
@@ -233,6 +237,8 @@ func members(c Category, p *authz.UserPolicy) (from, where string, args []any, e
 	if err != nil {
 		return "", "", nil, err
 	}
+	c.QueryText = search.FormatExpr(e)
+	from += readmodel.ProgressJoin
 	pred, err := search.CompileExpr(e, len(args)+1)
 	if err != nil {
 		return "", "", nil, err
@@ -256,9 +262,9 @@ func (s *Service) List(ctx context.Context, user uuid.UUID, p *authz.UserPolicy,
 		// Compile the stored predicates in Go but count exclusively in SQL. Send all
 		// counts in one batch instead of a network round trip per category.
 		batch := new(pgx.Batch)
-		for i, c := range out {
-			out[i].CanEdit = canEdit(c, p)
-			from, where, args, e := members(c, p)
+		for i := range out {
+			out[i].CanEdit = canEdit(out[i], p)
+			from, where, args, e := members(&out[i], p)
 			if e != nil {
 				return e
 			}
@@ -299,7 +305,7 @@ func (s *Service) ArchivePage(ctx context.Context, user uuid.UUID, p *authz.User
 			out, total = result.Items, result.Total
 			return e
 		}
-		from, where, args, e := members(c, p)
+		from, where, args, e := members(&c, p)
 		if e != nil {
 			return e
 		}
@@ -322,7 +328,7 @@ func (s *Service) ArchivePage(ctx context.Context, user uuid.UUID, p *authz.User
 
 func hydrateEdit(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, c *Category) error {
 	c.CanEdit = canEdit(*c, p)
-	from, where, args, err := members(*c, p)
+	from, where, args, err := members(c, p)
 	if err != nil {
 		return err
 	}

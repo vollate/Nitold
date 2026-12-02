@@ -96,6 +96,28 @@ type PageInfo struct {
 	ContentSHA256 [32]byte
 }
 
+// FastScanResult describes a metadata-only index. SourceSHA256 identifies the
+// fingerprint scheme, not a digest of every byte of the original archive.
+type FastScanResult struct {
+	SourceSHA256 [32]byte
+	PrefixSHA1   string // LANraragi ID for files; empty for folders.
+	Pages        []PageInfo
+}
+
+type FastScanner interface {
+	FastScan(context.Context, *os.Root, string, Format) (FastScanResult, error)
+}
+
+type PageDimension struct {
+	PageNo        int
+	MediaType     string
+	Width, Height int
+}
+
+type DimensionProber interface {
+	ProbeDimensions(context.Context, *os.Root, string, Format, []PageInfo) ([]PageDimension, error)
+}
+
 type MediaSource interface {
 	Format() Format
 	ListPages(ctx context.Context) ([]PageInfo, error)

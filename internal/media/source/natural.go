@@ -56,11 +56,21 @@ func visible(name string) bool {
 }
 
 func imageName(s string) bool {
+	return imageMIME(s) != ""
+}
+
+func imageMIME(s string) string {
 	switch strings.ToLower(path.Ext(s)) {
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp":
-		return true
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
 	}
-	return false
+	return ""
 }
 
 func sniff(b []byte) string {

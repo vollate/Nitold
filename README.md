@@ -1,18 +1,18 @@
 # Quic-Image · M2 本地运行
 
-在项目根目录执行。需要 Go 1.24+、Docker Compose（或 Podman 的 Compose provider）、`make` 和 `pg_isready`。Go 服务内嵌 `web/dist/`，运行时不用另起 Node 服务。
+在项目根目录执行。需要 Go 1.24+、Node 24+、`pnpm`、Docker Compose（或 Podman 的 Compose provider）、`just` 和 `pg_isready`。`web/dist/` 在构建时自动生成并内嵌到 Go 服务，运行时不用另起 Node 服务。
 
 ```sh
-make dev-up          # 仅启动本项目的开发 PG、Redis，需要 54329 和 63799 端口
-make migrate
-make dev-bootstrap   # 仅首次执行；按终端提示设置 admin 密码
-make dev-serve       # http://127.0.0.1:8080 ，仅监听回环地址
+just dev-up          # 仅启动本项目的开发 PG、Redis，需要 54329 和 63799 端口
+just migrate
+just dev-bootstrap   # 仅首次执行；按终端提示设置 admin 密码
+just dev-serve       # 自动构建 web/dist 并启动 http://127.0.0.1:8080 ，仅监听回环地址
 ```
 
-1. 把 CBZ/ZIP、RAR、7z、TAR（含 gzip/zstd）、PDF 或装有图片的目录放入 `library/`；也可以在 `make dev-serve` 前将 `QI_LIBRARY_ROOT` 设为已有书库的绝对路径。
+1. 把 CBZ/ZIP、RAR、7z、TAR（含 gzip/zstd）、PDF 或装有图片的目录放入 `library/`；也可以在 `just dev-serve` 前将 `QI_LIBRARY_ROOT` 设为已有书库的绝对路径。
 2. 用 `admin` 登录，打开 **控制台 → 书库与扫描 → 创建书库**。相对路径留空代表整个根目录；多个书库建议使用不同子目录。点击 **触发扫描**，返回首页开始阅读。
 3. 控制台可创建用户、邀请和组；在书库下授权。`manager` 还需要“允许管理”才能扫描或编辑。给 `:untag` 加 Gate，可将未标注作品先留给获准的整理员。
-4. Ctrl-C 停止 Web 服务，`make dev-down` 关闭本项目开发容器（保留数据卷）。开发默认凭据和非 Secure cookie 不适用于公网部署。
+4. Ctrl-C 停止 Web 服务，`just dev-down` 关闭本项目开发容器（保留数据卷）。开发默认凭据和非 Secure cookie 不适用于公网部署。
 
 默认原图、下载直读，派生图由纯 Go 渲染。要隔离渲染，在另一个终端执行：
 
@@ -21,7 +21,7 @@ mkdir -p -m 700 scratch/ipc
 go run ./cmd/qi-media-worker supervise --socket "$PWD/scratch/ipc/media.sock"
 ```
 
-然后用 `MEDIA_ENDPOINT="unix://$PWD/scratch/ipc/media.sock" make dev-serve` 启动应用。派生缓存在 `cache/`；库文件只读。
+然后用 `MEDIA_ENDPOINT="unix://$PWD/scratch/ipc/media.sock" just dev-serve` 启动应用。派生缓存在 `cache/`；库文件只读。
 
 ## M2 运行说明
 

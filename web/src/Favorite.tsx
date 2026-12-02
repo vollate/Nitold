@@ -6,10 +6,12 @@ export default function Favorite({
   id,
   value,
   update,
+  compact = false,
 }: {
   id: string
   value: boolean
   update?: (v: boolean) => void
+  compact?: boolean
 }) {
   const { t } = useI18n()
   const client = useQueryClient()
@@ -26,12 +28,14 @@ export default function Favorite({
     <div>
       <button
         type="button"
+        title={t('browser.favorite')}
         aria-label={t('browser.favorite')}
         aria-pressed={!!value}
         disabled={favorite.isPending}
         onClick={() => favorite.mutate()}
       >
-        {value ? '♥' : '♡'} {t('browser.favorite')}
+        {value ? '♥' : '♡'}
+        {!compact && ' ' + t('browser.favorite')}
       </button>
       {favorite.error && <ErrorBox error={favorite.error} />}
     </div>

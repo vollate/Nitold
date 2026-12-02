@@ -1,0 +1,88 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  cardLabels,
+  defaults,
+  displaySettings,
+  jumpPage,
+  pageNumbers,
+  viewModes,
+} from '../src/browser/display.ts'
+
+test('classic paging has bounded size, both endpoints and no single-page gaps', () => {
+  assert.deepEqual(pageNumbers(4, 7), [1, 2, 3, 4, 5, 6, 7])
+  assert.deepEqual(pageNumbers(1, 20), [1, 2, 3, 4, 5, '…', 20])
+  assert.deepEqual(pageNumbers(8, 20), [1, '…', 7, 8, 9, '…', 20])
+  assert.deepEqual(pageNumbers(20, 20), [1, '…', 16, 17, 18, 19, 20])
+  for (let end = 1; end < 40; end++)
+    for (let p = 1; p <= end; p++) {
+      const pages = pageNumbers(p, end)
+      assert.ok(pages.includes(p) && pages.length <= 7)
+      assert.equal(pages[0], 1)
+      assert.equal(pages.at(-1), end)
+      pages.forEach((n, i) => {
+        if (n === '…') assert.ok(Number(pages[i + 1]) - Number(pages[i - 1]) > 2)
+        else if (i && pages[i - 1] !== '…') assert.equal(n, Number(pages[i - 1]) + 1)
+      })
+    }
+  for (const text of ['', '2.5', 'foo', '1e3']) assert.equal(jumpPage(text, 5), null)
+  for (const [text, expected] of [
+    ['0', 1],
+    ['-8', 1],
+    [' 3 ', 3],
+    ['999999999999999999999', 5],
+  ] as const)
+    assert.equal(jumpPage(text, 5), expected)
+})
+
+test('display settings normalize both local and remote values', () => {
+  for (const viewMode of viewModes) assert.equal(displaySettings({ viewMode }).viewMode, viewMode)
+  assert.equal(displaySettings({ viewMode: 'unknown' }).viewMode, 'thumbnail')
+  assert.deepEqual(
+    displaySettings({ priority: null, maxTags: -2, hideTime: [], perPage: 101 }),
+    defaults,
+  )
+  assert.deepEqual(
+    displaySettings({
+      priority: [' ::Group: ', 'GROUP', ': Artist :', ':::', '', null],
+      maxTags: 0,
+      perPage: 100,
+    }),
+    { ...defaults, priority: ['group', 'artist'], maxTags: 0, perPage: 100 },
+  )
+})
+
+test('card tag slots prioritize canonical namespaces, preserve ties and count only eligible overflow', () => {
+  const keys = ['timestamp:1', ':untag', 'group:g', 'new:x', 'artist:z', 'artist:b', 'date_added:2']
+  const labels = keys.map((normalized_key, id) => ({
+    id,
+    name: normalized_key,
+    normalized_key,
+    namespace: normalized_key.split(':')[0],
+    is_system: id === 1,
+  }))
+  const a = cardLabels(labels, defaults)
+  assert.deepEqual(
+    a.visible.map((l) => l.id),
+    [4, 5, 2],
+  )
+  assert.deepEqual(
+    a.rest.map((l) => l.id),
+    [3, 1],
+  )
+  const b = cardLabels(labels, {
+    ...defaults,
+    priority: ['new', 'group'],
+    hideTime: false,
+    maxTags: 0,
+  })
+  assert.deepEqual(b.visible, [])
+  assert.deepEqual(
+    b.rest.map((l) => l.id),
+    [3, 2, 4, 5, 0, 6, 1],
+  )
+  assert.deepEqual(
+    labels.map((l) => l.normalized_key),
+    keys,
+  )
+})

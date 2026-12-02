@@ -85,7 +85,7 @@ func TestAdminLibraryLifecycle(t *testing.T) {
 		t.Helper()
 		return adminRequest(t, router, admin, method, "/libraries/"+lib.String(), body, status)
 	}
-	for _, body := range []string{`{"name":"  "}`, `{"name":null}`, `{"root_path":"/unsafe"}`, `{"root_path":"a/../b"}`, `{"root_path":"` + strings.Repeat("x", 1025) + `"}`} {
+	for _, body := range []string{`{"auto_timestamp_new_archives":null}`, `{"auto_timestamp_new_archives":"true"}`, `{"name":"  "}`, `{"name":null}`, `{"root_path":"/unsafe"}`, `{"root_path":"a/../b"}`, `{"root_path":"` + strings.Repeat("x", 1025) + `"}`} {
 		call("PATCH", body, 400)
 	}
 	a.locations.entries = map[locationKey]location{{}: {}}

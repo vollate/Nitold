@@ -1,14 +1,22 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { api } from './api/client'
 import type { Label } from './api/types'
 import { useI18n } from './i18n'
+import { editingTerm } from './filters'
 import { ErrorBox } from './ui'
 
 export function labelTerm(l: Label) {
   if (l.normalized_key === ':untag') return 'untag'
   const [ns, ...parts] = l.normalized_key.split(':'),
     name = parts.join(':')
-  return ns + ':' + (/[\s()"\\]/.test(name) ? JSON.stringify(name) : name)
+  const quote = (s: string) => '"' + s.replace(/["\\]/g, '\\$&') + '"'
+  // A label namespace can also be a DSL keyword (notably pages: and read:).
+  if (/^(title|category|pages|read|favorite|unread|new)$/i.test(ns) || /[\s(),"]|^-/.test(ns)) {
+    return /[*?]/.test(l.normalized_key)
+      ? '*' + quote(l.normalized_key)
+      : quote(l.normalized_key) + '$'
+  }
+  return ns + ':' + (/[\s(),"\\$]/.test(name) ? quote(name) : name)
 }
 
 type Result = {
@@ -21,7 +29,13 @@ export default function LabelSearch({
   q,
   libraryId,
   update,
+  submit,
+  acceptLabel,
+  id = 'search',
 }: {
+  id?: string
+  submit?: () => void
+  acceptLabel?: (label: Label) => void
   q: string
   libraryId?: string
   update: (text: string, replace?: boolean) => void
@@ -32,9 +46,10 @@ export default function LabelSearch({
     [open, setOpen] = useState(false),
     [selected, setSelected] = useState(-1),
     [result, setResult] = useState<Result>()
-  const before = q.slice(0, caret),
-    token = before.match(/[^\s()]*$/)?.[0] ?? '',
-    prefix = token.replace(/^-/, '')
+  const listId = useId()
+  const { start, end, negative, prefix } = acceptLabel
+    ? { start: 0, end: q.length, negative: false, prefix: q }
+    : editingTerm(q, caret)
   useEffect(() => {
     setResult(undefined)
     setSelected(-1)
@@ -56,15 +71,17 @@ export default function LabelSearch({
   const current = result?.prefix === prefix && result?.libraryId === libraryId ? result : undefined,
     items = current?.items ?? []
   function insert(l: Label) {
-    const left =
-        before.slice(0, before.length - token.length) +
-        (token.startsWith('-') ? '-' : '') +
+    if (acceptLabel) {
+      acceptLabel(l)
+      setOpen(false)
+      return
+    }
+    const right = q.slice(end).trimStart(),
+      left =
+        q.slice(0, start) +
+        (negative ? '-' : '') +
         labelTerm(l) +
-        ' ',
-      right = q
-        .slice(caret)
-        .replace(/^[^\s()]*/, '')
-        .trimStart()
+        (right.startsWith(',') ? '' : ' ')
     update(left + right)
     setSelected(-1)
     input.current?.focus()
@@ -83,14 +100,14 @@ export default function LabelSearch({
     >
       <input
         ref={input}
-        id="search"
+        id={id}
         type="search"
         value={q}
-        placeholder={t('search.placeholder')}
+        placeholder={t(acceptLabel ? 'drawer.tagPlaceholder' : 'search.placeholder')}
         aria-autocomplete="list"
-        aria-controls={open ? 'label-matches' : undefined}
+        aria-controls={open ? listId : undefined}
         aria-activedescendant={
-          open && items[selected] ? `suggestion-${items[selected].id}` : undefined
+          open && items[selected] ? `${listId}-${items[selected].id}` : undefined
         }
         onFocus={() => setOpen(true)}
         onClick={() => setOpen(true)}
@@ -109,17 +126,28 @@ export default function LabelSearch({
             setSelected((i) =>
               e.key === 'ArrowDown' ? (i + 1) % items.length : i <= 0 ? items.length - 1 : i - 1,
             )
+          } else if (
+            e.key === 'Tab' &&
+            !e.shiftKey &&
+            open &&
+            items.length &&
+            (selected >= 0 || prefix.trim().length > 0)
+          ) {
+            e.preventDefault()
+            insert(items[Math.max(0, selected)])
           } else if (e.key === 'Enter' && open && items[selected]) {
             e.preventDefault()
             insert(items[selected])
-          } else if (e.key === 'Escape' || e.key === 'Enter') {
+          } else if ((e.key === 'Escape' && open) || e.key === 'Enter') {
             e.preventDefault()
+            e.stopPropagation()
             setOpen(false)
+            if (e.key === 'Enter') submit?.()
           }
         }}
       />
       {open && (
-        <div className="suggest" id="label-matches" role="listbox" aria-label={t('search.visible')}>
+        <div className="suggest" id={listId} role="listbox" aria-label={t('search.visible')}>
           <strong>{t('search.visible')}</strong>
           {current?.error ? (
             <ErrorBox error={current.error} />
@@ -130,13 +158,18 @@ export default function LabelSearch({
               <button
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={i === selected}
                 key={l.id}
-                id={'suggestion-' + l.id}
+                id={`${listId}-${l.id}`}
+                aria-label={`${l.normalized_key} ${l.archive_count}`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => insert(l)}
               >
-                {l.normalized_key} <small>{l.archive_count}</small>
+                <span>
+                  {l.namespace && <small className="badge">{l.namespace}</small>} {l.name}
+                </span>{' '}
+                <small>{l.archive_count}</small>
               </button>
             ))
           ) : (

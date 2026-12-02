@@ -5,6 +5,8 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { chromium } from 'playwright-core'
 import { preview } from 'vite'
+import { zhCN } from '../src/i18n/locales/zh-CN.ts'
+import { ja } from '../src/i18n/locales/ja.ts'
 
 async function setup(t, viewport, locale = 'zh-CN') {
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
@@ -86,7 +88,8 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
     read_status: 'in_progress',
     pages: [],
   }
-  let version = 7
+  let version = 7,
+    inShelf = true
   await page.route('**/api/v1/**', async (route) => {
     const req = route.request(),
       path = new URL(req.url()).pathname.slice('/api/v1'.length),
@@ -114,6 +117,20 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
         break
       case 'GET /labels':
         json = { items: [...a.labels.map((l) => ({ ...l, archive_count: 1 }))] }
+        break
+      case 'GET /categories':
+        json = {
+          items: [{ id: 's', library_id: lib.id, can_edit: true, kind: 'static', name: 'Shelf' }],
+        }
+        break
+      case 'POST /categories/memberships':
+        assert.deepEqual(req.postDataJSON(), { archive_ids: ['a'] })
+        json = { counts: inShelf ? { s: 1 } : {} }
+        break
+      case 'POST /categories/s/archives/remove':
+        assert.deepEqual(req.postDataJSON(), { archive_ids: ['a'] })
+        inShelf = false
+        json = { removed: 1 }
         break
       case 'GET /archives/a':
         json = a
@@ -150,6 +167,9 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
         }
         break
       }
+      case 'GET /jobs':
+        json = { items: [] }
+        break
       case 'POST /libraries/lib/scan':
         json = {
           library_id: 'lib',
@@ -195,6 +215,11 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   await page.setViewportSize({ width: 1280, height: 900 })
   await assertSwitcherFits(drawerLocale)
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('dialog').getByRole('button', { name: '加入分类' }).click()
+  await page.getByRole('checkbox', { name: 'Shelf', checked: true }).click()
+  await page.getByRole('checkbox', { name: 'Shelf', checked: false }).waitFor()
+  assert.equal(inShelf, false)
+  await page.keyboard.press('Escape')
   await page.getByLabel('添加标签').fill('artist:alice')
   await page.getByRole('button', { name: '添加', exact: true }).click()
   await page.getByText('artist:alice', { exact: false }).first().waitFor()
@@ -203,8 +228,10 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   await page.getByRole('button', { name: '关闭 ×' }).click()
   await page.getByRole('link', { name: '← 书库' }).click()
   const card = page.getByRole('article')
+  const cardHeight = await card.evaluate((el) => el.offsetHeight)
   await card.getByRole('button', { name: '重命名「星图」' }).click()
-  await card.getByLabel('标题').fill('新星图')
+  await card.getByRole('dialog').getByLabel('标题').fill('新星图')
+  assert.equal(await card.evaluate((el) => el.offsetHeight), cardHeight)
   await checkRenameLayout(page)
   await card.getByRole('button', { name: '保存', exact: true }).click()
   await card.getByRole('link', { name: '新星图', exact: true }).waitFor()
@@ -252,6 +279,7 @@ test('invite registration, login and scoped admin label ACL operations', async (
     let json = {}
     if (verb === 'GET') {
       const lists = {
+        '/jobs': [],
         '/libraries': [{ ...lib, can_manage: true, archive_count: 0 }],
         '/admin/users': [{ ...user, groups: [] }],
         '/admin/groups': [group],
@@ -356,6 +384,106 @@ test('invite registration, login and scoped admin label ACL operations', async (
   assert.deepEqual(errors, [])
 })
 
+test('Reader autosaves from empty preferences and restores all five choices on another archive', async (t) => {
+  const { origin, page } = await setup(t, { width: 1000, height: 800 })
+  let prefs = emptyPrefs
+  const calls = []
+  async function fixture(route) {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    switch (req.method() + ' ' + path) {
+      case 'GET /api/v1/auth/me':
+        return route.fulfill({ json: { id: 'u', role: 'user' } })
+      case 'POST /api/v1/auth/csrf':
+        return route.fulfill({ json: { csrf_token: 'token' } })
+      case 'POST /api/v1/archives/a/open':
+      case 'POST /api/v1/archives/b/open':
+        return route.fulfill({ json: { revision_id: 'r', current_page: 1, row_version: 1 } })
+      case 'GET /api/v1/archives/a':
+      case 'GET /api/v1/archives/b': {
+        const id = path.split('/').pop()
+        return route.fulfill({
+          json: {
+            id,
+            title: id,
+            active_revision_id: 'r',
+            page_count: 1,
+            pages: [{ page_no: 1, width: 100, height: 100 }],
+          },
+        })
+      }
+      case 'GET /api/v1/me/preferences':
+        calls.push(`GET ${prefs.row_version}`)
+        return route.fulfill({ json: prefs })
+      case 'PUT /api/v1/me/preferences': {
+        const body = req.postDataJSON()
+        calls.push(`PUT ${body.row_version}`)
+        // Another client sets the locale between our first GET and PUT.
+        if (prefs.row_version === 0)
+          prefs = { ...prefs, ui_settings: { locale: 'ja' }, row_version: 1 }
+        if (body.row_version !== prefs.row_version)
+          return route.fulfill({ status: 409, json: { code: 'conflict' } })
+        prefs = { ...body, row_version: body.row_version + 1 }
+        return route.fulfill({ json: prefs })
+      }
+      default:
+        return route.fulfill({ status: 404, json: {} })
+    }
+  }
+  async function open(tab, id) {
+    await tab.route('**/api/v1/**', fixture)
+    await tab.route('**/media/v1/**', (r) =>
+      r.fulfill({
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      }),
+    )
+    await tab.goto(`${origin}/read/${id}`)
+    await tab.getByRole('heading', { name: id, exact: true }).waitFor()
+  }
+  await open(page, 'a')
+  const mode = page.getByLabel(zhCN['reader.mode'])
+  assert.equal(await mode.inputValue(), 'single')
+  assert.ok(!calls.some((call) => call.startsWith('PUT')))
+  const start = calls.length
+  const saved = page.getByRole('button', { name: zhCN['reader.saved'] })
+  await mode.selectOption('double')
+  await saved.waitFor()
+  assert.deepEqual(calls.slice(start), ['GET 0', 'PUT 0', 'GET 1', 'PUT 1'])
+  assert.deepEqual(prefs.ui_settings, { locale: 'ja' })
+  await page.getByRole('button', { name: zhCN['reader.coverAlone'], pressed: true }).click()
+  await page.getByRole('button', { name: zhCN['reader.rtl'] }).click()
+  await page.getByLabel(zhCN['reader.fit']).selectOption('width')
+  await page.getByLabel(zhCN['reader.preset']).selectOption('desktop')
+  await mode.selectOption('webtoon')
+  await saved.waitFor()
+  assert.deepEqual(prefs.reader_settings, {
+    mode: 'webtoon',
+    direction: 'ltr',
+    fit: 'width',
+    preset: 'desktop',
+    cover_offset: false,
+  })
+  assert.deepEqual(prefs.ui_settings, { locale: 'ja' })
+
+  // A fresh browser context cannot restore from archive A's memory or localStorage.
+  const next = await page.context().browser().newPage({ locale: 'zh-CN' })
+  next.setDefaultTimeout(5000)
+  const beforeOpen = calls.length
+  await open(next, 'b')
+  const restoredMode = next.getByLabel(ja['reader.mode'])
+  assert.equal(await restoredMode.inputValue(), 'webtoon')
+  assert.equal(await next.getByLabel(ja['reader.fit']).inputValue(), 'width')
+  assert.equal(await next.getByLabel(ja['reader.preset']).inputValue(), 'desktop')
+  await next.getByRole('button', { name: ja['reader.ltr'] }).waitFor()
+  const reads = calls.slice(beforeOpen)
+  assert.ok(reads.length && reads.every((call) => call === `GET ${prefs.row_version}`))
+  // The cover toggle is visible only in double mode.
+  await restoredMode.selectOption('double')
+  await next.getByRole('button', { name: ja['reader.coverAlone'], pressed: false }).waitFor()
+  await next.getByRole('button', { name: ja['reader.saved'] }).waitFor()
+})
+
 test('M2 reader restores strip mode, loads only nearby tiles and resolves note conflicts explicitly', async (t) => {
   const { page, origin } = await setup(t, { width: 800, height: 800 }),
     media = [],
@@ -368,8 +496,7 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
     title: '长条',
     format: 'zip',
     active_revision_id: 'r',
-    page_count: 2,
-    is_favorite: false,
+    page_count: 3,
     labels: [],
     pages: [
       {
@@ -385,8 +512,11 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
         })),
       },
       { page_no: 2, width: 1200, height: 1800 },
+      { page_no: 3, width: 0, height: 0 },
     ],
   }
+  let holdPut,
+    failNextPut = false
   const prefWrites = []
   let prefs = {
     reader_settings: { mode: 'webtoon', fit: 'width', preset: 'desktop', other: 'keep' },
@@ -422,7 +552,13 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
           prefs = { ...prefs, ui_settings: { ...prefs.ui_settings, locale: 'ja' }, row_version: 3 }
           return route.fulfill({ status: 409, json: { code: 'conflict' } })
         }
-        json = prefs = { ...req.postDataJSON(), row_version: 4 }
+        if (holdPut) await holdPut
+        if (failNextPut) {
+          failNextPut = false
+          return route.fulfill({ status: 503, json: { code: 'unavailable' } })
+        }
+        assert.equal(req.postDataJSON().row_version, prefs.row_version)
+        json = prefs = { ...req.postDataJSON(), row_version: prefs.row_version + 1 }
         break
       case 'PUT /archives/a/progress':
         progress.push(req.postDataJSON().current_page)
@@ -514,7 +650,7 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
       for (const mode of ['height', 'width', 'original']) {
         await fit.selectOption(mode)
         const strip = page.locator(`.webtoon.fit-${mode}`)
-        const normal = await strip.locator('.strip-page:not(.strip-tiled)').boundingBox()
+        const normal = await strip.locator('[data-page="2"]').boundingBox()
         const tiled = await strip.locator('.strip-page.strip-tiled').boundingBox()
         const width = await strip.evaluate((el) => el.clientWidth)
         if (mode === 'height') {
@@ -534,24 +670,75 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
         await assertNoHorizontalOverflow(page)
       }
     }
+    const unknown = page.locator('.webtoon [data-page="3"]')
+    await unknown.scrollIntoViewIfNeeded()
+    const img = unknown.locator('img[src]')
+    await img.evaluate((el) => el.decode())
+    for (const mode of ['original', 'height', 'width']) {
+      await fit.selectOption(mode)
+      await page.locator(`.webtoon.fit-${mode}`).waitFor()
+      assert.equal(await unknown.evaluate((el) => getComputedStyle(el).aspectRatio), 'auto')
+      assert.ok((await unknown.boundingBox()).height > 0)
+      const box = await img.boundingBox()
+      assert.ok(box.height > 0 && Math.abs(box.width / box.height - 120 / 80) < 0.02)
+    }
     await fit.selectOption('height')
   })
-  await page.getByRole('button', { name: '保存为阅读默认值' }).click()
-  await page.getByText('默认设置已同步').waitFor()
-  assert.deepEqual(
-    prefWrites.map((p) => [p.row_version, p.ui_settings]),
-    [
-      [2, { locale: 'zh-CN', theme: 'dark' }],
-      [3, { locale: 'ja', theme: 'dark' }],
-    ],
-  )
-  assert.deepEqual(prefs.reader_settings, {
-    mode: 'webtoon',
-    preset: 'desktop',
-    other: 'keep',
-    direction: 'rtl',
-    fit: 'height',
+  const saved = page.getByRole('button', { name: zhCN['reader.saved'] })
+  await saved.waitFor()
+  assert.deepEqual(prefWrites[0].ui_settings, { locale: 'zh-CN', theme: 'dark' })
+  for (const [i, write] of prefWrites.entries()) {
+    assert.equal(write.row_version, i + 2)
+    if (i) assert.deepEqual(write.ui_settings, { locale: 'ja', theme: 'dark' })
+  }
+  assert.equal(prefs.reader_settings.fit, 'height')
+
+  const before = prefWrites.length
+  let release
+  holdPut = new Promise((resolve) => {
+    release = resolve
   })
+  try {
+    const started = page.waitForRequest(
+      (r) => r.method() === 'PUT' && r.url().endsWith('/me/preferences'),
+    )
+    await page.getByLabel(zhCN['reader.mode']).selectOption('double')
+    await started
+    await page.getByRole('button', { name: zhCN['reader.coverAlone'], pressed: true }).click()
+    await page.getByRole('button', { name: zhCN['reader.rtl'] }).click()
+    await page.getByLabel(zhCN['reader.fit']).selectOption('width')
+    await page.getByLabel(zhCN['reader.preset']).selectOption('original')
+    assert.equal(prefWrites.length, before + 1, 'only one PUT in flight')
+  } finally {
+    release()
+  }
+  await saved.waitFor()
+  assert.equal(prefWrites.length, before + 2, 'one coalesced follow-up')
+  assert.deepEqual(prefs.reader_settings, {
+    mode: 'double',
+    preset: 'original',
+    other: 'keep',
+    direction: 'ltr',
+    fit: 'width',
+    cover_offset: false,
+  })
+  // Let the independent progress writer finish before navigating away from its fixture.
+  await page.getByText(zhCN['reader.sync.waiting'], { exact: true }).waitFor({ state: 'hidden' })
+  await page.reload()
+  await page.getByRole('button', { name: ja['reader.coverAlone'], pressed: false }).waitFor()
+  await page.getByRole('button', { name: ja['reader.ltr'] }).waitFor()
+  assert.equal(await page.getByLabel(ja['reader.mode']).inputValue(), 'double')
+  assert.equal(await page.getByLabel(ja['reader.fit']).inputValue(), 'width')
+  assert.equal(await page.getByLabel(ja['reader.preset']).inputValue(), 'original')
+  assert.equal(prefWrites.length, before + 2, 'restoration must not write')
+
+  // A failed save stays retryable across a full navigation, not just a reader remount.
+  failNextPut = true
+  await page.getByLabel(ja['reader.mode']).selectOption('single')
+  await page.getByRole('button', { name: ja['common.retry'] }).waitFor()
+  await page.reload()
+  assert.equal(await page.getByLabel(ja['reader.mode']).inputValue(), 'single')
+  assert.equal(prefs.reader_settings.mode, 'single')
   assert.deepEqual(errors, [])
 })
 
@@ -569,9 +756,29 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
       max_attempts: 5,
       cancel_requested: false,
       progress: 0,
+      created_at: '2026-01-02T12:00:00Z',
+    },
+    historical = {
+      ...job,
+      id: 'history',
+      library_id: 'other-lib',
+      status: 'cancelled',
+      cancel_requested: true,
     }
   page.on('pageerror', (e) => errors.push(e.message))
-  let upload
+  const current = '第' + '1234567890'.repeat(20) + '卷.cbz'
+  const payload = {
+    done: 183,
+    total: 7024,
+    discovered: 7024,
+    created: 19,
+    updated: 3,
+    skipped: 161,
+    failed: 0,
+    current,
+  }
+  let upload,
+    starts = 0
   await page.route('**/api/v1/**', async (route) => {
     const req = route.request(),
       path = new URL(req.url()).pathname.slice(7)
@@ -594,13 +801,17 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
         json = { items: [lib] }
         break
       case 'POST /libraries/lib/scan-jobs':
+        starts++
         json = { job }
         break
       case 'GET /jobs/job/events':
         return route.fulfill({
           contentType: 'text/event-stream',
-          body: 'id: 1\nevent: scan.progress\ndata: {"payload":{"done":2,"total":5,"created":2}}\n\n',
+          body: `id: 1\nevent: job_event\ndata: ${JSON.stringify({ event_type: 'scan.progress', payload })}\n\n`,
         })
+      case 'GET /jobs/history':
+        json = historical
+        break
       case 'GET /jobs/job':
         json = job
         break
@@ -610,7 +821,12 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
         json = job
         break
       case 'GET /jobs':
-        json = { items: [job] }
+        json = {
+          items: [
+            ...(starts ? [job] : []),
+            ...(new URL(req.url()).searchParams.has('library_id') ? [] : [historical]),
+          ],
+        }
         break
       case 'POST /admin/imports/lrr/preview':
         upload = { body: req.postDataBuffer().toString(), headers: req.headers() }
@@ -653,12 +869,79 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
   })
   await page.goto(origin + '/admin')
   await page.getByRole('button', { name: '启动后台扫描' }).click()
-  await page.getByText(/发现 5 · 新增 2/).waitFor()
-  assert.equal(await page.getByLabel('后台任务进度').getAttribute('value'), '0.4')
+  await t.test(
+    'Libraries reattaches to live SSE progress without overflowing either viewport',
+    async () => {
+      const progress = page.getByLabel('后台任务进度')
+      await page.getByText(/183 \/ 7024 · 2\.6%$/).waitFor()
+      await page.getByRole('button', { name: 'LANraragi 导入' }).click()
+      await progress.waitFor({ state: 'detached' })
+      await page.getByRole('button', { name: '书库与扫描' }).click()
+      for (const viewport of [
+        { width: 390, height: 844 },
+        { width: 1280, height: 900 },
+      ]) {
+        await page.setViewportSize(viewport)
+        await page.getByText(/183 \/ 7024 · 2\.6%$/).waitFor()
+        await page
+          .getByText('发现 7024 · 新增 19 · 更新 3 · 跳过 161 · 失败 0', { exact: true })
+          .waitFor()
+        assert.equal(Number(await progress.getAttribute('value')), 183 / 7024)
+        const filename = page.getByText('正在扫描: ' + current, { exact: true })
+        assert.equal(await filename.getAttribute('title'), current)
+        assert.ok(
+          await filename.evaluate((el) => {
+            const style = getComputedStyle(el)
+            return (
+              el.clientWidth > 0 &&
+              el.scrollWidth > el.clientWidth &&
+              style.textOverflow === 'ellipsis' &&
+              style.overflowX === 'hidden' &&
+              style.whiteSpace === 'nowrap'
+            )
+          }),
+          `filename is not ellipsized at ${viewport.width}px`,
+        )
+        await assertNoHorizontalOverflow(page)
+      }
+      assert.ok(await page.getByRole('button', { name: '启动后台扫描' }).isDisabled())
+      assert.equal(starts, 1)
+    },
+  )
+  await t.test('Jobs opens independent inline panels at both viewport widths', async () => {
+    await page.getByRole('button', { name: '后台任务', exact: true }).click()
+    const row = (status) =>
+      page.locator('li').filter({ has: page.locator('.job-header', { hasText: status }) })
+    const running = row('运行中'),
+      cancelled = row('已取消')
+    const live = running.locator('.scan-report'),
+      history = cancelled.locator('.scan-report')
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 1280, height: 900 },
+    ]) {
+      await page.setViewportSize(viewport)
+      await live.getByText(/183 \/ 7024 · 2\.6%$/).waitFor()
+      assert.equal(await history.count(), 0)
+      assert.equal(await page.locator('.scan-report').count(), 1)
+      await assertNoHorizontalOverflow(page)
+      await cancelled.getByRole('button', { expanded: false }).click()
+      await history.getByText('书库扫描 · 已取消', { exact: true }).waitFor()
+      assert.ok(await live.isVisible())
+      assert.equal(await page.locator('.scan-report').count(), 2)
+      await assertNoHorizontalOverflow(page)
+      await cancelled.getByRole('button', { expanded: true }).click()
+    }
+    await page.getByRole('button', { name: '书库与扫描' }).click()
+  })
   await page.getByRole('button', { name: '取消任务' }).click()
   await page.getByText('书库扫描 · 已取消').waitFor()
   await page.getByRole('button', { name: '后台任务', exact: true }).click()
-  await page.getByRole('button', { name: '查看进度' }).waitFor()
+  await page
+    .locator('li')
+    .filter({ has: page.getByText(/^lib ·/) })
+    .getByRole('button', { name: '查看进度' })
+    .waitFor()
   await page.getByRole('button', { name: 'LANraragi 导入' }).click()
   await page.getByLabel('目标书库').selectOption('lib')
   await page.getByLabel('LANraragi 备份文件 backup.json').setInputFiles({
@@ -759,6 +1042,9 @@ test('M2 catalog inserts a scoped suggestion and manages favorites and category 
         a.is_favorite = true
         json = { is_favorite: true }
         break
+      case 'POST /categories/memberships':
+        json = { counts: { s: cats[0].archive_count } }
+        break
       case 'POST /categories/s/archives':
         writes.push(req.postDataJSON())
         cats[0].archive_count = 1
@@ -817,8 +1103,9 @@ test('M2 catalog inserts a scoped suggestion and manages favorites and category 
   )
   assert.equal(await search.inputValue(), 'new:true OR artist:alice ')
   await page.getByRole('button', { name: '加入分类' }).click()
-  await page.getByRole('button', { name: '待读', exact: true }).click()
-  await page.getByText('已加入', { exact: true }).waitFor()
+  await page.getByRole('checkbox', { name: '待读', exact: true }).click()
+  await page.getByRole('checkbox', { name: '待读', checked: true }).waitFor()
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '分类 ▸', exact: true }).click()
   await page.getByRole('button', { name: '待读 1' }).waitFor()
   await page.getByRole('button', { name: '新建分类' }).click()
@@ -979,6 +1266,471 @@ test('locale switch is immediate, persisted to both stores, and Auto restores br
   assert.ok([null, 'auto'].includes(await stored()))
 })
 
+test('catalog cards, display preferences and deep-linked search/category pagination', async (t) => {
+  const { page, origin } = await setup(t, { width: 390, height: 844 }, 'en')
+  const keys = ['date_added:123', 'category:c', 'artist:Author', 'group:g', 'other:o', 'parody:p']
+  const labels = keys.map((key, id) => ({
+    id,
+    normalized_key: key,
+    namespace: key.split(':')[0],
+    name: key.split(':')[1],
+  }))
+  const books = ['Short', 'A very long gallery title '.repeat(20)].map((title, i) => ({
+    id: String(i),
+    title,
+    labels: i ? labels : [],
+    can_manage: Boolean(i),
+    page_count: 1,
+    format: 'zip',
+  }))
+  let prefs = { ...emptyPrefs, ui_settings: { theme: 'dark' } },
+    offline = false,
+    userId = 'u'
+  await page.route('**/api/v1/**', (route) => {
+    const req = route.request(),
+      url = new URL(req.url())
+    switch (`${req.method()} ${url.pathname.slice(7)}`) {
+      case 'GET /auth/me':
+        return route.fulfill({ json: { id: userId, role: 'user' } })
+      case 'GET /categories':
+        return route.fulfill({ json: { items: [] } })
+      case 'GET /me/preferences':
+        return offline ? route.abort() : route.fulfill({ json: prefs })
+      case 'POST /auth/csrf':
+        return route.fulfill({ json: { csrf_token: 'token' } })
+      case 'PUT /me/preferences': {
+        const body = req.postDataJSON()
+        assert.equal(body.row_version, prefs.row_version)
+        if (prefs.row_version < 2) {
+          prefs = {
+            ...prefs,
+            row_version: prefs.row_version + 1,
+            reader_settings: { fit: prefs.row_version ? 'height' : 'width' },
+            ui_settings: { ...prefs.ui_settings, locale: 'en' },
+          }
+          return route.fulfill({ status: 409, json: { code: 'conflict' } })
+        }
+        assert.deepEqual(body.reader_settings, { fit: 'height' })
+        assert.equal(body.ui_settings.locale, 'en')
+        assert.equal(body.ui_settings.theme, 'dark')
+        prefs = { ...body, row_version: prefs.row_version + 1 }
+        return route.fulfill({ json: prefs })
+      }
+      case 'GET /archives':
+      case 'GET /categories/c/archives': {
+        const total = url.pathname.includes('/categories/')
+          ? 50
+          : url.searchParams.get('q')
+            ? 2
+            : 400
+        return route.fulfill({
+          json: { items: Number(url.searchParams.get('offset')) < total ? books : [], total },
+        })
+      }
+      default:
+        return route.fulfill({ status: 204 })
+    }
+  })
+  await page.route('**/media/v1/**', (r) =>
+    r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' }),
+  )
+  await page.goto(origin + '/?limit=12&offset=84')
+  const pager = page.getByRole('navigation', { name: 'Bottom pagination' }),
+    top = page.getByRole('navigation', { name: 'Top pagination' })
+  await pager.locator('[aria-current="page"]').filter({ hasText: '8' }).waitFor()
+  const book = page.locator('.book').last()
+  await book.getByRole('button', { name: '2 more tags' }).click()
+  await book.locator('[popover]:popover-open').getByText('other:o').waitFor()
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 })
+    await assertNoHorizontalOverflow(page)
+    const heights = await page
+      .locator('.book')
+      .evaluateAll((els) => els.map((el) => el.offsetHeight))
+    assert.equal(heights.length, 2)
+    assert.equal(heights[0], heights[1])
+    const layout = await book.evaluate((el) => {
+      const tools = el.querySelector('.card-tools'),
+        labels = el.querySelector('.card-labels'),
+        pill = labels.querySelector('.pill'),
+        text = pill.querySelector('button')
+      return {
+        fullWidth: pill.offsetWidth === labels.clientWidth,
+        readable: text.scrollWidth === text.clientWidth,
+        compact:
+          tools.clientHeight === tools.querySelector('button').offsetHeight &&
+          tools.scrollHeight === tools.clientHeight,
+      }
+    })
+    assert.deepEqual(layout, { fullWidth: true, readable: true, compact: true })
+  }
+  // All four gestures work in overflow, close it, and use exactly the same
+  // positive/negative query terms as the labels on the card.
+  const more = book.getByRole('button', { name: '2 more tags' }),
+    popup = book.locator('[popover]:popover-open')
+  for (const [button, options, query] of [
+    ['other:o', {}, 'other:o'],
+    ['other:o', { button: 'right' }, '-other:o'],
+    ['Exclude other:o', {}, ''],
+    ['other:o', { modifiers: ['Alt'] }, '-other:o'],
+  ]) {
+    if (!(await popup.count())) await more.click()
+    await popup.getByRole('button', { name: button, exact: true }).click(options)
+    await page.waitForURL((url) => (url.searchParams.get('q') || '') === query)
+    await popup.waitFor({ state: 'hidden' })
+  }
+  await pager.getByRole('button', { name: '1', exact: true }).waitFor()
+  await page.waitForFunction(() => document.querySelectorAll('.pager input:disabled').length === 2)
+  assert.ok(await pager.getByRole('button', { name: 'Go to page' }).isDisabled())
+  await page.getByRole('searchbox').fill('')
+  await page.getByRole('button', { name: 'Display settings' }).click()
+  await page.getByLabel('Tag priority').fill(' :Other:，\ngroup:; group')
+  await page.getByLabel('Tags per card').selectOption('1')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await book.locator('.pill').getByText('other:o').waitFor()
+  // Ensure it was this submission (not the following per-page update) that
+  // succeeded on the third fresh CAS snapshot.
+  await page.waitForFunction(
+    () => JSON.parse(localStorage.getItem('qi.browser.u')).pending.length === 0,
+  )
+  assert.equal(prefs.row_version, 3)
+  await page.getByLabel('Galleries per page').selectOption('48')
+  await pager.locator('[aria-current="page"]').filter({ hasText: '1' }).waitFor()
+  await top.getByLabel('Page number').fill('999')
+  assert.equal(await pager.getByLabel('Page number').inputValue(), '999')
+  await top.getByLabel('Page number').press('Enter')
+  await pager.locator('[aria-current="page"]').filter({ hasText: '9' }).waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('offset'), '384')
+  await page.goto(origin + '/?category=c&offset=384')
+  await pager.locator('[aria-current="page"]').filter({ hasText: '2' }).waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('offset'), '48')
+  assert.deepEqual(prefs.ui_settings.browser, {
+    viewMode: 'thumbnail',
+    priority: ['other', 'group'],
+    maxTags: 1,
+    hideTime: true,
+    perPage: 48,
+  })
+  offline = true
+  await page.reload()
+  await book.locator('.pill').getByText('other:o').waitFor()
+  assert.equal(await page.getByLabel('Galleries per page').inputValue(), '48')
+  // A different signed-in user on the same browser has no offline cache yet.
+  userId = 'other'
+  await page.goto(origin + '/')
+  await book.locator('.pill').getByText('artist:Author').waitFor()
+  assert.equal(await page.getByLabel('Galleries per page').inputValue(), '24')
+})
+
+test('gallery search, four layouts, cross-page selection and atomic batch actions', async (t) => {
+  const { page, origin } = await setup(t, { width: 1280, height: 900 }, 'en'),
+    errors = [],
+    writes = [],
+    queries = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const tag = (id, key) => ({
+      id,
+      normalized_key: key,
+      namespace: key.split(':')[0],
+      name: key.split(':')[1],
+      is_system: false,
+    }),
+    label = tag(3, 'parody:touhou project')
+  const works = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Final'].map((title, i) => ({
+    id: String(i),
+    library_id: i < 3 ? 'l' : 'other',
+    can_manage: i < 3,
+    title,
+    // Only the manageable works share artist:a. The read-only work in the tray does not.
+    labels: i < 3 ? [tag(1, 'group:g'), tag(2, 'artist:a')] : [tag(1, 'group:g')],
+    is_new: true,
+    page_count: 25,
+    format: 'zip',
+    created_at: '2024-01-01T00:00:00Z',
+    description: 'Description of ' + title,
+  }))
+  const categories = [
+      {
+        id: 'c',
+        library_id: 'l',
+        name: 'Shelf',
+        kind: 'static',
+        visibility: 'shared',
+        can_edit: true,
+        enabled: true,
+        archive_count: 1,
+      },
+    ],
+    members = { c: ['0'] }
+  let prefs = emptyPrefs
+  await page.route('**/media/v1/**', (r) =>
+    r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' }),
+  )
+  await page.route('**/api/v1/**', (r) => {
+    const req = r.request(),
+      url = new URL(req.url()),
+      path = url.pathname.slice(7),
+      body = req.postDataJSON(),
+      key = req.method() + ' ' + path,
+      json = (v) => r.fulfill({ json: v })
+    if (req.method() !== 'GET') writes.push([key, body])
+    switch (key) {
+      case 'GET /auth/me':
+        return json({ id: 'u', role: 'manager' })
+      case 'POST /auth/csrf':
+        return json({ csrf_token: 't' })
+      case 'GET /me/preferences':
+        return json(prefs)
+      case 'PUT /me/preferences':
+        prefs = { ...body, row_version: prefs.row_version + 1 }
+        return json(prefs)
+      case 'GET /libraries':
+        return json({
+          items: [
+            { id: 'l', name: 'Main', archive_count: 3, can_manage: true },
+            { id: 'other', name: 'Other', archive_count: 3 },
+          ],
+        })
+      case 'GET /categories':
+        return json({ items: categories })
+      case 'GET /labels':
+        return json({ items: [{ ...label, archive_count: 3 }] })
+      case 'GET /archives':
+      case 'GET /categories/c/archives': {
+        queries.push(url.searchParams.get('q'))
+        const rows = path === '/archives' ? works : members.c.map((id) => works[Number(id)]),
+          off = Number(url.searchParams.get('offset'))
+        return json({
+          items: rows.slice(off, off + Number(url.searchParams.get('limit'))),
+          total: rows.length,
+        })
+      }
+      case 'POST /categories/memberships':
+        return json({
+          counts: Object.fromEntries(
+            Object.entries(members).map(([c, ids]) => [
+              c,
+              ids.filter((id) => body.archive_ids.includes(id)).length,
+            ]),
+          ),
+        })
+      case 'POST /categories/c/archives':
+      case 'POST /categories/created/archives': {
+        const c = path.split('/')[2]
+        members[c] = [...new Set([...(members[c] || []), ...body.archive_ids])]
+        return json({ added: body.archive_ids.length })
+      }
+      case 'POST /categories/c/archives/remove':
+        members.c = members.c.filter((id) => !body.archive_ids.includes(id))
+        return json({ removed: body.archive_ids.length })
+      case 'POST /categories': {
+        const c = { ...body, id: 'created', can_edit: true, enabled: true }
+        categories.push(c)
+        return json(c)
+      }
+      case 'PUT /categories/c/order':
+        members.c = [
+          ...members.c.filter((id) => !body.archive_ids.includes(id)),
+          ...body.archive_ids,
+        ]
+        return r.fulfill({ status: 204 })
+      case 'POST /archives/batch-labels':
+      case 'PUT /archives/batch-favorite':
+      case 'PUT /archives/batch-read-status':
+        return json({ updated: body.archive_ids.length })
+      default:
+        errors.push(key)
+        return r.fulfill({ status: 404, json: {} })
+    }
+  })
+  const btn = (name, scope = page) => scope.getByRole('button', { name, exact: true }),
+    search = page.getByLabel('Search works'),
+    view = page.getByLabel('Gallery view'),
+    bar = page.locator('.batch-bar'),
+    top = page.getByRole('navigation', { name: 'Top pagination' }),
+    bottom = page.getByRole('navigation', { name: 'Bottom pagination' })
+  await page.goto(origin + '/?limit=3')
+  await page.locator('article.book').first().waitFor()
+  assert.equal(await page.locator('.filters .chips button').count(), 0)
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 })
+    for (const mode of ['minimal', 'compact', 'extended', 'thumbnail']) {
+      await view.selectOption(mode)
+      const row = page.locator(mode === 'thumbnail' ? 'article.book' : 'article.' + mode).first()
+      await row.waitFor()
+      await assertNoHorizontalOverflow(page)
+      if (mode === 'extended')
+        assert.deepEqual(await row.locator('.tag-group strong').allTextContents(), [
+          'artist',
+          'group',
+        ])
+      if (mode === 'minimal' && width === 1280) {
+        assert.equal(await row.locator('img').count(), 0)
+        await row.locator('.work-title').hover()
+        await row.locator('.hover-cover').waitFor()
+      }
+    }
+  }
+  const suggestion = page.getByRole('option', { name: 'parody:touhou project 3' })
+  for (const q of ['', 'artist:a, ']) {
+    await search.focus()
+    await search.fill(q)
+    await suggestion.waitFor() // test after empty-prefix results have arrived
+    await search.press('Tab')
+    assert.equal(await search.inputValue(), q)
+    assert.ok(await btn('Search').evaluate((el) => el === document.activeElement))
+  }
+  await search.fill('')
+  await suggestion.waitFor()
+  await search.press('ArrowDown') // explicit choice still works with an empty prefix
+  await search.press('Tab')
+  await page.waitForURL((url) => url.searchParams.get('q') === 'parody:"touhou project" ')
+  await search.fill('artist:a, -parody:"touhou pro')
+  await search.press('Control+a') // keep native text selection in an editable field
+  assert.ok(
+    await search.evaluate((el) => el.selectionStart === 0 && el.selectionEnd === el.value.length),
+  )
+  assert.equal(await bar.count(), 0)
+  await search.press('End')
+  await page.getByRole('option', { name: 'parody:touhou project 3' }).waitFor()
+  await search.press('Tab')
+  await page.waitForURL(
+    (url) => url.searchParams.get('q') === 'artist:a, -parody:"touhou project" ',
+  )
+  await page.waitForFunction(
+    () => document.querySelector('#search').value === 'artist:a, -parody:"touhou project" ',
+  )
+  await search.press('Enter')
+  await page.getByLabel('New Only', { exact: true }).click()
+  await page.waitForURL((url) => url.searchParams.get('newonly') === '1')
+  await page.getByLabel('Untagged Only', { exact: true }).click()
+  await page.waitForURL((url) => url.searchParams.get('untaggedonly') === '1')
+  await btn('Search').click()
+  await btn('Save search as dynamic category').click()
+  const dialog = page.getByRole('dialog')
+  assert.equal(
+    await dialog.getByRole('combobox', { name: 'Type', exact: true }).inputValue(),
+    'dynamic',
+  )
+  assert.match(
+    await dialog.getByLabel('Search query', { exact: false }).inputValue(),
+    /new:true AND untag/,
+  )
+  await btn('Close', dialog).click()
+  assert.ok(queries.some((q) => q?.includes('new:true AND untag')))
+  assert.equal(new URL(page.url()).searchParams.get('untaggedonly'), '1')
+  await btn('Clear').click()
+  for (const k of ['offset', 'category', 'newonly', 'untaggedonly', 'q'])
+    assert.equal(new URL(page.url()).searchParams.has(k), false)
+  const title = (n) => page.locator('article .book-title').nth(n)
+  await title(0).click({ modifiers: ['Control'] })
+  await bar.getByText('1 selected').waitFor()
+  await title(2).click({ modifiers: ['Shift'] })
+  await bar.getByText('3 selected').waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await assertNoHorizontalOverflow(page)
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await btn('2', top).click()
+  await bottom.locator('[aria-current="page"]').filter({ hasText: '2' }).waitFor()
+  await title(0).click({ modifiers: ['Meta'] })
+  await bar.getByText('4 selected').click()
+  await page.getByRole('button', { name: 'Deselect Delta' }).click()
+  await bar.getByText('3 selected').waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByRole('checkbox', { name: 'Select Delta' }).click()
+  await bar.getByText('4 selected').click()
+  await page.getByRole('button', { name: 'Deselect Delta' }).waitFor()
+  await page.keyboard.press('Escape')
+  await bar.getByText('4 selected').waitFor()
+  assert.equal(await page.locator(':popover-open').count(), 0)
+  await btn('Batch categories', bar).click()
+  const popup = page.locator(':popover-open'),
+    shelf = popup.getByRole('checkbox', { name: 'Shelf' })
+  await shelf.waitFor()
+  assert.ok(await shelf.evaluate((e) => e.indeterminate))
+  await shelf.click()
+  await popup.getByRole('checkbox', { name: 'Shelf', checked: true }).waitFor()
+  assert.deepEqual(members.c, ['0', '1', '2'])
+  await popup.getByLabel('Filter categories').fill('missing')
+  assert.equal(await shelf.count(), 0)
+  await popup.getByLabel('Filter categories').fill('')
+  const other = popup.getByRole('group', { name: 'Other' })
+  await other.getByLabel('New category').fill('New shelf')
+  await btn('+ Create and add', other).click()
+  await other.getByRole('checkbox', { name: 'New shelf', checked: true }).waitFor()
+  assert.deepEqual(members.created, ['3'])
+  await page.keyboard.press('Escape')
+  await btn('Edit tags (3/4)', bar).click()
+  const batchTag = dialog.getByLabel('Add tag')
+  await batchTag.focus()
+  await dialog.getByRole('option').waitFor()
+  await batchTag.press('Tab')
+  assert.ok(await batchTag.evaluate((el) => el !== document.activeElement))
+  assert.ok(await btn('Save', dialog).isDisabled(), 'tabbing away must not queue a tag')
+  await batchTag.fill('parody:to')
+  await dialog.getByRole('option').waitFor()
+  await dialog.getByLabel('Add tag').press('Tab')
+  await dialog.getByLabel('artist:a').check()
+  await btn('Save', dialog).click()
+  await bar.waitFor({ state: 'detached' })
+  assert.deepEqual(writes.find(([k]) => k === 'POST /archives/batch-labels')[1], {
+    archive_ids: ['0', '1', '2'],
+    add_labels: ['parody:touhou project'],
+    remove_labels: ['artist:a'],
+  })
+  await view.selectOption('compact')
+  await title(1).click({ modifiers: ['Control'] })
+  await btn('Invert page', bar).click()
+  await bar.getByText('2 selected').waitFor()
+  await page.keyboard.press('Escape')
+  await bar.waitFor({ state: 'detached' })
+  const workCheck = page.getByRole('checkbox', { name: 'Select Delta' })
+  await workCheck.click()
+  assert.ok(await workCheck.evaluate((el) => el === document.activeElement))
+  await page.keyboard.press('Control+a')
+  await bar.getByText('3 selected').waitFor()
+  await btn('Add to favorites', bar).click()
+  await bar.waitFor({ state: 'detached' })
+  assert.deepEqual(writes.find(([k]) => k === 'PUT /archives/batch-favorite')[1], {
+    archive_ids: ['3', '4', '5'],
+    is_favorite: true,
+  })
+  await page.getByLabel('New Only', { exact: true }).press('Meta+a')
+  await bar.getByText('3 selected').waitFor()
+  await page.keyboard.press('Escape')
+  await bar.waitFor({ state: 'detached' })
+  await btn('Multi-select').click()
+  await title(1).click()
+  await btn('Mark as read', bar).click()
+  await bar.waitFor({ state: 'detached' })
+  assert.deepEqual(writes.find(([k]) => k === 'PUT /archives/batch-read-status')[1], {
+    archive_ids: ['4'],
+    read_status: 'read',
+  })
+  await page.goto(origin + '/?category=c&limit=2')
+  await btn('Adjust order').click()
+  await dialog.locator('li').last().dragTo(dialog.locator('li').first())
+  await dialog.locator('li').first().filter({ hasText: 'Gamma' }).waitFor()
+  await btn('Cancel', dialog).click()
+  assert.deepEqual(members.c, ['0', '1', '2'])
+  await btn('Adjust order').click()
+  await dialog.getByLabel('Move Gamma up').click()
+  await btn('Save', dialog).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.deepEqual(members.c, ['0', '2', '1'])
+  await title(0).click({ modifiers: ['Control'] })
+  await btn('Remove from this category', bar).click()
+  await bar.waitFor({ state: 'detached' })
+  assert.deepEqual(members.c, ['2', '1'])
+  await page.goto(
+    origin +
+      '/?library_id=l&sort=title&limit=2&offset=2&category=c&q=pages:25&newonly=1&untaggedonly=1',
+  )
+  await btn('Clear').click()
+  await page.waitForURL((url) => url.search === '?library_id=l&sort=title&limit=2')
+  assert.deepEqual(errors, [])
+})
+
 test('admin edits a library and must confirm before deleting its records', async (t) => {
   const { page, origin } = await setup(t, { width: 390, height: 844 }, 'en-US')
   const lib = {
@@ -1000,6 +1752,7 @@ test('admin edits a library and must confirm before deleting its records', async
         return route.fulfill({ json: emptyPrefs })
       case 'GET /admin/users':
       case 'GET /admin/groups':
+      case 'GET /jobs':
         return route.fulfill({ json: { items: [] } })
       case 'GET /admin/libraries':
         return route.fulfill({ json: { items: deleted ? [] : [lib] } })
@@ -1032,9 +1785,18 @@ test('admin edits a library and must confirm before deleting its records', async
   await name.fill('New name')
   await panel.getByLabel('Relative path').fill('new')
   await panel.getByLabel('Tags visible by default').uncheck()
+  await panel.getByLabel('Add a date_added timestamp').check()
   await click('Save')
   await panel.getByRole('heading', { name: 'New name' }).waitFor()
-  assert.deepEqual(patches, [{ name: 'New name', root_path: 'new', default_label_visible: false }])
+  assert.deepEqual(patches, [
+    {
+      name: 'New name',
+      root_path: 'new',
+      default_label_visible: false,
+      auto_timestamp_new_archives: true,
+    },
+  ])
+  await panel.getByText('Automatic timestamp: on').waitFor()
   await click('Delete')
   await panel.getByText('Original files on disk will not be deleted or modified.').waitFor()
   await click('Cancel')

@@ -3,6 +3,7 @@ package source
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -27,7 +28,7 @@ type metadataBudget struct {
 func (b *metadataBudget) ReadAt(p []byte, off int64) (int, error) {
 	if b.active {
 		if int64(len(p)) > b.left {
-			return 0, errors.New("ZIP metadata too large")
+			return 0, errors.New("archive metadata too large")
 		}
 		b.left -= int64(len(p))
 	}
@@ -36,7 +37,7 @@ func (b *metadataBudget) ReadAt(p []byte, off int64) (int, error) {
 
 // zip.NewReader can preallocate from the ZIP64 footer before reading the
 // directory. Check that 64-bit count first; ordinary ZIP counts fit uint16.
-func checkZIP64Count(f *os.File, size int64) error {
+func checkZIP64Count(f io.ReaderAt, size int64) error {
 	const endLen = 22
 	tail := make([]byte, min(size, 65*1024))
 	if len(tail) < endLen {
@@ -82,7 +83,7 @@ func checkZIP64Count(f *os.File, size int64) error {
 	return nil
 }
 
-func openZIP(root *os.Root, path string) (_ media.MediaSource, err error) {
+func openZIP(ctx context.Context, root *os.Root, path string) (_ media.MediaSource, err error) {
 	f, err := openRegular(root, path)
 	if err != nil {
 		return nil, err
@@ -96,23 +97,34 @@ func openZIP(root *os.Root, path string) (_ media.MediaSource, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = checkZIP64Count(f, st.Size()); err != nil {
+	z := &zipSource{fileSource: fileSource{file: f, size: st.Size(), ext: extension(path), format: media.FormatZIP}}
+	if err = z.pages.indexZIP(ctx, f, st.Size()); err != nil {
 		return nil, err
 	}
+	return z, nil
+}
+
+func (p *pages) indexZIP(ctx context.Context, f io.ReaderAt, size int64) error {
+	if err := checkZIP64Count(f, size); err != nil {
+		return err
+	}
 	b := &metadataBudget{f, 32 << 20, true}
-	zr, err := zip.NewReader(b, st.Size())
+	zr, err := zip.NewReader(b, size)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	b.active = false
 	if len(zr.File) > media.MaxArchiveEntries {
-		return nil, errors.New("too many ZIP entries")
+		return errors.New("too many ZIP entries")
 	}
 	ms := []member{}
 	var total uint64
 	for i, e := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if e.UncompressedSize64 > maxExpanded-total {
-			return nil, errors.New("ZIP exceeds expansion limit")
+			return errors.New("ZIP exceeds expansion limit")
 		}
 		total += e.UncompressedSize64
 		if !e.Mode().IsRegular() || !visible(e.Name) || !imageName(e.Name) {
@@ -120,9 +132,5 @@ func openZIP(root *os.Root, path string) (_ media.MediaSource, err error) {
 		}
 		ms = append(ms, member{e.Name, i, int64(e.UncompressedSize64), e.Open})
 	}
-	z := &zipSource{fileSource: fileSource{file: f, size: st.Size(), ext: extension(path), format: media.FormatZIP}}
-	if err = z.init(ms); err != nil {
-		return nil, err
-	}
-	return z, nil
+	return p.init(ms)
 }

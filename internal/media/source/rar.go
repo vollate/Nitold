@@ -16,6 +16,9 @@ func (a *archive) extractRAR(ctx context.Context, w *scratch.Writer) error {
 		return err
 	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		h, err := r.Next()
 		if err == io.EOF {
 			return nil
@@ -28,7 +31,7 @@ func (a *archive) extractRAR(ctx context.Context, w *scratch.Writer) error {
 		}
 		var src io.Reader
 		if !h.IsDir && h.LinkType == 0 && h.Mode().IsRegular() && visible(h.Name) && imageName(h.Name) {
-			src = r
+			src = ctxReader{ctx, r}
 		}
 		if err = w.Add(h.Name, h.UnPackedSize, src); err != nil {
 			return err

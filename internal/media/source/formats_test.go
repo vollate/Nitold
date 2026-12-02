@@ -2,19 +2,24 @@ package source_test
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -149,6 +154,9 @@ func TestTarBudget(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "limit") {
 				t.Fatal(err)
+			}
+			if _, err = (source.Opener{}).FastScan(t.Context(), root, name, media.FormatTAR); err == nil || !strings.Contains(err.Error(), "limit") {
+				t.Fatalf("fast TAR accepted oversized header: %v", err)
 			}
 		})
 	}
@@ -297,5 +305,244 @@ func TestInstalledPoppler(t *testing.T) {
 	must(t, err)
 	if len(ps) != 1 || ps[0].Width != 150 || ps[0].Height != 300 {
 		t.Fatal(ps)
+	}
+}
+
+// Trigger cancellation on the first in-flight member, independent of disk speed
+// and without a multi-GB fixture. A background context substituted during Open
+// would allow the fill to publish instead.
+type cancelDuringFill struct {
+	context.Context
+	cancel  context.CancelFunc
+	scratch string
+}
+
+func (c cancelDuringFill) Err() error {
+	if members, _ := filepath.Glob(filepath.Join(c.scratch, ".qi-extract-*", "[0-9]*")); len(members) > 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+func TestSevenZipCancellationAndDigest(t *testing.T) {
+	dir, root := setup(t)
+	data, err := os.ReadFile("testdata/solid.7z")
+	must(t, err)
+	path := filepath.Join(dir, "book.7z")
+	must(t, os.WriteFile(path, data, 0600))
+	disk := t.TempDir()
+	store, err := scratch.NewStore(disk, 1<<20)
+	must(t, err)
+	o := source.NewOpener(store, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s, err := o.OpenContext(cancelDuringFill{ctx, cancel, disk}, root, "book.7z", media.FormatSevenZip)
+	if s != nil {
+		s.Close()
+		t.Fatal("cancelled extraction published")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(disk)
+	must(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("incomplete scratch entry retained: %v", entries)
+	}
+	ctx = context.Background()
+	s, err = o.OpenContext(ctx, root, "book.7z", media.FormatSevenZip)
+	must(t, err)
+	defer s.Close()
+	hash, err := s.SourceSHA256(ctx)
+	must(t, err)
+	if hash != sha256.Sum256(data) {
+		t.Fatal("wrong archive digest")
+	}
+	st, err := os.Stat(path)
+	must(t, err)
+	later := st.ModTime().Add(time.Minute)
+	must(t, os.Chtimes(path, later, later))
+	if _, err := s.SourceSHA256(ctx); !errors.Is(err, source.ErrSourceChanged) {
+		t.Fatalf("cached key survived mtime change: %v", err)
+	}
+}
+
+func assertFastPages(t *testing.T, res media.FastScanResult, names ...string) {
+	t.Helper()
+	if len(names) != len(res.Pages) {
+		t.Fatalf("pages: %+v", res.Pages)
+	}
+	for i, p := range res.Pages {
+		if p.PageNo != i+1 || p.MemberKey != names[i] || p.Width != 0 || p.Height != 0 || p.ContentSHA256 != ([32]byte{}) || p.SourceBytes <= 0 || p.MediaType != "image/png" {
+			t.Fatal(p)
+		}
+	}
+}
+func assertPrefix(t *testing.T, res media.FastScanResult, data []byte) {
+	t.Helper()
+	prefix := data[:min(512000, len(data))]
+	want := sha256.Sum256(append(binary.BigEndian.AppendUint64([]byte("qi-fast-v1:"), uint64(len(data))), prefix...))
+	if res.PrefixSHA1 != fmt.Sprintf("%x", sha1.Sum(prefix)) || res.SourceSHA256 != want {
+		t.Fatalf("wrong fingerprint %s %x", res.PrefixSHA1, res.SourceSHA256)
+	}
+}
+func TestFastScanSolidAndTAR(t *testing.T) {
+	for _, tc := range []struct {
+		ext string
+		f   media.Format
+	}{{".tar", media.FormatTAR}, {".tar.gz", media.FormatTAR}, {".tar.zst", media.FormatTAR}, {".7z", media.FormatSevenZip}, {".rar", media.FormatRAR}} {
+		t.Run(tc.ext, func(t *testing.T) {
+			dir, root := setup(t)
+			scratchPath := t.TempDir()
+			store, err := scratch.NewStore(scratchPath, 1<<20)
+			must(t, err)
+			o := source.NewOpener(store, "")
+			var b []byte
+			if tc.f == media.FormatTAR {
+				b = tarFixture(t, tc.ext)
+			} else {
+				b, err = os.ReadFile("testdata/solid" + tc.ext)
+				must(t, err)
+			}
+			must(t, os.WriteFile(filepath.Join(dir, "book"+tc.ext), b, 0600))
+			res, err := o.FastScan(t.Context(), root, "book"+tc.ext, tc.f)
+			must(t, err)
+			assertFastPages(t, res, "page2.png", "page10.png")
+			assertPrefix(t, res, b)
+			dims, err := o.ProbeDimensions(t.Context(), root, "book"+tc.ext, tc.f, res.Pages)
+			must(t, err)
+			if tc.ext == ".tar" {
+				if len(dims) != 2 || dims[0].Width != 11 || dims[0].Height != 17 {
+					t.Fatal(dims)
+				}
+			} else if dims != nil {
+				t.Fatal(dims)
+			}
+			entries, err := os.ReadDir(scratchPath)
+			must(t, err)
+			if len(entries) != 0 {
+				t.Fatalf("unexpected scratch: %v", entries)
+			}
+		})
+	}
+}
+func TestFastScanAndProbeZIPFolder(t *testing.T) {
+	dir, root := setup(t)
+	small, _ := images(t)
+	large := make([]byte, 600000)
+	copy(large, small[:33])
+	binary.BigEndian.PutUint32(large[16:20], 1200)
+	binary.BigEndian.PutUint32(large[20:24], 20000)
+	binary.BigEndian.PutUint32(large[29:33], crc32.ChecksumIEEE(large[12:29])) // Intentionally no IDAT: dimension probing only needs IHDR.
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{{"p10.png", small}, {"p2.png", large}, {".skip.png", large[:1]}, {"notes.txt", nil}} {
+		must(t, os.WriteFile(filepath.Join(dir, entry.name), entry.data, 0600))
+		w, err := z.CreateHeader(&zip.FileHeader{Name: entry.name, Method: zip.Store})
+		must(t, err)
+		_, err = w.Write(entry.data)
+		must(t, err)
+	}
+	must(t, z.Close()) // Damage a stored member's tail: draining it would fail ZIP CRC verification.
+	b.Bytes()[len(large)-20] ^= 1
+	must(t, os.WriteFile(filepath.Join(dir, "book.cbz"), b.Bytes(), 0600))
+	o := source.Opener{}
+	for _, tc := range []struct {
+		key string
+		f   media.Format
+	}{{"book.cbz", media.FormatZIP}, {".", media.FormatFolder}} {
+		t.Run(string(tc.f), func(t *testing.T) {
+			res, err := o.FastScan(t.Context(), root, tc.key, tc.f)
+			must(t, err)
+			assertFastPages(t, res, "p2.png", "p10.png")
+			if tc.f == media.FormatZIP {
+				assertPrefix(t, res, b.Bytes())
+			} else {
+				h := sha256.New()
+				io.WriteString(h, "qi-folder-v1:")
+				for _, page := range res.Pages {
+					st, err := root.Lstat(page.MemberKey)
+					must(t, err)
+					io.WriteString(h, page.MemberKey)
+					h.Write(binary.BigEndian.AppendUint64(nil, uint64(st.Size())))
+					h.Write(binary.BigEndian.AppendUint64(nil, uint64(st.ModTime().UnixNano())))
+				}
+				if res.PrefixSHA1 != "" || !bytes.Equal(res.SourceSHA256[:], h.Sum(nil)) {
+					t.Fatal("incorrect folder fingerprint")
+				}
+			}
+			dims, err := o.ProbeDimensions(t.Context(), root, tc.key, tc.f, res.Pages)
+			must(t, err)
+			want := []media.PageDimension{{PageNo: 1, MediaType: "image/png", Width: 1200, Height: 20000}, {PageNo: 2, MediaType: "image/png", Width: 11, Height: 17}}
+			if !slices.Equal(dims, want) {
+				t.Fatalf("dimensions: %v", dims)
+			}
+			res.Pages[0].Width = 1200
+			dims, err = o.ProbeDimensions(t.Context(), root, tc.key, tc.f, res.Pages)
+			must(t, err)
+			if !slices.Equal(dims, want[1:]) {
+				t.Fatal(dims)
+			}
+		})
+	}
+}
+func TestFastScanPDFInfoOnly(t *testing.T) {
+	dir, root := setup(t)
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "pdfinfo"), []byte("#!/bin/sh\n[ -f \"$5\" ] || exit 1\nprintf 'Pages: 2\\nPage 1 size: 72 x 144 pts\\nPage 2 size: 48 x 72 pts\\nPage 2 rot: 90\\n'\n"), 0700))
+	data := []byte("PDF fixture")
+	must(t, os.WriteFile(filepath.Join(dir, "book.pdf"), data, 0600))
+	res, err := source.NewOpener(nil, bin).FastScan(t.Context(), root, "book.pdf", media.FormatPDF)
+	must(t, err)
+	assertPrefix(t, res, data)
+	if len(res.Pages) != 2 || res.Pages[0].Width != 150 || res.Pages[0].Height != 300 || res.Pages[1].Width != 150 || res.Pages[1].Height != 100 {
+		t.Fatal(res.Pages)
+	}
+}
+
+// Discovery is part of the scan budget too. A visible regular image entry
+// needs only directory metadata, even if reading its contents is not allowed.
+func TestFastScanFolderDoesNotOpenImages(t *testing.T) {
+	dir, root := setup(t)
+	must(t, os.WriteFile(filepath.Join(dir, "unreadable.png"), []byte("not a decodable image"), 0000))
+	o := source.Opener{}
+	items, err := o.Discover(t.Context(), root)
+	must(t, err)
+	if len(items) != 1 || items[0].Format != media.FormatFolder {
+		t.Fatal(items)
+	}
+	res, err := o.FastScan(t.Context(), root, items[0].RelPath, items[0].Format)
+	must(t, err)
+	assertFastPages(t, res, "unreadable.png")
+}
+
+func TestRawDownloadVerifiesPublishedHashMode(t *testing.T) {
+	dir, root := setup(t)
+	data := tarFixture(t, ".tar.gz")
+	const name = "book.tar.gz"
+	must(t, os.WriteFile(filepath.Join(dir, name), data, 0600))
+	idx, err := (source.Opener{}).FastScan(t.Context(), root, name, media.FormatTAR)
+	must(t, err)
+	file, err := source.OpenRawArchive(root, name, media.FormatTAR)
+	must(t, err)
+	defer file.Close()
+	st, err := root.Stat(name)
+	must(t, err)
+	mtime := st.ModTime().UnixNano()
+	legacy := sha256.Sum256(data)
+	must(t, source.VerifyRevision(t.Context(), file, legacy[:], false, nil))
+	must(t, source.VerifyRevision(t.Context(), file, idx.SourceSHA256[:], true, &mtime))
+	for _, tc := range []struct {
+		digest []byte
+		fast   bool
+		mtime  int64
+	}{
+		{idx.SourceSHA256[:], false, mtime}, {legacy[:], true, mtime}, {idx.SourceSHA256[:], true, mtime + 1},
+	} {
+		if err := source.VerifyRevision(t.Context(), file, tc.digest, tc.fast, &tc.mtime); !errors.Is(err, source.ErrSourceChanged) {
+			t.Fatalf("wrong mode, digest or mtime accepted: %v", err)
+		}
 	}
 }

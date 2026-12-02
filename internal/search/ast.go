@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -17,7 +18,24 @@ type node struct {
 	Kind  Kind   `json:"kind,omitempty"`
 	Value string `json:"value,omitempty"`
 }
-type budget struct{ nodes, stars, bytes int }
+type budget struct{ nodes, wildcards, bytes int }
+
+// comparison only returns operators from this whitelist. The integer is bound,
+// never interpolated, including when the input came from stored AST JSON.
+func comparison(value string) (string, int64, error) {
+	op := "="
+	for _, prefix := range []string{">=", "<=", ">", "<", "="} {
+		if strings.HasPrefix(value, prefix) {
+			op, value = prefix, value[len(prefix):]
+			break
+		}
+	}
+	n, err := strconv.ParseUint(value, 10, 63)
+	if err != nil {
+		return "", 0, ErrInvalidQuery
+	}
+	return op, int64(n), nil
+}
 
 func checked(e Expr) (node, error) { var b budget; return b.encode(e, 0) }
 func (b *budget) encode(e Expr, d int) (node, error) {
@@ -60,8 +78,11 @@ func (b *budget) encode(e Expr, d int) (node, error) {
 	case TermExpr:
 		n = node{Op: "term", Kind: x.Kind, Value: x.Value}
 		b.bytes += len(x.Value)
-		b.stars += strings.Count(x.Value, "*")
-		if strings.TrimSpace(x.Value) == "" || !utf8.ValidString(x.Value) || strings.ContainsRune(x.Value, 0) || b.bytes > 4096 || b.stars > 10 {
+		b.wildcards += strings.Count(x.Value, "*")
+		if x.Kind == Label {
+			b.wildcards += strings.Count(x.Value, "?")
+		}
+		if strings.TrimSpace(x.Value) == "" || !utf8.ValidString(x.Value) || strings.ContainsRune(x.Value, 0) || b.bytes > 4096 || b.wildcards > 10 {
 			return n, ErrInvalidQuery
 		}
 		switch x.Kind {
@@ -73,8 +94,12 @@ func (b *budget) encode(e Expr, d int) (node, error) {
 				if err != nil || k != x.Value {
 					return n, ErrInvalidQuery
 				}
-			} else if !strings.Contains(x.Value, "*") || catalog.NormalizeKey(x.Value) != x.Value {
+			} else if !strings.ContainsAny(x.Value, "*?") || catalog.NormalizeKey(x.Value) != x.Value {
 				return n, ErrInvalidQuery
+			}
+		case Pages, Read:
+			if _, _, err := comparison(x.Value); err != nil {
+				return n, err
 			}
 		case New, Unread, Favorite:
 			if x.Value != "true" && x.Value != "false" {

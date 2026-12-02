@@ -1,16 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { api, ApiError, media } from '../api/client'
+import { api, media } from '../api/client'
 import type { ArchiveDetail, Open, Preferences } from '../api/types'
 import { formatApiError, useI18n, type MessageKey } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
 import { lookahead, spread } from './pages'
 import { ProgressWriter } from './sync'
+import { readerSettings, type ReaderPreferences, type ReaderSettings } from './preferences'
 import Drawer from './Drawer'
 
 import Webtoon, { type StripHandle } from './Webtoon'
 type Session = { a: ArchiveDetail; open: Open; prefs?: Preferences; prefsError?: unknown }
-export default function Reader({ id }: { id: string }) {
+const saveLabels = {
+  idle: 'reader.saveDefaults',
+  saving: 'reader.saving',
+  saved: 'reader.saved',
+  error: 'common.retry',
+} as const
+
+export default function Reader({
+  id,
+  preferences,
+}: {
+  id: string
+  preferences: ReaderPreferences
+}) {
   const { t } = useI18n()
   const [session, setSession] = useState<Session>(),
     [error, setError] = useState<unknown>(),
@@ -28,13 +42,16 @@ export default function Reader({ id }: { id: string }) {
         return
       }
       let prefs: Preferences | undefined, prefsError: unknown
-      // The favorite flag is part of every M2 archive summary, but absent in M1.
-      if (typeof a.is_favorite === 'boolean') {
-        try {
-          prefs = await api.getPreferences()
-        } catch (e) {
-          prefsError = e
-        }
+      // An immediately reopened reader must not restore an older cloud snapshot.
+      try {
+        await preferences.flush()
+      } catch (e) {
+        prefsError = e
+      }
+      try {
+        prefs = await api.getPreferences()
+      } catch (e) {
+        prefsError = e
       }
       if (live) setSession({ open, a, prefs, prefsError })
     }
@@ -44,7 +61,7 @@ export default function Reader({ id }: { id: string }) {
     return () => {
       live = false
     }
-  }, [id, epoch])
+  }, [id, epoch, preferences])
   const restart = useCallback(() => reload((n) => n + 1), [])
   if (error)
     return (
@@ -54,29 +71,32 @@ export default function Reader({ id }: { id: string }) {
       </main>
     )
   return session ? (
-    <Viewport key={epoch} initial={session} restart={restart} />
+    <Viewport key={epoch} initial={session} preferences={preferences} restart={restart} />
   ) : (
     <Loading>{t('reader.restoring')}</Loading>
   )
 }
-function Viewport({ initial, restart }: { initial: Session; restart: () => void }) {
+function Viewport({
+  initial,
+  preferences,
+  restart,
+}: {
+  initial: Session
+  preferences: ReaderPreferences
+  restart: () => void
+}) {
   const { t } = useI18n()
   const [a, setArchive] = useState(initial.a),
     [page, setPage] = useState(initial.open.current_page || 1),
     [status, setStatus] = useState(initial.open.read_status)
-  const defaults = initial.prefs?.reader_settings ?? {}
-  const [saving, setSaving] = useState(false),
-    [saved, setSaved] = useState(false)
-  const [mode, setMode] = useState(
-      defaults.mode === 'double' || defaults.mode === 'webtoon' ? defaults.mode : 'single',
-    ),
-    [offset, setOffset] = useState(true),
-    [rtl, setRTL] = useState(defaults.direction !== 'ltr'),
-    [fit, setFit] = useState<'height' | 'width' | 'original'>(
-      defaults.fit === 'width' || defaults.fit === 'original' ? defaults.fit : 'height',
-    ),
-    [preset, setPreset] = useState<'original' | 'desktop'>(
-      defaults.preset === 'desktop' ? 'desktop' : 'original',
+  const [settings, setSettings] = useState(
+    () => preferences.pending ?? readerSettings(initial.prefs?.reader_settings),
+  )
+  const latest = useRef(settings)
+  const { mode, fit, preset, cover_offset: offset } = settings
+  const rtl = settings.direction === 'rtl'
+  const [saveState, setSaveState] = useState<keyof typeof saveLabels>(
+      preferences.pending ? 'error' : 'idle',
     ),
     [info, setInfo] = useState(false)
   const [sync, setSync] = useState<
@@ -219,36 +239,20 @@ function Viewport({ initial, restart }: { initial: Session; restart: () => void 
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   })
-  async function saveDefaults() {
-    setSaving(true)
+  async function saveDefaults(change: Partial<ReaderSettings> = {}) {
+    const next = { ...latest.current, ...change }
+    latest.current = next
+    setSettings(next)
+    setSaveState('saving')
     setError(null)
-    setSaved(false)
     try {
-      // Read the latest UI settings: the drawer may have changed the cloud locale.
-      for (let attempt = 0; ; attempt++) {
-        const base = await api.getPreferences()
-        try {
-          await api.savePreferences({
-            ui_settings: base.ui_settings,
-            row_version: base.row_version,
-            reader_settings: {
-              ...base.reader_settings,
-              mode,
-              direction: rtl ? 'rtl' : 'ltr',
-              fit,
-              preset,
-            },
-          })
-          break
-        } catch (e) {
-          if (attempt !== 0 || !(e instanceof ApiError && e.status === 409)) throw e
-        }
-      }
-      setSaved(true)
+      await preferences.save(next)
+      if (mounted.current && latest.current === next) setSaveState('saved')
     } catch (e) {
-      setError(e)
-    } finally {
-      setSaving(false)
+      if (mounted.current && latest.current === next) {
+        setError(e)
+        setSaveState('error')
+      }
     }
   }
   async function mark() {
@@ -284,59 +288,48 @@ function Viewport({ initial, restart }: { initial: Session; restart: () => void 
       </header>
       <div className="reader-options">
         <select
-          disabled={saving}
           aria-label={t('reader.mode')}
           value={mode}
-          onChange={(e) => {
-            setMode(e.target.value)
-            setSaved(false)
-          }}
+          onChange={(e) => void saveDefaults({ mode: e.target.value as typeof mode })}
         >
           <option value="single">{t('reader.mode.single')}</option>
           <option value="double">{t('reader.mode.double')}</option>
           <option value="webtoon">{t('reader.mode.webtoon')}</option>
         </select>
         {double && (
-          <button aria-pressed={offset} onClick={() => setOffset(!offset)}>
+          <button
+            aria-pressed={offset}
+            onClick={() => void saveDefaults({ cover_offset: !offset })}
+          >
             {t('reader.coverAlone')}
           </button>
         )}
-        <button
-          disabled={saving}
-          onClick={() => {
-            setRTL(!rtl)
-            setSaved(false)
-          }}
-        >
+        <button onClick={() => void saveDefaults({ direction: rtl ? 'ltr' : 'rtl' })}>
           {t(rtl ? 'reader.rtl' : 'reader.ltr')}
         </button>
         <select
-          disabled={saving}
           aria-label={t('reader.fit')}
           value={fit}
-          onChange={(e) => {
-            setFit(e.target.value as typeof fit)
-            setSaved(false)
-          }}
+          onChange={(e) => void saveDefaults({ fit: e.target.value as typeof fit })}
         >
           <option value="height">{t('reader.fit.height')}</option>
           <option value="width">{t('reader.fit.width')}</option>
           <option value="original">{t('reader.fit.original')}</option>
         </select>
         <select
-          disabled={saving}
           aria-label={t('reader.preset')}
           value={preset}
-          onChange={(e) => {
-            setPreset(e.target.value as typeof preset)
-            setSaved(false)
-          }}
+          onChange={(e) => void saveDefaults({ preset: e.target.value as typeof preset })}
         >
           <option value="original">{t('reader.preset.original')}</option>
           <option value="desktop">{t('reader.preset.desktop')}</option>
         </select>
-        <button disabled={saving} onClick={saveDefaults}>
-          {t(saving ? 'reader.saving' : saved ? 'reader.saved' : 'reader.saveDefaults')}
+        <button
+          className="reader-save"
+          disabled={saveState === 'saving'}
+          onClick={() => void saveDefaults()}
+        >
+          {t(saveLabels[saveState])}
         </button>
         <button disabled={busy} onClick={mark}>
           {t(status === 'read' ? 'reader.markUnread' : 'reader.markRead')}

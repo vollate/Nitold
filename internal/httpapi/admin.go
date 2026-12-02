@@ -21,7 +21,7 @@ import (
 const usersSQL = `SELECT u.id,u.login_key AS login,u.display_name AS name,u.role,u.status,
  ARRAY(SELECT jsonb_build_object('id',g.id,'name_key',g.name_key,'display_name',g.display_name) FROM qi.groups g JOIN qi.group_members m ON m.group_id=g.id WHERE m.user_id=u.id ORDER BY g.name_key) AS groups FROM qi.users u ORDER BY u.login_key`
 const groupsSQL = `SELECT g.id,g.name_key,g.display_name,ARRAY(SELECT m.user_id FROM qi.group_members m WHERE m.group_id=g.id ORDER BY m.user_id) AS member_ids FROM qi.groups g ORDER BY g.name_key`
-const libsSQL = `SELECT b.id,b.name,b.root_path,b.default_label_visible,ARRAY(SELECT jsonb_strip_nulls(jsonb_build_object('id',g.id,'user_id',g.user_id,'group_id',g.group_id,'can_manage',g.can_manage)) FROM qi.library_grants g WHERE g.library_id=b.id ORDER BY g.id) AS grants FROM qi.libraries b ORDER BY b.name,b.id`
+const libsSQL = `SELECT b.id,b.name,b.root_path,b.default_label_visible,b.auto_timestamp_new_archives,ARRAY(SELECT jsonb_strip_nulls(jsonb_build_object('id',g.id,'user_id',g.user_id,'group_id',g.group_id,'can_manage',g.can_manage)) FROM qi.library_grants g WHERE g.library_id=b.id ORDER BY g.id) AS grants FROM qi.libraries b ORDER BY b.name,b.id`
 const labelsSQL = `SELECT l.id,l.namespace_id,n.name AS namespace,l.name,l.normalized_key,l.is_system FROM qi.labels l JOIN qi.namespaces n ON n.id=l.namespace_id ORDER BY l.normalized_key`
 const targetCols = `t.id,t.library_id,t.label_id,l.normalized_key AS label_key,t.namespace_id,n.name_key AS namespace_key`
 const targetJoins = ` t LEFT JOIN qi.labels l ON l.id=t.label_id LEFT JOIN qi.namespaces n ON n.id=t.namespace_id ORDER BY t.id`
@@ -210,6 +210,7 @@ func (a *API) updateLibrary(w http.ResponseWriter, r *http.Request) error {
 	var in *struct {
 		Name           patchField[string] `json:"name"`
 		RootPath       patchField[string] `json:"root_path"`
+		AutoTimestamp  patchField[bool]   `json:"auto_timestamp_new_archives"`
 		DefaultVisible patchField[bool]   `json:"default_label_visible"`
 	}
 	if err := decode(w, r, &in); err != nil {
@@ -230,7 +231,7 @@ func (a *API) updateLibrary(w http.ResponseWriter, r *http.Request) error {
 
 	ctx := r.Context()
 	var name, root string
-	var visible, rootChanged bool
+	var visible, autoTimestamp, rootChanged bool
 	err = a.adminTx(r, func(tx pgx.Tx) error {
 		if in.RootPath.value != nil {
 			if err := tx.QueryRow(ctx, `SELECT root_path <> $2 FROM qi.libraries WHERE id=$1 FOR NO KEY UPDATE`, id, in.RootPath.value).Scan(&rootChanged); err != nil {
@@ -238,8 +239,8 @@ func (a *API) updateLibrary(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		err := tx.QueryRow(ctx, `UPDATE qi.libraries SET name=coalesce($2,name), root_path=coalesce($3,root_path),
-    default_label_visible=coalesce($4,default_label_visible), updated_at=now() WHERE id=$1
-    RETURNING name, root_path, default_label_visible`, id, in.Name.value, in.RootPath.value, in.DefaultVisible.value).Scan(&name, &root, &visible)
+    default_label_visible=coalesce($4,default_label_visible), auto_timestamp_new_archives=coalesce($5,auto_timestamp_new_archives), updated_at=now() WHERE id=$1
+    RETURNING name, root_path, default_label_visible, auto_timestamp_new_archives`, id, in.Name.value, in.RootPath.value, in.DefaultVisible.value, in.AutoTimestamp.value).Scan(&name, &root, &visible, &autoTimestamp)
 		if err != nil {
 			return err
 		}
@@ -252,7 +253,7 @@ func (a *API) updateLibrary(w http.ResponseWriter, r *http.Request) error {
 	if rootChanged {
 		a.locations.clear()
 	}
-	respond(w, 200, map[string]any{"id": id, "name": name, "root_path": root, "default_label_visible": visible})
+	respond(w, 200, map[string]any{"id": id, "name": name, "root_path": root, "default_label_visible": visible, "auto_timestamp_new_archives": autoTimestamp})
 	return nil
 }
 

@@ -1,52 +1,20 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './api/client'
 import type { CategoryDTO, CategoryInput, Role, Visibility } from './api/types'
 import { useI18n } from './i18n'
-import { ErrorBox, Loading, useRequiredFieldMessages } from './ui'
+import { Dialog, ErrorBox, Loading, useRequiredFieldMessages } from './ui'
 
 const groups = ['personal', 'shared', 'global'] as const
-function useCategories(libraryId?: string, enabled = true) {
+export function useCategories(libraryId?: string, enabled = true) {
   return useQuery({
     queryKey: ['categories', libraryId],
     queryFn: ({ signal }) => api.listCategories(libraryId, signal),
     enabled,
   })
 }
-function CategoryDialog({
-  title,
-  close,
-  busy,
-  children,
-}: {
-  title: string
-  close: () => void
-  busy?: boolean
-  children: ReactNode
-}) {
-  const heading = useId()
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const d = dialog.current!
-    d.showModal()
-    return () => d.close()
-  }, [])
-  return (
-    <dialog
-      ref={dialog}
-      className="category-dialog panel"
-      aria-labelledby={heading}
-      onCancel={(e) => {
-        if (busy) e.preventDefault()
-        else close()
-      }}
-    >
-      <h2 id={heading}>{title}</h2>
-      {children}
-    </dialog>
-  )
-}
-function CreateCategory({
+export function CreateCategory({
+  initialKind = 'static',
   libraryId,
   role,
   search,
@@ -57,16 +25,17 @@ function CreateCategory({
   role: Role
   search: string
   close: () => void
+  initialKind?: CategoryInput['kind']
   created: (id: string) => void
 }) {
   const { t } = useI18n()
   const fieldMessages = useRequiredFieldMessages()
   const libs = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
   const [lib, setLib] = useState(libraryId ?? ''),
-    [kind, setKind] = useState<CategoryInput['kind']>('static')
+    [kind, setKind] = useState<CategoryInput['kind']>(initialKind)
   const create = useMutation({ mutationFn: api.createCategory, onSuccess: (c) => created(c.id) })
   return (
-    <CategoryDialog title={t('categories.new')} close={close} busy={create.isPending}>
+    <Dialog title={t('categories.new')} close={close} busy={create.isPending}>
       <form
         {...fieldMessages}
         className="stack"
@@ -111,7 +80,11 @@ function CreateCategory({
         </label>
         <label>
           {t('categories.kind')}
-          <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+          <select
+            aria-label={t('categories.kind')}
+            value={kind}
+            onChange={(e) => setKind(e.target.value as typeof kind)}
+          >
             <option value="static">{t('categories.static')}</option>
             <option value="dynamic">{t('categories.dynamic')}</option>
           </select>
@@ -132,7 +105,7 @@ function CreateCategory({
           </button>
         </div>
       </form>
-    </CategoryDialog>
+    </Dialog>
   )
 }
 function EditCategory({
@@ -166,7 +139,7 @@ function EditCategory({
   })
   const busy = update.isPending || remove.isPending
   return (
-    <CategoryDialog title={t('categories.edit', { name: c.name })} close={close} busy={busy}>
+    <Dialog title={t('categories.edit', { name: c.name })} close={close} busy={busy}>
       <form
         {...fieldMessages}
         onSubmit={(e) => {
@@ -222,7 +195,7 @@ function EditCategory({
           </div>
         </fieldset>
       </form>
-    </CategoryDialog>
+    </Dialog>
   )
 }
 export default function CategoriesSidebar({
@@ -242,6 +215,11 @@ export default function CategoriesSidebar({
   const [open, setOpen] = useState(!!active),
     [creating, setCreating] = useState(false),
     [editing, setEditing] = useState<CategoryDTO>()
+  const libs = useQuery({
+    queryKey: ['libraries'],
+    queryFn: api.libraries,
+    enabled: open && !libraryId,
+  })
   const cats = useCategories(libraryId, open),
     client = useQueryClient()
   return (
@@ -272,6 +250,13 @@ export default function CategoriesSidebar({
                         onClick={() => select(c.id)}
                       >
                         {c.name} <small>{c.archive_count}</small>
+                        {!libraryId && (
+                          <small className="category-source">
+                            {t(`categories.${c.kind}`)} ·{' '}
+                            {libs.data?.items.find((l) => l.id === c.library_id)?.name ??
+                              c.library_id}
+                          </small>
+                        )}
                       </button>
                       {c.can_edit && (
                         <button
@@ -315,60 +300,5 @@ export default function CategoriesSidebar({
         />
       )}
     </aside>
-  )
-}
-export function AddToCategory({ archiveId, libraryId }: { archiveId: string; libraryId: string }) {
-  const { t } = useI18n()
-  const popoverId = useId(),
-    popup = useRef<HTMLDivElement>(null)
-  const [open, setOpen] = useState(false),
-    cats = useCategories(libraryId, open),
-    client = useQueryClient()
-  const add = useMutation({
-    mutationFn: (id: string) => api.addCategoryArchives(id, [archiveId]),
-    onSuccess: () => {
-      popup.current?.hidePopover()
-      void client.invalidateQueries({ queryKey: ['categories'] })
-      void client.invalidateQueries({ queryKey: ['archives'] })
-    },
-  })
-  const editable = cats.data?.items.filter((c) => c.can_edit && c.kind === 'static')
-  return (
-    <div>
-      <button popoverTarget={popoverId} aria-expanded={open} onClick={() => add.reset()}>
-        {t('categories.add')}
-      </button>
-      <div
-        ref={popup}
-        popover="auto"
-        id={popoverId}
-        className="category-picker panel"
-        onToggle={(e) => setOpen(e.newState === 'open')}
-      >
-        {open && (
-          <div className="stack">
-            {cats.error ? (
-              <ErrorBox error={cats.error} retry={cats.refetch} />
-            ) : !editable ? (
-              <Loading />
-            ) : editable.length ? (
-              editable.map((c) => (
-                <button key={c.id} disabled={add.isPending} onClick={() => add.mutate(c.id)}>
-                  {c.name}
-                </button>
-              ))
-            ) : (
-              <small>{t('categories.noneEditable')}</small>
-            )}
-            {add.error && <ErrorBox error={add.error} />}
-          </div>
-        )}
-      </div>
-      {add.isSuccess && (
-        <small role="status">
-          {t(add.data.added ? 'categories.added' : 'categories.alreadyAdded')}
-        </small>
-      )}
-    </div>
   )
 }

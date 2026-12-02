@@ -3,6 +3,8 @@ import type {
   JobDTO,
   JobStatus,
   CategoryDTO,
+  Memberships,
+  BatchResult,
   CategoryInput,
   Pagination,
   BookmarkInput,
@@ -27,6 +29,7 @@ import type {
   Items,
   Label,
   Library,
+  LibraryBase,
   Open,
   PageUpdate,
   Progress,
@@ -150,6 +153,20 @@ export const api = {
     request<ArchiveList>(category(id) + '/archives' + query(params), 'GET', undefined, { signal }),
   addCategoryArchives: (id: string, archive_ids: string[]) =>
     request<{ added: number }>(category(id) + '/archives', 'POST', { archive_ids }),
+  removeCategoryArchives: (id: string, archive_ids: string[]) =>
+    request<{ removed: number }>(category(id) + '/archives/remove', 'POST', { archive_ids }),
+  categoryMemberships: (archive_ids: string[], signal?: AbortSignal) =>
+    request<Memberships>('/categories/memberships', 'POST', { archive_ids }, { signal }),
+  batchUpdateLabels: (archive_ids: string[], add_labels: string[], remove_labels: string[]) =>
+    request<BatchResult>('/archives/batch-labels', 'POST', {
+      archive_ids,
+      add_labels,
+      remove_labels,
+    }),
+  batchFavorite: (archive_ids: string[], is_favorite: boolean) =>
+    request<BatchResult>('/archives/batch-favorite', 'PUT', { archive_ids, is_favorite }),
+  batchReadStatus: (archive_ids: string[], read_status: ReadStatus) =>
+    request<BatchResult>('/archives/batch-read-status', 'PUT', { archive_ids, read_status }),
   removeCategoryArchive: (id: string, archiveId: string) =>
     request<void>(category(id) + archive(archiveId), 'DELETE'),
   reorderCategoryArchives: (id: string, archive_ids: string[]) =>
@@ -168,8 +185,8 @@ export const api = {
     request<NoteDTO>(archive(id) + '/note', 'PUT', data),
   deleteNote: (id: string) => request<void>(archive(id) + '/note', 'DELETE'),
   getPreferences: () => request<Preferences>('/me/preferences'),
-  savePreferences: (data: Partial<Preferences>) =>
-    request<Preferences>('/me/preferences', 'PUT', data),
+  savePreferences: (data: Partial<Preferences>, keepalive = false) =>
+    request<Preferences>('/me/preferences', 'PUT', data, { keepalive }),
   getArchiveReaderSettings: (id: string) =>
     request<ArchiveReaderSettings>(archive(id) + '/reader-settings'),
   saveArchiveReaderSettings: (
@@ -257,12 +274,14 @@ export const admin = {
   labels: () => list<AdminLabel>('/admin/labels'),
   gates: () => list<Gate>('/admin/label-gates'),
   rules: () => list<Rule>('/admin/label-rules'),
-  createLibrary: (data: { name: string; root_path?: string; default_label_visible: boolean }) =>
-    create<{ id: string }>('libraries', data),
-  updateLibrary: (
-    id: string,
-    body: { name?: string; root_path?: string; default_label_visible?: boolean },
-  ) => request<void>(`/admin/libraries/${enc(id)}`, 'PATCH', body),
+  createLibrary: (data: {
+    name: string
+    root_path?: string
+    default_label_visible: boolean
+    auto_timestamp_new_archives?: boolean
+  }) => create<Pick<LibraryBase, 'id' | 'auto_timestamp_new_archives'>>('libraries', data),
+  updateLibrary: (id: string, body: Partial<Omit<LibraryBase, 'id'>>) =>
+    request<LibraryBase>(`/admin/libraries/${enc(id)}`, 'PATCH', body),
   deleteLibrary: (id: string) => del(`libraries/${enc(id)}`),
   grant: (id: string, data: Subject & { can_manage: boolean }) =>
     create<void>(`libraries/${enc(id)}/grants`, data),

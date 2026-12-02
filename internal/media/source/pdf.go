@@ -54,13 +54,13 @@ func (b *infoBuffer) Write(p []byte) (int, error) {
 
 // Supply the pinned PDF on stdin, never a mutable library pathname. Limits
 // are applied before exec, not in a post-Start race. No caller data is shell code.
-func (p *pdfSource) run(ctx context.Context, stdout io.Writer, bin string, args ...string) error {
+func (p *pdfSource) run(ctx context.Context, stdout io.Writer, stdin io.Reader, bin string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	argv := append([]string{"-c", `ulimit -v 1048576 && ulimit -f 131072 && exec "$@"`, "poppler", bin}, args...)
 	cmd := exec.CommandContext(ctx, "/bin/sh", argv...)
 	cmd.WaitDelay = time.Second
-	cmd.Stdin = p.reader(ctx)
+	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	err := cmd.Run()
@@ -72,31 +72,37 @@ func (p *pdfSource) run(ctx context.Context, stdout io.Writer, bin string, args 
 	}
 	return nil
 }
-func openPDF(a *archive, dir string) (media.MediaSource, error) {
-	info, err := tool(dir, "pdfinfo")
-	if err != nil {
-		return nil, err
-	}
+func openPDF(ctx context.Context, a *archive, dir string) (media.MediaSource, error) {
 	ppm, err := tool(dir, "pdftoppm")
 	if err != nil {
 		return nil, err
 	}
 	p := &pdfSource{archive: a, ppm: ppm}
-	var out infoBuffer
-	if err = p.run(context.Background(), &out, info, "-f", "1", "-l", strconv.Itoa(media.MaxArchivePages), "-"); err != nil {
-		return nil, err
-	}
-	p.count, err = pdfMetadata(out.buf.String())
+	ps, err := p.infoPages(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
+	p.count = len(ps)
 	return p, nil
+}
+func (p *pdfSource) infoPages(ctx context.Context, dir string) ([]media.PageInfo, error) {
+	info, err := tool(dir, "pdfinfo")
+	if err != nil {
+		return nil, err
+	}
+	var out infoBuffer
+	// Pass the pinned descriptor as a seekable file, so pdfinfo can seek to
+	// the xref instead of copying the entire PDF from a pipe.
+	if err = p.run(ctx, &out, p.file, info, "-f", "1", "-l", strconv.Itoa(media.MaxArchivePages), "/dev/fd/0"); err != nil {
+		return nil, err
+	}
+	return pdfMetadata(out.buf.String())
 }
 
 var sizeLine = regexp.MustCompile(`^Page\s+(?:(\d+)\s+)?size:\s*(\S+)\s+x\s+(\S+)\s+pts\b`)
 var rotLine = regexp.MustCompile(`^Page\s+(?:(\d+)\s+)?rot:\s*(-?\d+)`)
 
-func pdfMetadata(info string) (int, error) {
+func pdfMetadata(info string) ([]media.PageInfo, error) {
 	var count int
 	sizes := map[int][2]float64{}
 	rot := map[int]int{}
@@ -116,8 +122,9 @@ func pdfMetadata(info string) (int, error) {
 		}
 	}
 	if count < 1 || count > media.MaxArchivePages {
-		return 0, errors.New("invalid PDF page count")
+		return nil, errors.New("invalid PDF page count")
 	}
+	ps := make([]media.PageInfo, 0, count)
 	for i := 1; i <= count; i++ {
 		wh, ok := sizes[i]
 		angle := rot[i]
@@ -130,10 +137,11 @@ func pdfMetadata(info string) (int, error) {
 			w, h = h, w
 		}
 		if !(w >= 1 && h >= 1 && w <= media.MaxImageWidth && h <= media.MaxImageHeight && w*h <= media.MaxImagePixels) {
-			return 0, errors.New("invalid PDF dimensions")
+			return nil, errors.New("invalid PDF dimensions")
 		}
+		ps = append(ps, media.PageInfo{PageNo: i, MemberKey: pageKey(i), MemberIndex: i - 1, MediaType: "image/png", Width: int(w), Height: int(h)})
 	}
-	return count, nil
+	return ps, nil
 }
 func pageKey(n int) string { return fmt.Sprintf("page-%d.png", n) }
 func (p *pdfSource) windowKey(n int) [32]byte {
@@ -147,7 +155,7 @@ func (p *pdfSource) renderWindow(ctx context.Context, w *scratch.Writer, start i
 	defer os.RemoveAll(dir)
 	end := min(start+2, p.count)
 	prefix := filepath.Join(dir, "page")
-	if err = p.run(ctx, nil, p.ppm, "-png", "-r", "150", "-f", strconv.Itoa(start), "-l", strconv.Itoa(end), "-", prefix); err != nil {
+	if err = p.run(ctx, nil, p.reader(ctx), p.ppm, "-png", "-r", "150", "-f", strconv.Itoa(start), "-l", strconv.Itoa(end), "-", prefix); err != nil {
 		return err
 	}
 	files, err := os.ReadDir(dir)

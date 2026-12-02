@@ -70,21 +70,23 @@ func (a *API) member(w http.ResponseWriter, r *http.Request) error {
 
 func (a *API) library(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Name           string `json:"name"`
-		RootPath       string `json:"root_path"`
-		DefaultVisible *bool  `json:"default_label_visible"`
+		Name           string           `json:"name"`
+		RootPath       string           `json:"root_path"`
+		DefaultVisible *bool            `json:"default_label_visible"`
+		AutoTimestamp  patchField[bool] `json:"auto_timestamp_new_archives"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		return err
 	}
 	var id uuid.UUID
+	var autoTimestamp bool
 	err := a.adminTx(r, func(tx pgx.Tx) error {
-		return tx.QueryRow(r.Context(), `INSERT INTO qi.libraries(name,default_label_visible,created_by,root_path) VALUES($1,coalesce($2,true),$3,$4) RETURNING id`, in.Name, in.DefaultVisible, actor(r).User.ID, in.RootPath).Scan(&id)
+		return tx.QueryRow(r.Context(), `INSERT INTO qi.libraries(name,default_label_visible,created_by,root_path,auto_timestamp_new_archives) VALUES($1,coalesce($2,true),$3,$4,coalesce($5,false)) RETURNING id,auto_timestamp_new_archives`, in.Name, in.DefaultVisible, actor(r).User.ID, in.RootPath, in.AutoTimestamp.value).Scan(&id, &autoTimestamp)
 	})
 	if err != nil {
 		return err
 	}
-	respond(w, 201, map[string]any{"id": id})
+	respond(w, 201, map[string]any{"id": id, "auto_timestamp_new_archives": autoTimestamp})
 	return nil
 }
 

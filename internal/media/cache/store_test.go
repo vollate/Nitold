@@ -92,19 +92,36 @@ func TestConcurrentFillAndAtomicPublication(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
 		t.Fatal("blob mismatch", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "recipes", media.RecipeHash(spec)+".json")); err != nil {
+	recipePath := filepath.Join(dir, "recipes", media.RecipeHash(spec)+".json")
+	// Recover the parsed record and its initial LRU timestamp on restart.
+	old := time.Unix(100, 0)
+	if err := os.Chtimes(recipePath, old, old); err != nil {
 		t.Fatal(err)
 	}
-	// Restart reconstructs the index; a hit must not require the source/renderer.
 	s = store(t, dir, 32<<20)
-	if _, err := s.GetOrRender(context.Background(), spec, nil, nil); err != nil {
-		t.Fatal(err)
+	for range 24 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a, err := s.GetOrRender(context.Background(), spec, nil, nil)
+			if err != nil || a.BlobPath != path || a.Bytes != int64(len(data)) || a.Width != 3 || a.Height != 2 || a.MIME != "image/png" {
+				t.Errorf("bad recovered hit: %+v, %v", a, err)
+			}
+		}()
+	}
+	wg.Wait()
+	st, err := os.Stat(recipePath)
+	if err != nil || !st.ModTime().Equal(old) {
+		t.Fatalf("hits modified recipe: %v, %v", st, err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetOrRender(context.Background(), spec, load, render); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("rebuilt blob mismatch", err)
 	}
 	if loads.Load() != 2 || render.calls.Load() != 2 {
 		t.Fatal("missing blob wasn't rebuilt")
@@ -128,6 +145,9 @@ func TestQuotaLRU(t *testing.T) {
 	put(3)
 	put(1)
 	put(4)
+	if r.calls.Load() != 4 {
+		t.Fatal("recent recipe was not a hit")
+	}
 	if s.used > 3000 {
 		t.Fatal("didn't trim to 75%", s.used)
 	}

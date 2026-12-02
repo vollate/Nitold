@@ -5,6 +5,7 @@ import type { ArchiveDetail, ArchivePatch } from '../api/types'
 import { LocaleSwitcher, useI18n } from '../i18n'
 import { ErrorBox, useRequiredFieldMessages } from '../ui'
 
+import { AddToCategory } from '../browser/MembershipPicker'
 import Favorite from '../Favorite'
 import { Bookmarks, PersonalNote } from './PersonalTabs'
 
@@ -80,6 +81,7 @@ export default function Drawer({
         value={a.is_favorite}
         update={(value) => update({ ...a, is_favorite: value })}
       />
+      <AddToCategory archiveId={a.id} libraryId={a.library_id}/>
       <nav className="tabs" aria-label={t('drawer.tabs')}>
         {tabs.map((key) => (
           <button key={key} aria-pressed={key === tab} onClick={() => setTab(key)}>

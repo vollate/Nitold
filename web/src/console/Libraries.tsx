@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, admin } from '../api/client'
-import { JobMonitor } from './Jobs'
+import { JobMonitor, terminal } from './Jobs'
 import type { AdminLibrary, JobDTO, Scan } from '../api/types'
 import { useI18n } from '../i18n'
 import { ErrorBox, Loading, useRequiredFieldMessages } from '../ui'
@@ -22,12 +22,22 @@ function ScanTools({ id }: { id: string }) {
   const [report, setReport] = useState<Scan>(),
     [job, setJob] = useState<JobDTO>(),
     { busy, run, feedback } = useActions()
+  const jobs = useQuery({
+    queryKey: ['jobs', 'library', id],
+    queryFn: () => api.listJobs({ library_id: id, limit: 5 }),
+    refetchInterval: 5000,
+  })
+  const active = jobs.data?.items.find((j) => j.kind === 'library.scan' && !terminal(j))
+  useEffect(() => {
+    if (active) setJob((previous) => (previous?.id === active.id ? previous : active))
+  }, [active])
+  const scanDisabled = busy || jobs.isPending || !!(job && !terminal(job))
   return (
     <div className="scan">
       <div className="actions">
         <button
           className="primary"
-          disabled={busy}
+          disabled={scanDisabled}
           onClick={() =>
             run(async () => {
               setJob((await api.startScanJob(id)).job)
@@ -38,7 +48,7 @@ function ScanTools({ id }: { id: string }) {
           {t('libraries.startScan')}
         </button>
         <button
-          disabled={busy}
+          disabled={scanDisabled}
           onClick={() => run(async () => setReport(await api.scan(id)), 'libraries.scanComplete')}
         >
           {t(busy ? 'libraries.scanning' : 'libraries.scanNow')}
@@ -48,7 +58,7 @@ function ScanTools({ id }: { id: string }) {
         </Link>
       </div>
       {feedback}
-      {job && <JobMonitor key={job.id} initial={job} />}
+      {job && <JobMonitor key={job.id} initial={job} onUpdate={setJob} />}
       {report && (
         <div className="scan-report" role="status">
           <b>{t('libraries.summary')}</b>
@@ -90,6 +100,9 @@ export function ManagerLibraries() {
           <p>
             {t('browser.count', { count: l.archive_count })} · {l.root_path || t('libraries.root')}
           </p>
+          <p>
+            {t(l.auto_timestamp_new_archives ? 'libraries.timestampOn' : 'libraries.timestampOff')}
+          </p>
           <ScanTools id={l.id} />
         </section>
       ))}
@@ -123,6 +136,14 @@ function LibraryFields({ library }: { library?: AdminLibrary }) {
         />
         {t('libraries.visible')}
       </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          name="auto_timestamp_new_archives"
+          defaultChecked={library?.auto_timestamp_new_archives ?? false}
+        />
+        {t('libraries.autoTimestamp')}
+      </label>
     </>
   )
 }
@@ -146,6 +167,7 @@ function LibraryActions({ library }: { library: AdminLibrary }) {
         name: val(data, 'name'),
         root_path: val(data, 'root_path'),
         default_label_visible: data.has('visible'),
+        auto_timestamp_new_archives: data.has('auto_timestamp_new_archives'),
       }),
     onSuccess: refresh,
   })
@@ -245,6 +267,7 @@ export function AdminLibraries() {
                 name: val(d, 'name'),
                 root_path: val(d, 'root_path') || undefined,
                 default_label_visible: d.has('visible'),
+                auto_timestamp_new_archives: d.has('auto_timestamp_new_archives'),
               }),
             )
           }
@@ -258,6 +281,11 @@ export function AdminLibraries() {
             <p className="mono">
               {l.root_path || t('libraries.root')} ·{' '}
               {t(l.default_label_visible ? 'libraries.visible' : 'libraries.hidden')}
+            </p>
+            <p>
+              {t(
+                l.auto_timestamp_new_archives ? 'libraries.timestampOn' : 'libraries.timestampOff',
+              )}
             </p>
             <LibraryActions library={l} />
             <ScanTools id={l.id} />

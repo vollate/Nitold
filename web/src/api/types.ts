@@ -17,6 +17,7 @@ export interface LibraryBase {
   name: string
   root_path: string
   default_label_visible: boolean
+  auto_timestamp_new_archives: boolean
 }
 export interface Library extends LibraryBase {
   can_manage: boolean
@@ -158,6 +159,8 @@ export interface JobDTO {
   finished_at?: string
 }
 export type Visibility = 'personal' | 'shared' | 'global'
+export type Memberships = { counts: Record<string, number> }
+export type BatchResult = { updated: number }
 export interface CategoryInput {
   library_id: string
   visibility: Visibility

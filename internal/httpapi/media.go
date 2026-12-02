@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"io/fs"
@@ -46,6 +44,10 @@ func (c *locationCache) clear() {
 
 type location struct {
 	manifest          [32]byte
+	sourceDigest      []byte
+	sourceBytes       int64
+	fast              bool
+	mtime             *int64
 	cover             int
 	library, key      string
 	format            media.Format
@@ -75,7 +77,11 @@ func (a *API) location(r *http.Request, rid uuid.UUID) (loc location, err error)
 		return
 	}
 	var sha []byte
-	err = a.Pool.QueryRow(r.Context(), `SELECT r.manifest_sha256,coalesce(a.cover_page_no,1) FROM qi.archive_revisions r JOIN qi.archives a ON a.id=r.archive_id WHERE r.id=$1 AND a.id=$2`, loc.revision, id).Scan(&sha, &loc.cover)
+	err = a.Pool.QueryRow(r.Context(), `SELECT r.manifest_sha256,coalesce(a.cover_page_no,1),r.source_sha256,r.source_bytes,x.source_mtime_ns,
+ coalesce(r.source_fingerprint->>'hash_mode'='prefix512k',false) OR
+ (r.format='folder' AND EXISTS (SELECT FROM qi.archive_pages p WHERE p.revision_id=r.id AND p.archive_id=a.id AND p.page_no=1 AND p.content_sha256 IS NULL))
+ FROM qi.archive_revisions r JOIN qi.archives a ON a.id=r.archive_id JOIN qi.archive_locations x ON x.revision_id=r.id AND x.archive_id=a.id
+ WHERE r.id=$1 AND a.id=$2 AND x.storage_root=$3 AND x.object_key=$4 AND x.available`, loc.revision, id, loc.library, loc.key).Scan(&sha, &loc.cover, &loc.sourceDigest, &loc.sourceBytes, &loc.mtime, &loc.fast)
 	if err != nil {
 		return
 	}
@@ -83,14 +89,14 @@ func (a *API) location(r *http.Request, rid uuid.UUID) (loc location, err error)
 		return loc, pgx.ErrNoRows
 	}
 	copy(loc.manifest[:], sha)
-	if rid != uuid.Nil {
-		a.locations.Lock()
-		if a.locations.entries == nil || len(a.locations.entries) >= 2048 {
-			a.locations.entries = make(map[locationKey]location)
-		}
-		a.locations.entries[key] = loc
-		a.locations.Unlock()
+	// Cache the resolved revision, never the mutable active-revision alias.
+	key.revision = loc.revision
+	a.locations.Lock()
+	if a.locations.entries == nil || len(a.locations.entries) >= 2048 {
+		a.locations.entries = make(map[locationKey]location)
 	}
+	a.locations.entries[key] = loc
+	a.locations.Unlock()
 	return
 }
 func (a *API) libraryRoot(l location) (*os.Root, error) {
@@ -102,7 +108,7 @@ func (a *API) libraryRoot(l location) (*os.Root, error) {
 	base.Close()
 	return root, err
 }
-func (a *API) openSource(l location) (media.MediaSource, func(), error) {
+func (a *API) openSource(ctx context.Context, l location) (media.MediaSource, func(), error) {
 	root, err := a.libraryRoot(l)
 	if err != nil {
 		return nil, nil, err
@@ -111,6 +117,13 @@ func (a *API) openSource(l location) (media.MediaSource, func(), error) {
 	if err != nil {
 		root.Close()
 		return nil, nil, err
+	}
+	if l.fast {
+		if err := source.VerifyRevision(ctx, s, l.sourceDigest, true, l.mtime); err != nil {
+			s.Close()
+			root.Close()
+			return nil, nil, err
+		}
 	}
 	return s, func() { s.Close(); root.Close() }, nil
 }
@@ -129,25 +142,46 @@ func (p *manifestPage) dest() []any {
 	return []any{&p.Number, &p.Key, &p.MIME, &p.Size, &p.SHA, &p.Width, &p.Height}
 }
 
-// Two 4096-byte member keys fit even with worst-case 6x JSON escaping.
-const manifestChunkPages = 2
+func (p manifestPage) openMember(ctx context.Context, s media.MediaSource, fast bool) (io.ReadCloser, string, int64, error) {
+	r, mt, n, err := s.OpenPage(ctx, p.Key)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	// A fast PDF manifest describes virtual pages; PNG lengths are only known after rendering.
+	virtual := fast && s.Format() == media.FormatPDF && p.Size == 0
+	if n <= 0 || n > media.MaxPageBytes || (n != p.Size && !virtual) || (!fast && mt != p.MIME) {
+		r.Close()
+		return nil, "", 0, source.ErrSourceChanged
+	}
+	return r, mt, n, nil
+}
 
-func (a *API) manifestPage(ctx context.Context, l location, n int) (manifestPage, error) {
+// SetJSON skips unusually large chunks that exceed the Redis value limit.
+const manifestChunkPages = 64
+
+func (a *API) manifestPage(ctx context.Context, l location, n int, needDimensions bool) (manifestPage, error) {
 	chunk := (n - 1) / manifestChunkPages
 	first := chunk*manifestChunkPages + 1
 	key := a.Redis.ManifestKey(l.revision, l.manifest, chunk)
 	var pages []manifestPage
-	if a.Redis.GetJSON(ctx, key, &pages) != nil {
-		rows, err := a.Pool.Query(ctx, `SELECT `+pageCols+` FROM qi.archive_pages p WHERE p.archive_id=$1 AND p.revision_id=$2 AND p.page_no >= $3 AND p.page_no < $4 ORDER BY p.page_no`, l.archive, l.revision, first, first+manifestChunkPages)
-		if err != nil {
-			return manifestPage{}, err
+	if a.Redis.GetJSON(ctx, key, &pages) == nil {
+		for _, p := range pages {
+			if p.Number == n && (!needDimensions || p.Width > 0) {
+				return p, nil
+			}
 		}
-		pages, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (p manifestPage, err error) { err = r.Scan(p.dest()...); return })
-		if err != nil {
-			return manifestPage{}, err
-		}
-		_ = a.Redis.SetJSON(ctx, key, pages, cache.ManifestTTL)
+		// Older two-page chunks may omit this page. A tile can also race
+		// dimension enrichment and still see a header-only manifest.
 	}
+	rows, err := a.Pool.Query(ctx, `SELECT `+pageCols+` FROM qi.archive_pages p WHERE p.archive_id=$1 AND p.revision_id=$2 AND p.page_no >= $3 AND p.page_no < $4 ORDER BY p.page_no`, l.archive, l.revision, first, first+manifestChunkPages)
+	if err != nil {
+		return manifestPage{}, err
+	}
+	pages, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (p manifestPage, err error) { err = r.Scan(p.dest()...); return })
+	if err != nil {
+		return manifestPage{}, err
+	}
+	_ = a.Redis.SetJSON(ctx, key, pages, cache.ManifestTTL)
 	for _, p := range pages {
 		if p.Number == n {
 			return p, nil
@@ -155,18 +189,22 @@ func (a *API) manifestPage(ctx context.Context, l location, n int) (manifestPage
 	}
 	return manifestPage{}, pgx.ErrNoRows
 }
-func mediaHeaders(w http.ResponseWriter, r *http.Request, mime, tag string) bool {
+func setMediaHeaders(w http.ResponseWriter, mime, tag string) {
 	h := w.Header()
 	h.Set("Content-Type", mime)
 	h.Set("Cache-Control", "private, max-age=3600")
 	h.Set("ETag", tag)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Vary", "Cookie")
+}
+
+func notModified(w http.ResponseWriter, r *http.Request, mime, tag string) bool {
 	for _, v := range r.Header.Values("If-None-Match") {
 		for _, x := range strings.Split(v, ",") {
 			x = strings.TrimSpace(x)
 			if x == "*" || strings.TrimPrefix(x, "W/") == strings.TrimPrefix(tag, "W/") {
-				w.WriteHeader(304)
+				setMediaHeaders(w, mime, tag)
+				w.WriteHeader(http.StatusNotModified)
 				return true
 			}
 		}
@@ -180,6 +218,30 @@ func streamResponse(w http.ResponseWriter, src io.Reader, size int64) {
 		panic(http.ErrAbortHandler)
 	}
 }
+func (a *API) originalPage(w http.ResponseWriter, r *http.Request, l location, p manifestPage) error {
+	ctx := r.Context()
+	tag := "W/" + strconv.Quote(l.revision.String()+":"+strconv.Itoa(p.Number))
+	if len(p.SHA) == 32 {
+		tag = strconv.Quote(hex.EncodeToString(p.SHA))
+	}
+	if notModified(w, r, p.MIME, tag) {
+		return nil
+	}
+	s, close, err := a.openSource(ctx, l)
+	if err != nil {
+		return err
+	}
+	defer close()
+	raw, mime, size, err := p.openMember(ctx, s, l.fast)
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+	setMediaHeaders(w, mime, tag)
+	streamResponse(w, raw, size)
+	return nil
+}
+
 func (a *API) page(cover bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		ctx := r.Context()
@@ -203,7 +265,8 @@ func (a *API) page(cover bool) endpoint {
 		if cover {
 			number = l.cover
 		}
-		p, err := a.manifestPage(ctx, l, number)
+		tile := chi.URLParam(r, "tile")
+		p, err := a.manifestPage(ctx, l, number, tile != "")
 		if err != nil {
 			return err
 		}
@@ -222,25 +285,11 @@ func (a *API) page(cover bool) endpoint {
 		default:
 			return auth.ErrInvalidInput
 		}
-		tile := chi.URLParam(r, "tile")
 		if tile != "" {
 			preset = "tile"
 		}
 		if preset == media.PresetOriginal {
-			s, close, err := a.openSource(l)
-			if err != nil {
-				return err
-			}
-			defer close()
-			raw, err := source.OpenVerifiedPage(ctx, s, p.Key, p.Size, p.SHA)
-			if err != nil {
-				return err
-			}
-			defer raw.Close()
-			if !mediaHeaders(w, r, p.MIME, strconv.Quote(hex.EncodeToString(p.SHA))) {
-				streamResponse(w, raw, p.Size)
-			}
-			return nil
+			return a.originalPage(w, r, l, p)
 		}
 		width := media.PresetThumbWidth
 		switch preset {
@@ -273,27 +322,24 @@ func (a *API) page(cover bool) endpoint {
 			}
 		}
 		art, err := a.Artifacts.GetOrRender(ctx, spec, func(ctx context.Context) ([]byte, string, error) {
-			s, close, err := a.openSource(l)
+			s, close, err := a.openSource(ctx, l)
 			if err != nil {
 				return nil, "", err
 			}
 			defer close()
-			raw, mt, n, err := s.OpenPage(ctx, p.Key)
+			raw, mt, n, err := p.openMember(ctx, s, l.fast)
 			if err != nil {
 				return nil, "", err
 			}
 			defer raw.Close()
-			if p.Size != n || n > media.MaxPageBytes || p.MIME != mt {
-				return nil, "", source.ErrSourceChanged
-			}
 			data, err := io.ReadAll(io.LimitReader(raw, n+1))
 			if err != nil {
 				return nil, "", err
 			}
-			sum := sha256.Sum256(data)
-			if !bytes.Equal(sum[:], p.SHA) {
+			if int64(len(data)) != n {
 				return nil, "", source.ErrSourceChanged
 			}
+
 			return data, mt, nil
 		}, a.Renderer)
 		if err != nil {
@@ -304,32 +350,30 @@ func (a *API) page(cover bool) endpoint {
 			return err
 		}
 		defer f.Close()
-		if !mediaHeaders(w, r, art.MIME, strconv.Quote(art.SHA256)) {
+		tag := strconv.Quote(art.SHA256)
+		if !notModified(w, r, art.MIME, tag) {
+			setMediaHeaders(w, art.MIME, tag)
 			streamResponse(w, f, art.Bytes)
 		}
 		return nil
 	}
 }
 
-// Recheck a long download against the primary, not a stale read cache.
+// Bound revocation latency independently of archive size and transfer rate.
 type downloadWriter struct {
 	io.Writer
-	check   func() error
-	last    time.Time
-	written int
+	check func() error
+	last  time.Time
 }
 
 func (d *downloadWriter) Write(b []byte) (int, error) {
-	if d.written >= 1<<20 || time.Since(d.last) >= time.Second {
+	if time.Since(d.last) >= 5*time.Second {
 		if err := d.check(); err != nil {
 			return 0, err
 		}
-		d.written = 0
 		d.last = time.Now()
 	}
-	n, err := d.Writer.Write(b)
-	d.written += n
-	return n, err
+	return d.Writer.Write(b)
 }
 func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -341,32 +385,30 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 		problem(w, 429, "rate_limited")
 		return nil
 	}
-	var digest []byte
-	if err = a.Pool.QueryRow(ctx, `SELECT source_sha256 FROM qi.archive_revisions WHERE id=$1 AND archive_id=$2`, l.revision, l.archive).Scan(&digest); err != nil {
-		return err
+	cookie, err := r.Cookie(a.cookieName())
+	if err != nil {
+		return auth.ErrSessionInvalid
 	}
+	principal := actor(r)
 	writer := &downloadWriter{Writer: w, last: time.Now(), check: func() error {
-		cookie, err := r.Cookie(a.cookieName())
-		if err != nil {
-			return err
+		h := principal.Session.TokenHash
+		gen := a.Cache.Generation()
+		s, hit := a.Cache.GetSession(h)
+		if !hit {
+			p, err := a.Auth.AuthenticateSession(ctx, cookie.Value)
+			if err != nil {
+				return err
+			}
+			s = cache.SessionEntry{SessionID: p.Session.ID, UserID: p.User.ID, LoginKey: p.User.LoginKey, DisplayName: p.User.DisplayName, Role: p.User.Role, Status: p.User.Status, SessionEpoch: p.User.SessionEpoch, ExpiresAt: p.Session.ExpiresAt, IdleExpiresAt: p.Session.IdleExpiresAt}
+			a.Cache.PutSession(h, s, gen)
 		}
-		p, err := a.Auth.AuthenticateSession(ctx, cookie.Value)
-		if err != nil {
-			return err
+		if s.UserID != principal.User.ID || s.SessionID != principal.Session.ID {
+			return auth.ErrSessionInvalid
 		}
-		policy, err := a.ACL.Load(ctx, p.User.ID)
-		if err != nil {
-			return err
-		}
-		_, _, _, _, err = a.Catalog.ResolveArchiveSource(ctx, policy, l.archive, l.revision)
+		// Reuse archive visibility only under the current policy snapshot.
+		_, err := a.location(r, l.revision)
 		return err
 	}}
-	tag := strconv.Quote(hex.EncodeToString(digest))
-	extension, contentType := ".zip", "application/zip"
-	headers := func() bool {
-		w.Header().Set("Content-Disposition", `attachment; filename="`+l.archive.String()+extension+`"`)
-		return mediaHeaders(w, r, contentType, tag)
-	}
 	if l.format != media.FormatFolder {
 		root, err := a.libraryRoot(l)
 		if err != nil {
@@ -378,31 +420,9 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		defer file.Close()
-		sum, err := file.SourceSHA256(ctx)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(sum[:], digest) {
-			return source.ErrSourceChanged
-		}
-		raw, n, ext, err := file.OpenRaw(ctx)
-		if err != nil {
-			return err
-		}
-		defer raw.Close()
-		extension = ext
-		contentType = archiveContentTypes[ext]
-		if headers() {
-			return nil
-		}
-		w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
-		w.WriteHeader(200)
-		if count, err := io.Copy(writer, raw); err != nil || count != n {
-			panic(http.ErrAbortHandler)
-		}
-		return nil
+		return streamRawDownload(w, r, l, file, writer)
 	}
-	s, close, err := a.openSource(l)
+	s, close, err := a.openSource(ctx, l)
 	if err != nil {
 		return err
 	}
@@ -420,14 +440,13 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 			return source.ErrSourceChanged
 		}
 	}
-	tag = "W/" + tag
-	if headers() {
+	if downloadHeaders(w, r, l, ".zip", "application/zip") {
 		return nil
 	}
 	w.WriteHeader(200)
 	zw := zip.NewWriter(writer)
 	for _, p := range pages {
-		raw, err := source.OpenVerifiedPage(ctx, s, p.Key, p.Size, p.SHA)
+		raw, _, _, err := p.openMember(ctx, s, l.fast)
 		if err != nil {
 			panic(http.ErrAbortHandler)
 		}
@@ -441,6 +460,39 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if zw.Close() != nil {
+		panic(http.ErrAbortHandler)
+	}
+	return nil
+}
+
+func downloadHeaders(w http.ResponseWriter, r *http.Request, l location, ext, mime string) bool {
+	tag := strconv.Quote(hex.EncodeToString(l.sourceDigest))
+	if l.fast || l.format == media.FormatFolder {
+		tag = "W/" + tag
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="`+l.archive.String()+ext+`"`)
+	if notModified(w, r, mime, tag) {
+		return true
+	}
+	setMediaHeaders(w, mime, tag)
+	return false
+}
+
+func streamRawDownload(w http.ResponseWriter, r *http.Request, l location, file media.RawFileSource, dst io.Writer) error {
+	raw, n, ext, err := file.OpenRaw(r.Context())
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+	if n != l.sourceBytes {
+		return source.ErrSourceChanged
+	}
+	if downloadHeaders(w, r, l, ext, archiveContentTypes[ext]) {
+		return nil
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
+	w.WriteHeader(200)
+	if count, err := io.Copy(dst, raw); err != nil || count != n {
 		panic(http.ErrAbortHandler)
 	}
 	return nil

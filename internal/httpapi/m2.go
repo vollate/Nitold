@@ -83,6 +83,12 @@ func (a *API) m2Reads(r chi.Router) {
 	r.Get("/archives/{id}/reader-settings", a.scoped(a.readerSettings))
 }
 func (a *API) m2Writes(r chi.Router) {
+	// Batch services load the policy once from the primary; don't pre-load it via scoped.
+	r.Post("/categories/{id}/archives/remove", handle(a.removeMembers))
+	r.Post("/categories/memberships", handle(a.memberships))
+	r.Post("/archives/batch-labels", handle(a.batchLabels))
+	r.Put("/archives/batch-favorite", handle(a.batchFavorite))
+	r.Put("/archives/batch-read-status", handle(a.batchReadStatus))
 	r.Post("/libraries/{id}/scan-jobs", a.scoped(a.enqueueScan))
 	r.Post("/jobs/{id}/cancel", a.scoped(a.oneJob))
 	r.Post("/categories", a.scoped(a.createCategory))

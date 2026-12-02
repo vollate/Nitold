@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -94,7 +95,14 @@ func TestLibraryAdmin(t *testing.T) {
 		check(t, os.Mkdir(dir, 0700))
 		file := filepath.Join(dir, name+".cbz")
 		check(t, os.WriteFile(file, cbz, 0600))
-		lib := h.post("admin/libraries", 201, obj{"name": name, "root_path": name}, boss)["id"].(string)
+		created := h.post("admin/libraries", 201, obj{"name": name, "root_path": name, "auto_timestamp_new_archives": name == "B"}, boss)
+		assertFields(t, created, obj{"auto_timestamp_new_archives": name == "B"})
+		lib := created["id"].(string)
+		if name == "B" {
+			// Turn off automatic stamps before seeding the single-label ACL fixture.
+			change := obj{"auto_timestamp_new_archives": false}
+			assertFields(t, h.mutate("PATCH", "admin/libraries/"+lib, 200, change, boss), change)
+		}
 		for _, id := range []string{admin.ID.String(), aliceID, mgrID} {
 			h.post("admin/libraries/"+lib+"/grants", 204, obj{"user_id": id, "can_manage": id == mgrID}, boss)
 		}
@@ -142,17 +150,19 @@ func TestLibraryAdmin(t *testing.T) {
 		h.mutate("DELETE", path, 403, nil, s)
 	}
 	h.get("archives/"+target.arc, alice) // warm the policy before the update
-	patch := obj{"name": "Renamed A", "default_label_visible": false}
+	patch := obj{"name": "Renamed A", "default_label_visible": false, "auto_timestamp_new_archives": true}
 	assertFields(t, h.mutate("PATCH", path, 200, patch, boss), patch)
-	var found bool
-	for _, item := range h.get("admin/libraries", boss)["items"].([]any) {
-		if row := item.(obj); row["id"] == target.lib {
-			found = true
-			assertFields(t, row, patch)
+	for _, list := range []string{"admin/libraries", "libraries"} {
+		var found bool
+		for _, item := range h.get(list, boss)["items"].([]any) {
+			if row := item.(obj); row["id"] == target.lib {
+				found = true
+				assertFields(t, row, patch)
+			}
 		}
-	}
-	if !found {
-		t.Fatal("patched library missing from admin list")
+		if !found {
+			t.Fatalf("patched library missing from %s", list)
+		}
 	}
 	h.fetch("/api/v1/archives/"+target.arc, alice, 404, "")
 	h.get("archives/"+control.arc, alice)
@@ -183,6 +193,42 @@ func TestLibraryAdmin(t *testing.T) {
 			t.Errorf("original CBZ changed: %s", f.file)
 		}
 	}
+}
+
+func TestScanInvalidatesLabelDictionary(t *testing.T) {
+	owner, redis := os.Getenv("QI_TEST_DATABASE_URL"), os.Getenv("QI_TEST_REDIS_URL")
+	if owner == "" || redis == "" {
+		t.Skip("requires test PostgreSQL and Redis")
+	}
+	ctx := t.Context()
+	cfg, _ := database(t, owner, redis)
+	cfg.LibraryRoot = t.TempDir()
+	comics(t, cfg.LibraryRoot)
+	a, err := app.New(ctx, cfg)
+	check(t, err)
+	defer a.Close()
+	_, err = a.Auth.BootstrapAdmin(ctx, "admin", "Admin", "secret")
+	check(t, err)
+	ts := httptest.NewTLSServer(a.Handler)
+	defer ts.Close()
+	h := apiTest{t, ts.URL, cfg.PublicBaseURL, ts.Client()}
+	boss := h.login("admin")
+	lib := h.post("admin/libraries", 201, obj{"name": "Stamped", "root_path": "main/folder-b", "auto_timestamp_new_archives": true}, boss)["id"].(string)
+	h.get("admin/labels", boss)
+	var cached []obj
+	check(t, a.Redis.GetJSON(ctx, a.Redis.LabelsDictKey(), &cached))
+	for _, label := range cached {
+		if label["namespace"] == "date_added" {
+			t.Fatal("timestamp already present before scan")
+		}
+	}
+	assertFields(t, h.post("libraries/"+lib+"/scan", 200, nil, boss), obj{"created": 1., "failed": 0.})
+	for _, item := range h.get("admin/labels", boss)["items"].([]any) {
+		if strings.HasPrefix(item.(obj)["normalized_key"].(string), "date_added:") {
+			return
+		}
+	}
+	t.Fatal("admin dictionary missing new timestamp after scan")
 }
 
 func TestAdminPeopleRename(t *testing.T) {

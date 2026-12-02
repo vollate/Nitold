@@ -119,7 +119,7 @@ func (ap *application) labels(ctx context.Context, labels []label) error {
         SELECT DISTINCT t.archive,m.label_id,$3::uuid,'lrr_import' FROM tags t
         JOIN qi.import_label_mappings m ON m.source_id=$2 AND m.legacy_key=t.raw
         JOIN qi.labels l ON l.id=m.label_id WHERE NOT l.is_system
-        ORDER BY t.archive,m.label_id ON CONFLICT DO NOTHING RETURNING archive_id) SELECT i.archive_id,count(*),EXISTS(SELECT FROM qi.archive_labels al JOIN qi.labels l ON l.id=al.label_id WHERE al.archive_id=i.archive_id AND l.normalized_key=':untag') FROM inserted i GROUP BY i.archive_id`, data, ap.source, ap.actor)
+        ORDER BY t.archive,m.label_id ON CONFLICT DO NOTHING RETURNING archive_id,label_id) SELECT i.archive_id,count(*),bool_or(inserted_label.namespace_key NOT IN ('timestamp','date_added')) AND EXISTS(SELECT FROM qi.archive_labels al JOIN qi.labels l ON l.id=al.label_id WHERE al.archive_id=i.archive_id AND l.normalized_key=':untag') FROM inserted i JOIN qi.labels inserted_label ON inserted_label.id=i.label_id GROUP BY i.archive_id`, data, ap.source, ap.actor)
 	res := ap.tx.SendBatch(ctx, b)
 	defer res.Close()
 	for range 3 {

@@ -19,9 +19,10 @@
 /coverage.out
 /coverage.html
 
-# Frontend dependencies and tool caches (keep web/dist/ for Go embed.FS)
+# Frontend dependencies, build output, and tool caches (web/dist/ is generated at build time)
 node_modules/
 .pnpm-store/
+/web/dist/
 web/.vite/
 *.tsbuildinfo
 

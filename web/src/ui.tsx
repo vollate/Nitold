@@ -1,7 +1,40 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { formatApiError, useI18n } from './i18n'
 
+export function Dialog({
+  title,
+  close,
+  busy,
+  children,
+}: {
+  title: string
+  close: () => void
+  busy?: boolean
+  children: ReactNode
+}) {
+  const heading = useId()
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const d = dialog.current!
+    d.showModal()
+    return () => d.close()
+  }, [])
+  return (
+    <dialog
+      ref={dialog}
+      className="form-dialog panel"
+      aria-labelledby={heading}
+      onCancel={(e) => {
+        if (busy) e.preventDefault()
+        else close()
+      }}
+    >
+      <h2 id={heading}>{title}</h2>
+      {children}
+    </dialog>
+  )
+}
 export function Brand() {
   const { t } = useI18n()
   return (

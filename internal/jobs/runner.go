@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -115,7 +116,7 @@ func (r *Runner) execute(parent context.Context, j Job) {
 	if err != nil {
 		code := "handler_failed"
 		if errors.Is(err, context.Canceled) {
-			code = "interrupted"
+			code = ""
 		}
 		err = r.store.Fail(op, j.ID, *j.LeaseOwner, j.LeaseToken, code, time.Second*time.Duration(j.Attempt))
 	} else {
@@ -147,13 +148,33 @@ func (r *Runner) RegisterLibraryScan(scanner *catalog.Scanner) {
 		defer cancel()
 		var last time.Time
 		var eventErr error
-		report, err := scanner.ScanLibraryWithProgress(ctx, *j.LibraryID, func(done, total int, path string) {
-			progress(float64(done) / float64(total))
-			if time.Since(last) < time.Second && done != total {
+		firstStart := true
+		report, err := scanner.ScanLibraryProgress(ctx, *j.LibraryID, func(p catalog.ScanProgress) {
+			if eventErr != nil {
+				return
+			}
+			if p.Total > 0 {
+				progress(float64(p.Done) / float64(p.Total))
+			}
+			// Discovery and the first name are distinct: don't leave a single slow
+			// archive looking idle until it finishes. Rate-limit subsequent starts.
+			starting := firstStart && p.RelPath != ""
+			if starting {
+				firstStart = false
+			}
+			if !starting && p.Done != p.Total && time.Since(last) < time.Second {
 				return
 			}
 			last = time.Now()
-			_, eventErr = r.store.append(ctx, j.ID, "scan.progress", map[string]any{"done": done, "total": total, "rel_path": path}, &j)
+			current := ""
+			if p.RelPath != "" {
+				current = filepath.Base(p.RelPath)
+			}
+			_, eventErr = r.store.append(ctx, j.ID, "scan.progress", map[string]any{
+				"done": p.Done, "total": p.Total, "discovered": p.Discovered,
+				"created": p.Created, "updated": p.Updated, "skipped": p.Skipped, "failed": p.Failed,
+				"current": current, "rel_path": p.RelPath,
+			}, &j)
 			if eventErr != nil {
 				cancel()
 			}

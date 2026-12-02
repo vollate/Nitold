@@ -223,6 +223,9 @@ func TestZIPBudgets(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected budget rejection; got %v", err)
 			}
+			if _, err = (source.Opener{}).FastScan(t.Context(), root, "test.cbz", media.FormatZIP); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("fast ZIP did not reject %s: %v", tc.name, err)
+			}
 		})
 	}
 }
