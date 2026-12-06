@@ -5,9 +5,9 @@ export function selectionScope(
   catalog: ReturnType<typeof parseCatalogParams>,
   requestedQuery: string,
 ) {
-  const { library_id, active, q, newOnly, untagged } = catalog
+  const { library_id, active, q, flags } = catalog
   // Rows may still belong to the debounced query while the search box is changing.
-  return JSON.stringify([library_id, active, q, requestedQuery, newOnly, untagged])
+  return JSON.stringify([library_id, active, q, requestedQuery, flags])
 }
 
 export type Selected = Pick<Archive, 'id' | 'library_id' | 'can_manage' | 'labels' | 'title'>

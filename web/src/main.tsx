@@ -21,6 +21,7 @@ import { ReaderPreferences } from './reader/preferences'
 import { ThemeProvider, ThemeSwitcher } from './theme'
 import Auth from './Auth'
 import Browser from './Browser'
+import MyBookmarks from './browser/MyBookmarks'
 import './styles.css'
 
 const Reader = lazy(() => import('./reader/Reader'))
@@ -37,7 +38,8 @@ for (const key of ['jobs', 'job']) queries.setQueryDefaults([key], { staleTime: 
 
 function Header({ user }: { user: User }) {
   const { t } = useI18n()
-  const { search, pathname } = useLocation(),
+  const { search, pathname, state } = useLocation(),
+    consoleState = pathname === '/' ? { back: '/' + search } : state,
     navigate = useNavigate()
   const libraries = useQuery({
     queryKey: ['libraries'],
@@ -45,7 +47,8 @@ function Header({ user }: { user: User }) {
     enabled: pathname === '/',
   })
   const [err, setError] = useState<unknown>(),
-    [busy, setBusy] = useState(false)
+    [busy, setBusy] = useState(false),
+    [showMarks, setShowMarks] = useState(false)
   const params = new URLSearchParams(search)
   const name = user.name || user.login || t(`shell.role.${user.role}`)
   return (
@@ -75,7 +78,7 @@ function Header({ user }: { user: User }) {
           )}
           <div className="account">
             {user.role !== 'user' && (
-              <Link to="/admin" className="button ghost console-link">
+              <Link to="/admin" state={consoleState} className="button ghost console-link">
                 {t('shell.console')}
               </Link>
             )}
@@ -112,6 +115,7 @@ function Header({ user }: { user: User }) {
               {user.role !== 'user' && (
                 <Link
                   to="/admin"
+                  state={consoleState}
                   className="button ghost"
                   onClick={(e) => e.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()}
                 >
@@ -119,6 +123,14 @@ function Header({ user }: { user: User }) {
                 </Link>
               )}
               <hr />
+              <button
+                onClick={(e) => {
+                  e.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()
+                  setShowMarks(true)
+                }}
+              >
+                {t('shell.myBookmarks')}
+              </button>
               <button
                 className="ghost danger"
                 disabled={busy}
@@ -140,6 +152,7 @@ function Header({ user }: { user: User }) {
           </div>
         </div>
       </header>
+      {showMarks && <MyBookmarks close={() => setShowMarks(false)} />}
       {err ? (
         <ErrorBox error={err} />
       ) : libraries.error && pathname === '/' ? (

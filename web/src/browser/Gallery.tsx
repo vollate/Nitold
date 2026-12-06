@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useId, useRef, useState, type SyntheticEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
@@ -160,7 +160,7 @@ export function Gallery({
   pick: (range: boolean) => void
 }) {
   const { t, locale } = useI18n(),
-    [preview, setPreview] = useState(false)
+    [preview, setPreview] = useState<'up' | 'down' | null>(null)
   const mode = settings.viewMode,
     thumbnail = mode === 'thumbnail',
     extended = mode === 'extended',
@@ -219,17 +219,24 @@ export function Gallery({
       {progress}
     </Link>
   )
-  const startPreview = () => {
-    if (!thumbnail && !extended && matchMedia('(hover:hover) and (pointer:fine)').matches)
-      setPreview(true)
+  const startPreview = (e: SyntheticEvent<HTMLSpanElement>) => {
+    if (!thumbnail && !extended && matchMedia('(hover:hover) and (pointer:fine)').matches) {
+      // The 7rem-wide cover has a 3:4 aspect ratio.
+      const height = (parseFloat(getComputedStyle(document.documentElement).fontSize) * 7 * 4) / 3
+      setPreview(
+        window.innerHeight - e.currentTarget.getBoundingClientRect().bottom < height
+          ? 'up'
+          : 'down',
+      )
+    }
   }
   const title = (
     <span
       className="work-title"
       onMouseEnter={startPreview}
-      onMouseLeave={() => setPreview(false)}
+      onMouseLeave={() => setPreview(null)}
       onFocus={startPreview}
-      onBlur={() => setPreview(false)}
+      onBlur={() => setPreview(null)}
     >
       <Link
         className="book-title"
@@ -240,7 +247,11 @@ export function Gallery({
         {a.title}
       </Link>
       {preview && !thumbnail && !extended && (
-        <img className="hover-cover" alt="" src={media.cover(a.id, a.cover_page_no ?? 1)} />
+        <img
+          className={preview === 'up' ? 'hover-cover hover-cover-up' : 'hover-cover'}
+          alt=""
+          src={media.cover(a.id, a.cover_page_no ?? 1)}
+        />
       )}
     </span>
   )
@@ -304,13 +315,7 @@ export function Gallery({
               </time>
               <Tools a={a} state={state} quickRead={!extended} />
             </div>
-            {compact && (
-              <div className="pills">
-                {visible.map((l) => (
-                  <TagPill key={l.id} label={l} filter={filter} />
-                ))}
-              </div>
-            )}
+            {compact && <CardLabels visible={visible} rest={rest} filter={filter} />}
             {extended && (
               <>
                 {[...groups].map(([ns, tags]) => (

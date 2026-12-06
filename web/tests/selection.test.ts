@@ -11,7 +11,14 @@ import {
 test('batch scope follows filters and pending search input, not ordering or pagination', () => {
   const scope = (search: string, input = '') => selectionScope(parseCatalogParams(search), input)
   const entireCatalog = scope('')
-  for (const filter of ['library_id=l', 'category=c', 'q=stars', 'newonly=1', 'untaggedonly=1'])
+  for (const filter of [
+    'library_id=l',
+    'category=c',
+    'q=stars',
+    'newonly=1',
+    'untaggedonly=1',
+    'favonly=1',
+  ])
     assert.notEqual(scope(filter), entireCatalog)
   assert.notEqual(scope('', 'typing'), entireCatalog)
   assert.equal(scope('offset=48&limit=12&order=asc&sort=title'), entireCatalog)

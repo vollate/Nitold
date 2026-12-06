@@ -70,6 +70,10 @@ export default function LabelSearch({
   }, [open, prefix, libraryId])
   const current = result?.prefix === prefix && result?.libraryId === libraryId ? result : undefined,
     items = current?.items ?? []
+  const highlighted = open && items[selected] ? `${listId}-${items[selected].id}` : undefined
+  useEffect(() => {
+    if (highlighted) document.getElementById(highlighted)?.scrollIntoView({ block: 'nearest' })
+  }, [highlighted])
   function insert(l: Label) {
     if (acceptLabel) {
       acceptLabel(l)
@@ -115,36 +119,28 @@ export default function LabelSearch({
         placeholder={t(acceptLabel ? 'drawer.tagPlaceholder' : 'search.placeholder')}
         aria-autocomplete="list"
         aria-controls={open ? listId : undefined}
-        aria-activedescendant={
-          open && items[selected] ? `${listId}-${items[selected].id}` : undefined
-        }
-        onFocus={() => setOpen(true)}
-        onClick={() => setOpen(true)}
+        role="combobox"
+        aria-expanded={open}
+        aria-activedescendant={highlighted}
+        onFocus={() => setOpen(!!q.trim())}
+        onClick={() => setOpen(!!q.trim())}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? q.length)}
         onChange={(e) => {
           setCaret(e.target.selectionStart ?? e.target.value.length)
-          setOpen(true)
+          setOpen(!!e.target.value.trim())
           update(e.target.value, true)
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            if (!open && e.key === 'ArrowUp') return
+            e.preventDefault()
             setOpen(true)
             if (!items.length) return
-            e.preventDefault()
             setSelected((i) =>
               e.key === 'ArrowDown' ? (i + 1) % items.length : i <= 0 ? items.length - 1 : i - 1,
             )
-          } else if (
-            e.key === 'Tab' &&
-            !e.shiftKey &&
-            open &&
-            items.length &&
-            (selected >= 0 || prefix.trim().length > 0)
-          ) {
-            e.preventDefault()
-            insert(items[Math.max(0, selected)])
-          } else if (e.key === 'Enter' && open && items[selected]) {
+          } else if (((e.key === 'Tab' && !e.shiftKey) || e.key === 'Enter') && highlighted) {
             e.preventDefault()
             insert(items[selected])
           } else if ((e.key === 'Escape' && open) || e.key === 'Enter') {

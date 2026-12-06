@@ -390,7 +390,7 @@ func (s *Service) Apply(ctx context.Context, actorID, runID uuid.UUID, opts Appl
 		if opts.Visibility == "" {
 			opts.Visibility = "global"
 		}
-		if opts.Visibility != "global" && opts.Visibility != "shared" {
+		if opts.Visibility != "global" && opts.Visibility != "shared" && opts.Visibility != "personal" {
 			return ErrInvalidBackup
 		}
 		ap := application{tagged: map[uuid.UUID]bool{}, untagged: map[uuid.UUID]bool{}, tx: tx, actor: actorID, result: ApplyResult{RunID: runID}}

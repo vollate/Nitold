@@ -283,7 +283,6 @@ hr {
 .filter-row,
 .reader-head,
 .reader-nav,
-.reader-options,
 .pager,
 .pager form {
   display: flex;
@@ -530,6 +529,9 @@ hr {
 .filter-row {
   flex-wrap: wrap;
   gap: 0.45rem;
+}
+.search-entry input::-webkit-search-cancel-button {
+  display: none; /* The query-only clear button is shared across browsers. */
 }
 .search-entry {
   display: flex;
@@ -786,6 +788,9 @@ summary {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem;
+}
+.cover .flags {
+  padding-inline-end: 2.25rem;
 }
 .cover .flag {
   backdrop-filter: blur(8px);
@@ -1048,6 +1053,10 @@ article[data-selected='true'] .book-body,
   border-radius: var(--radius);
   border: 1px solid var(--border);
   box-shadow: var(--floating-shadow);
+}
+.hover-cover-up {
+  bottom: 100%;
+  top: auto;
 }
 .extended {
   align-items: flex-start;
@@ -1320,7 +1329,46 @@ fieldset.stack {
   background: var(--muted);
   color: var(--muted-foreground);
 }
+.console-toast {
+  position: fixed;
+  z-index: 20;
+  right: 1rem;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  display: grid;
+  gap: 0.4rem;
+  max-width: min(30rem, calc(100vw - 2rem));
+  max-height: 45vh;
+  overflow-y: auto;
+}
+.toast-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.toast-item > :is(.alert, .notice) {
+  flex: 1;
+  margin: 0;
+}
+@media (max-width: 600px) {
+  .console-toast {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: max-content;
+  }
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+}
 .pulse {
+  animation: pulse 1.5s ease-in-out infinite;
   display: inline-block;
   width: 0.5rem;
   height: 0.5rem;
@@ -1384,12 +1432,19 @@ fieldset.stack {
 /* Reader chrome follows the theme; the image stage never does. */
 .reader {
   height: 100dvh;
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  overflow: clip;
 }
 .reader-head,
-.reader-options,
 .reader-foot {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 3;
+  transition:
+    transform 0.16s ease,
+    opacity 0.16s ease,
+    visibility 0.16s;
+
   padding: 0.38rem clamp(0.7rem, 2vw, 1.7rem);
   background: var(--glass);
   backdrop-filter: blur(12px);
@@ -1407,30 +1462,41 @@ fieldset.stack {
   white-space: nowrap;
   letter-spacing: 0;
 }
-.reader-options {
-  flex-wrap: wrap;
-  border-block: 1px solid var(--border);
+.reader-head {
+  top: 0;
+  --chrome-slide: -100%;
 }
-.reader-options > * {
-  font-size: 0.9rem;
-}
-.reader-head,
-.reader-options,
 .reader-foot {
-  transition:
-    opacity 0.14s ease,
-    display 0.14s allow-discrete;
-  @starting-style {
-    opacity: 0;
-  }
+  bottom: 0;
+  --chrome-slide: 100%;
 }
-.reader[data-immersive='true'] :is(.reader-head, .reader-options, .reader-foot) {
+.reader[data-immersive='true'] :is(.reader-head, .reader-foot) {
   opacity: 0;
-  display: none;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(var(--chrome-slide));
+}
+.reader-settings-panel {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  inset-inline-end: 0.6rem;
+  width: min(20rem, calc(100% - 1.2rem));
+  max-height: calc(100dvh - 8rem);
+  overflow-y: auto;
+  display: grid;
+  gap: 0.65rem;
+  padding: 1rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  box-shadow: 0 0.5rem 2rem #0004;
+}
+.reader-settings-panel select {
+  width: 100%;
 }
 .chrome-toggle {
   position: absolute;
-  z-index: 1;
+  z-index: 4;
   top: 0.6rem;
   left: 50%;
   transform: translateX(-50%);
@@ -1439,15 +1505,10 @@ fieldset.stack {
   opacity: 0;
   pointer-events: none;
 }
-.reader-save {
-  inline-size: 14em;
-  max-inline-size: 100%;
-}
 .canvas {
   background: var(--stage);
   container-type: size;
-  min-height: 0;
-  flex: 1;
+  height: 100%;
   position: relative;
 }
 .stage {
@@ -1488,11 +1549,23 @@ fieldset.stack {
   height: auto;
   max-width: none;
 }
+/* Keep edge taps in the scroller so vertical drags and wheel events still pan. */
+.page-zones {
+  position: sticky;
+  top: 0;
+  left: 0;
+  height: 0;
+  z-index: 1;
+}
+.stage:is(.fit-height, .fit-width):not(.webtoon) {
+  touch-action: pan-y pinch-zoom;
+}
 .zone {
   position: absolute;
-  top: 12%;
-  bottom: 12%;
-  width: min(15%, 8rem);
+  height: 100cqh;
+  top: 0;
+  bottom: 0;
+  width: min(26%, 12rem);
   border: 0;
   background: transparent;
   border-radius: 0;
@@ -1503,11 +1576,18 @@ fieldset.stack {
 .zone.right {
   right: 0;
 }
+.zone:disabled {
+  pointer-events: none;
+}
+.zone.right.scrollable {
+  right: 12px;
+}
 .zone:hover:not(:disabled) {
   background: var(--stage-hover);
 }
 .image-error {
   position: absolute;
+  z-index: 2;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
@@ -1523,10 +1603,16 @@ fieldset.stack {
   min-width: 1rem;
   flex: 1;
 }
-.reader-nav b {
+.reader-nav input[type='number'] {
+  width: 4.5rem;
+}
+.reader-nav .page-readout {
   font:
     600 0.9rem ui-monospace,
     monospace;
+}
+.sync:empty {
+  display: none;
 }
 .sync {
   text-align: center;
@@ -1542,6 +1628,13 @@ fieldset.stack {
   max-height: none;
   padding: 1.4rem;
   overflow: auto;
+}
+.drawer > .section-line,
+.overview-dialog > .section-line {
+  position: sticky;
+  top: 0;
+  background: var(--popover);
+  z-index: 2;
 }
 .drawer .section-line {
   margin: 0 0 1.5rem;
@@ -1579,7 +1672,22 @@ fieldset.stack {
 }
 .webtoon.fit-width .strip-page {
   width: 100%;
-  max-width: none;
+  max-width: var(--webtoon-max-w, 56rem);
+}
+.strip-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: start center;
+  padding-block: 0.5rem;
+}
+.strip-error button {
+  position: sticky;
+  top: 25%;
+}
+.strip-unprobed:has(.strip-error) {
+  min-height: 12rem;
+  min-width: min(100%, 12rem);
 }
 .webtoon.fit-original .strip-page {
   width: calc(var(--w) * 1px);
@@ -1623,7 +1731,7 @@ fieldset.stack {
   flex-direction: column;
   align-items: center;
   gap: 0.5rem;
-  padding: 1rem;
+  padding: 1rem 1rem 5rem;
   border-top: 1px solid var(--border);
   background: var(--card);
   color: var(--muted-foreground);
@@ -1635,6 +1743,20 @@ fieldset.stack {
   white-space: normal;
 }
 
+@media (min-width: 801px) {
+  .catalog-layout:has(.category-fold[inert]) {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .category-fold[inert] {
+    display: none;
+  }
+  .category-side:has(.category-fold[inert]) .category-head button:first-child {
+    max-width: 10rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
 @media (max-width: 800px) {
   .catalog-layout {
     display: block;
@@ -1674,8 +1796,15 @@ fieldset.stack {
   .search-entry {
     flex-basis: 100%;
   }
+  .filter-row .check {
+    padding-inline: 0.42rem;
+    gap: 0.3rem;
+  }
+  .filter-row,
   .filters {
-    gap: 0.45rem;
+    gap: 0.35rem;
+  }
+  .filters {
     padding-bottom: 0.35rem;
   }
   .book-meta {
@@ -1697,8 +1826,7 @@ fieldset.stack {
     grid-template-columns: 1fr;
   }
   .reader-head,
-  .reader-nav,
-  .reader-options {
+  .reader-nav {
     gap: 0.35rem;
   }
   .reader button,
@@ -1738,10 +1866,9 @@ fieldset.stack {
   .row-main .card-tools {
     margin-inline-start: auto;
   }
-  .minimal .row-main {
-    display: grid;
-    grid-template-columns: minmax(2rem, auto) minmax(2rem, 1fr) min-content min-content auto;
-    gap: 0.3rem;
+  .minimal .work-title {
+    order: -1;
+    flex: 1 0 100%;
   }
   .minimal .row-flags {
     max-width: 3.5rem;
@@ -1771,48 +1898,78 @@ fieldset.stack {
     padding: 0.3rem 0.4rem;
   }
 }
-.plugin-console, .plugin-form, .plugin-diff {
+.plugin-console,
+.plugin-form,
+.plugin-diff {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.plugin-head, .plugin-capabilities > div {
+.plugin-head,
+.plugin-capabilities > div {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: .5rem 1rem;
+  gap: 0.5rem 1rem;
   flex-wrap: wrap;
 }
 .plugin-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-  gap: .75rem;
+  gap: 0.75rem;
 }
-.plugin-item, .plugin-diff {
+.plugin-item,
+.plugin-diff {
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: .85rem;
+  padding: 0.85rem;
 }
-.plugin-item.stack, .plugin-diff, .plugin-capabilities {
+.plugin-item.stack,
+.plugin-diff,
+.plugin-capabilities {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: .55rem;
+  gap: 0.55rem;
 }
-.plugin-console .pills, .plugin-form .pills { margin-top: 0; }
+.plugin-console .pills,
+.plugin-form .pills {
+  margin-top: 0;
+}
 .plugin-capabilities:not(:empty) {
   border-top: 1px solid var(--border);
-  padding-top: .65rem;
+  padding-top: 0.65rem;
 }
-.plugin-form { margin-top: .8rem; }
-.plugin-form :is(label, input, textarea, select) { min-width: 0; max-width: 100%; }
-.plugin-form textarea { resize: vertical; }
-.plugin-form .check { font-size: .875rem; }
-.form-dialog:has(.plugin-form) { width: min(92vw, 35rem); }
-.plugin-diff { background: var(--muted); }
-.plugin-diff del { color: var(--muted-foreground); }
-.diff-add { background: var(--success-bg); color: var(--success); }
-.diff-remove { background: var(--error-bg); color: var(--error); }
+.plugin-form {
+  margin-top: 0.8rem;
+}
+.plugin-form :is(label, input, textarea, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+.plugin-form textarea {
+  resize: vertical;
+}
+.plugin-form .check {
+  font-size: 0.875rem;
+}
+.form-dialog:has(.plugin-form) {
+  width: min(92vw, 35rem);
+}
+.plugin-diff {
+  background: var(--muted);
+}
+.plugin-diff del {
+  color: var(--muted-foreground);
+}
+.diff-add {
+  background: var(--success-bg);
+  color: var(--success);
+}
+.diff-remove {
+  background: var(--error-bg);
+  color: var(--error);
+}
 .overview-shell {
   max-width: 88rem;
 }
@@ -1822,6 +1979,12 @@ fieldset.stack {
   grid-template-columns: minmax(9rem, 15rem) minmax(0, 1fr);
   align-items: start;
   gap: clamp(1rem, 3vw, 3rem);
+}
+.source-link {
+  overflow-wrap: anywhere;
+}
+.thumbnail-browser {
+  scroll-margin-top: 4rem;
 }
 .overview-hero h1 {
   margin: 0.25rem 0 0.65rem;
@@ -1949,11 +2112,15 @@ fieldset.stack {
   .reader-head {
     flex-wrap: wrap;
   }
+  .reader-title {
+    flex-basis: calc(100% - 8rem);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
+    animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
   }

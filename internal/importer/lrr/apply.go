@@ -176,7 +176,7 @@ func (ap *application) category(ctx context.Context, c Category, opts ApplyOptio
 		}
 		var cid uuid.UUID
 		var owner *uuid.UUID
-		if opts.Visibility == "shared" {
+		if opts.Visibility == "shared" || opts.Visibility == "personal" {
 			owner = &ap.actor
 		}
 		err := ap.tx.QueryRow(ctx, `INSERT INTO qi.categories(library_id,visibility,kind,name,name_key,enabled,query_ast,query_schema_version,owner_user_id) VALUES($1,$8,$2,$3,$4,$5,$6,$7,$9) ON CONFLICT DO NOTHING RETURNING id`, ap.lib, kind, c.Name, catalog.NormalizeKey(c.Name), opts.EnableCategories, ast, version, opts.Visibility, owner).Scan(&cid)

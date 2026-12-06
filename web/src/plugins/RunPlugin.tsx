@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
+import { jobLink } from '../api/links'
 import { api } from '../api/client'
 import type { Archive, PluginDiff, PluginRun, RunnableConfig } from '../api/types'
 import { useI18n } from '../i18n'
@@ -116,6 +117,7 @@ function RunPluginDialog({
       }
     },
   })
+  const failed = preview?.status === 'failed'
   const decision = useRunDecision(close),
     busy = start.isPending || decision.isPending
   return (
@@ -124,7 +126,7 @@ function RunPluginDialog({
         {job ? (
           <div className="notice" role="status">
             {t('plugin.queued')} ·{' '}
-            <Link className="text-link" to="/admin?tab=jobs">
+            <Link className="text-link" to={jobLink(job)} state={{ back: '/' + location.search }}>
               {t('console.tab.jobs')} →
             </Link>
           </div>
@@ -135,8 +137,11 @@ function RunPluginDialog({
               {t('plugin.configuration')}
               <select
                 value={selected}
-                onChange={(e) => setSelected(e.target.value)}
-                disabled={!!preview}
+                onChange={(e) => {
+                  setSelected(e.target.value)
+                  setPreview(undefined)
+                }}
+                disabled={!!preview && !failed}
               >
                 {configs.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -157,21 +162,33 @@ function RunPluginDialog({
                 </select>
               </label>
             )}
-            {preview?.patch_diff && <PatchPreview diff={preview.patch_diff} />}
+            {failed ? (
+              <div className="alert" role="alert">
+                {t('jobs.status.failed')}
+                {preview.error_code && (
+                  <>
+                    {' '}
+                    · <code>{preview.error_code}</code>
+                  </>
+                )}
+              </div>
+            ) : (
+              preview?.patch_diff && <PatchPreview diff={preview.patch_diff} />
+            )}
           </>
         )}
         {(start.error || decision.error) && <ErrorBox error={start.error || decision.error} />}
         <div className="actions">
-          {!preview && !job && (
+          {(!preview || failed) && !job && (
             <button
               className="primary"
               disabled={!configs.some((c) => c.id === selected)}
               onClick={() => start.mutate()}
             >
-              {t(batch ? 'plugin.startBatch' : 'plugin.dry')}
+              {t(batch ? 'plugin.startBatch' : failed ? 'common.retry' : 'plugin.dry')}
             </button>
           )}
-          {preview?.apply_status === 'preview' && (
+          {!failed && preview?.apply_status === 'preview' && (
             <>
               <button
                 className="primary"

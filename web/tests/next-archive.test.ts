@@ -30,7 +30,8 @@ test('catalog URLs select category order or build the same filtered search as th
   assert.equal(category.categoryOnly, true)
   assert.equal(category.offset, 4)
   assert.equal(category.limit, 2)
-  const url = '?q=sky&category=shelf&library_id=lib&newonly=1&untaggedonly=1&order=asc&sort=title'
+  const url =
+    '?q=sky&category=shelf&library_id=lib&newonly=1&untaggedonly=1&favonly=1&order=asc&sort=title'
   const updated = withCatalogOffset(url, 12, 6)
   assert.equal(updated, '/' + url + '&offset=12&limit=6')
   assert.deepEqual(parseCatalogParams(updated), {
@@ -39,6 +40,8 @@ test('catalog URLs select category order or build the same filtered search as th
     library_id: 'lib',
     newOnly: true,
     untagged: true,
+    favoritesOnly: true,
+    flags: ['new:true', 'untag', 'favorite:true'],
     sort: 'title',
     order: 'asc',
     limit: 6,
@@ -46,14 +49,21 @@ test('catalog URLs select category order or build the same filtered search as th
     categoryOnly: false,
     searchParams: {
       library_id: 'lib',
-      q: '(sky) AND new:true AND untag AND category:"shelf"',
+      q: '(sky) AND new:true AND untag AND favorite:true AND category:"shelf"',
       sort: 'title',
       order: 'asc',
       limit: 6,
       offset: 12,
     },
   })
-  for (const flag of ['order=desc', 'sort=created_at', 'newonly=1', 'untaggedonly=1', 'q=sky'])
+  for (const flag of [
+    'order=desc',
+    'sort=created_at',
+    'newonly=1',
+    'untaggedonly=1',
+    'favonly=1',
+    'q=sky',
+  ])
     assert.equal(parseCatalogParams(back + '&' + flag).categoryOnly, false)
   assert.deepEqual(parseCatalogParams('?sort=bad&order=no&offset=-2&limit=101').searchParams, {
     library_id: undefined,

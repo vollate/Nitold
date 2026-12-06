@@ -1,9 +1,10 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { createContext, useContext, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { admin } from '../api/client'
 import type { AdminGroup, AdminUser, Subject, Role } from '../api/types'
 import { useI18n, type MessageKey, type Translate } from '../i18n'
-import { ErrorBox, useRequiredFieldMessages } from '../ui'
+import { Dialog, ErrorBox, useRequiredFieldMessages } from '../ui'
 
 export function useDirectory() {
   const users = useQuery({ queryKey: ['admin', 'users'], queryFn: admin.users }),
@@ -13,6 +14,54 @@ export function useDirectory() {
 export function useLibraries() {
   return useQuery({ queryKey: ['admin', 'libraries'], queryFn: admin.libraries })
 }
+const ToastTarget = createContext<HTMLDivElement | null>(null)
+export function ToastRegion({ children }: { children: ReactNode }) {
+  const [region, setRegion] = useState<HTMLDivElement | null>(null)
+  return (
+    <ToastTarget.Provider value={region}>
+      {children}
+      <div className="console-toast" aria-live="polite" ref={setRegion} />
+    </ToastTarget.Provider>
+  )
+}
+function Toast({ children }: { children: ReactNode }) {
+  const region = useContext(ToastTarget)
+  return region && createPortal(<div className="toast-item">{children}</div>, region)
+}
+
+// Resolve only after an explicit choice. Callers retain their normal mutation and form-reset path.
+export function useConfirmation() {
+  const { t } = useI18n()
+  const [pending, setPending] = useState<{
+    title: string
+    detail: string
+    resolve: (yes: boolean) => void
+  }>()
+  function confirm(title: string, detail: string) {
+    return new Promise<boolean>((resolve) => setPending({ title, detail, resolve }))
+  }
+  function finish(yes: boolean) {
+    pending?.resolve(yes)
+    setPending(undefined)
+  }
+  return {
+    confirm,
+    dialog: pending && (
+      <Dialog title={pending.title} close={() => finish(false)}>
+        <p>{pending.detail}</p>
+        <div className="actions">
+          <button autoFocus onClick={() => finish(false)}>
+            {t('common.cancel')}
+          </button>
+          <button className="danger" onClick={() => finish(true)}>
+            {t('common.confirm')}
+          </button>
+        </div>
+      </Dialog>
+    ),
+  }
+}
+
 export function useActions() {
   const { t } = useI18n()
   const client = useQueryClient(),
@@ -43,16 +92,31 @@ export function useActions() {
   return {
     run,
     busy,
-    feedback: (
-      <div aria-live="polite">
+    feedback: (busy || !!error || message) && (
+      <Toast>
         {busy ? (
-          <div className="notice">{t('console.busy')}</div>
+          <div className="notice">
+            <span className="pulse" />
+            {t('console.busy')}
+          </div>
         ) : error ? (
           <ErrorBox error={error} />
         ) : message ? (
           <div className="notice">{t(message)}</div>
         ) : null}
-      </div>
+        {!busy && (
+          <button
+            type="button"
+            aria-label={t('common.close')}
+            onClick={() => {
+              setError(null)
+              setMessage(undefined)
+            }}
+          >
+            ×
+          </button>
+        )}
+      </Toast>
     ),
   }
 }

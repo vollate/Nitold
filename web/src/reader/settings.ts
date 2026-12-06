@@ -21,11 +21,22 @@ export function validOverrides(raw: Record<string, unknown> = {}): Partial<Reade
 }
 
 export function readerSettings(raw?: Record<string, unknown>): ReaderSettings {
-  return { mode: 'single', fit: 'height', preset: 'original', direction: 'rtl', cover_offset: true, ...validOverrides(raw) }
+  return {
+    mode: 'single',
+    fit: 'height',
+    preset: 'original',
+    direction: 'rtl',
+    cover_offset: true,
+    ...validOverrides(raw),
+  }
 }
 
 export function settingChange(settings: ReaderSettings, change: Partial<ReaderSettings>) {
-  if (change.mode === 'webtoon') return { ...change, fit: settings.webtoon_fit ?? (settings.fit === 'height' ? 'width' : settings.fit) }
+  if (change.mode === 'webtoon')
+    return {
+      ...change,
+      fit: settings.webtoon_fit ?? (settings.fit === 'height' ? 'width' : settings.fit),
+    }
   if (settings.mode === 'webtoon' && change.fit) return { ...change, webtoon_fit: change.fit }
   return change
 }

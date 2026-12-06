@@ -55,6 +55,32 @@ test('progress is coalesced and serialized; leaving flush uses latest CAS versio
     [10, 13, true],
   ])
 })
+test('a progress conflict does not replay turns queued while fetching the cloud position', async () => {
+  const gate = Promise.withResolvers<typeof initial>()
+  const pages: number[] = []
+  const notices: number[] = []
+  const writer = new ProgressWriter(
+    initial,
+    async (p) => {
+      pages.push(p.current_page)
+      throw { status: 409 }
+    },
+    () => gate.promise,
+    (p, conflict) => {
+      if (conflict) notices.push(p.current_page)
+    },
+    () => assert.fail(),
+  )
+  writer.turn(5)
+  const first = writer.flush()
+  writer.turn(6)
+  gate.resolve({ ...initial, current_page: 2, row_version: 13 })
+  await first
+  await writer.flush()
+  assert.deepEqual(notices, [2])
+  assert.deepEqual(pages, [5])
+})
+
 test('409 adopts authoritative progress and future turns use its version', async () => {
   let conflict = true,
     adopted = false

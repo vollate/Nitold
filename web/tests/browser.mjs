@@ -74,6 +74,21 @@ async function checkPluginLayout(page) {
 }
 
 const emptyPrefs = { reader_settings: {}, ui_settings: {}, row_version: 0 }
+const settingsButton = (page) => page.locator('[aria-controls="reader-settings"]')
+function archiveSettingsFixture() {
+  const rows = new Map()
+  return async (route) => {
+    const key = route.request().url()
+    let row = rows.get(key) ?? { settings: {}, row_version: 0 }
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON()
+      if (body.row_version !== row.row_version) return route.fulfill({ status: 409, json: {} })
+      row = { settings: body.settings, row_version: row.row_version + 1 }
+      rows.set(key, row)
+    }
+    return route.fulfill({ json: row })
+  }
+}
 
 test('overview preserves the catalog query and shares paged thumbnails and cover changes with the reader', async (t) => {
   const { origin, page } = await setup(t, layoutViewports[0], 'en')
@@ -82,6 +97,7 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     library_id: 'lib',
     title: 'Night atlas',
     description: 'A guide to the sky.',
+    source_url: 'https://example.org/sky',
     created_at: '2024-01-02T00:00:00Z',
     format: 'zip',
     active_revision_id: 'r',
@@ -102,8 +118,16 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     apply_status: 'preview',
     patch_diff: { before: { title: a.title }, patch },
   }
+  const star = {
+    id: 2,
+    namespace: 'topic',
+    name: 'stars',
+    normalized_key: 'topic:stars',
+    archive_count: 3,
+  }
   const configsRequested = []
   const previewGate = Promise.withResolvers()
+  let attempts = 0
   await page.route('**/media/v1/**', (r) =>
     r.fulfill({
       contentType: 'image/svg+xml',
@@ -124,6 +148,11 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     }
     if (path === '/plugins/runs' && req.method() === 'POST') {
       assert.deepEqual(req.postDataJSON(), { config_id: 'tagger', archive_id: a.id, dry_run: true })
+      if (++attempts === 1)
+        return r.fulfill({
+          status: 201,
+          json: { ...run, status: 'failed', error_code: 'execution_failed' },
+        })
       return previewGate.promise.then(() => r.fulfill({ json: run }))
     }
     if (path === '/plugins/runs/preview-run/apply') {
@@ -131,11 +160,30 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
       a.title = patch.title
       json = { ...run, apply_status: 'applied' }
     }
+    if (path === '/labels') {
+      assert.equal(new URL(req.url()).searchParams.get('library_id'), 'lib')
+      json = { items: [star] }
+    }
+    if (path === '/archives/atlas/bookmarks')
+      json = { items: [{ id: 'mark', revision_id: 'r', page_no: 17, note: 'Meteor shower' }] }
+    if (path === '/archives/atlas/note') {
+      const write = req.method() === 'PUT'
+      if (write) assert.deepEqual(req.postDataJSON(), { body: 'Reviewed', row_version: 1 })
+      json = {
+        archive_id: a.id,
+        body: write ? 'Reviewed' : 'Between chapters',
+        row_version: write ? 2 : 1,
+      }
+    }
     if (path === '/archives/atlas') {
       if (req.method() === 'PATCH') {
         assert.equal(req.headers()['x-csrf-token'], 'token')
-        patches.push(req.postDataJSON())
-        a.cover_page_no = req.postDataJSON().cover_page_no
+        const body = req.postDataJSON()
+        patches.push(body)
+        if (body.add_labels) a.labels.push(star)
+        else if (body.remove_labels)
+          a.labels = a.labels.filter((l) => !body.remove_labels.includes(l.normalized_key))
+        else Object.assign(a, body)
       }
       json = a
     }
@@ -153,7 +201,7 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     }
     return r.fulfill({ json })
   })
-  await page.goto(origin + '/?q=atlas')
+  await page.goto(origin + '/?q=atlas&library_id=context')
   await page.getByRole('link', { name: a.title, exact: true }).click()
   assert.equal(new URL(page.url()).pathname, '/archives/atlas')
   await page.getByRole('heading', { name: 'Night atlas' }).waitFor()
@@ -163,14 +211,50 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   )
   assert.equal(
     await page.getByRole('link', { name: 'Sky', exact: true }).getAttribute('href'),
-    '/?q=artist%3Asky',
+    '/?q=artist%3Asky&library_id=context',
   )
+  const source = page.getByRole('link', { name: /Source URL/ })
+  assert.equal(await source.getAttribute('href'), a.source_url)
+  assert.equal(await source.getAttribute('target'), '_blank')
+  assert.equal(await source.getAttribute('rel'), 'noopener noreferrer')
+  await page.getByRole('button', { name: 'Edit metadata & tags' }).click()
+  await page.getByLabel('Title', { exact: true }).fill('Revised atlas')
+  await page.getByRole('textbox', { name: /^Description/ }).fill('Revised guide')
+  await page.getByRole('button', { name: 'Page thumbnails' }).click()
+  await page.getByRole('button', { name: 'Edit metadata & tags' }).click()
+  await page.getByText('Unsaved draft', { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await page.getByText('Changes saved', { exact: true }).waitFor()
+  await page.getByRole('heading', { name: 'Revised atlas' }).waitFor()
+  await page.locator('.overview-hero .desc').getByText('Revised guide').waitFor()
+  const tag = page.getByRole('combobox', { name: 'Add tag' })
+  for (const invalid of ['untag', ':untag']) {
+    await tag.fill(invalid)
+    await tag.press('Enter')
+    await page.getByRole('alert').waitFor()
+  }
+  await tag.fill('topic:st')
+  await page.getByRole('option', { name: 'topic:stars 3' }).click()
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByTitle('Remove topic:stars').click()
+  await page.getByTitle('Remove topic:stars').waitFor({ state: 'detached' })
+  assert.deepEqual(patches.splice(0), [
+    { title: 'Revised atlas', description: 'Revised guide' },
+    { add_labels: ['topic:stars'] },
+    { remove_labels: ['topic:stars'] },
+  ])
+  await page.getByRole('button', { name: 'Page thumbnails' }).click()
   await page.getByRole('button', { name: 'Run plugin' }).click()
   const pluginDialog = page.getByRole('dialog', { name: 'Run plugin' })
   await clickBackdrop(page, pluginDialog)
   await pluginDialog.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: 'Run plugin' }).click()
   await pluginDialog.getByRole('button', { name: 'Preview (Dry run)' }).click()
+  await pluginDialog.getByRole('alert').getByText('execution_failed').waitFor()
+  assert.match(await pluginDialog.getByRole('alert').innerText(), /Failed/)
+  assert.ok(await pluginDialog.getByRole('combobox').isEnabled())
+  assert.equal(await pluginDialog.getByRole('button', { name: 'Apply changes' }).count(), 0)
+  await pluginDialog.getByRole('button', { name: 'Retry' }).click()
   await pluginDialog.locator('fieldset:disabled').waitFor()
   await clickBackdrop(page, pluginDialog)
   assert.ok(await pluginDialog.isVisible(), 'a pending mutation must keep the dialog open')
@@ -187,9 +271,18 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     page.locator('.page-tile').filter({ has: page.getByLabel(`Page ${n}`, { exact: true }) })
   await tile(1).getByText('Cover', { exact: true }).waitFor()
   await checkResponsiveLayout(page)
-  await page.getByRole('button', { name: 'Next page' }).click()
+  for (const range of ['1–30', '31–60', '61–64'])
+    assert.equal(await page.getByRole('button', { name: range }).count(), 2)
+  assert.equal(await page.getByRole('button', { name: 'Set as cover' }).count(), 0)
+  await page
+    .getByRole('navigation', { name: 'Bottom pagination' })
+    .getByRole('button', { name: 'Next page' })
+    .click()
+  await page.getByRole('button', { name: 'Change cover' }).click()
   await tile(32).getByRole('button', { name: 'Set as cover' }).click()
   await tile(32).getByText('Cover', { exact: true }).waitFor()
+  await page.getByText('Cover updated', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Set as cover' }).count(), 0)
   assert.match(await page.locator('.hero-cover').getAttribute('src'), /[?&]v=32$/)
   const saved = page.waitForResponse((r) => r.url().endsWith('/progress') && r.ok())
   await tile(32).getByRole('link').click()
@@ -215,7 +308,21 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     const frame = await dialog.locator('.page-thumb').first().boundingBox()
     assert.ok(Math.abs((frame.width * 4) / 3 - frame.height) < 1, 'expected a 3:4 thumbnail frame')
   }
-  await dialog.getByRole('button', { name: '3', exact: true }).click()
+  await dialog.evaluate((el) => (el.scrollTop = el.scrollHeight))
+  const inside = (el) => {
+    const r = el.getBoundingClientRect(),
+      d = el.closest('dialog').getBoundingClientRect()
+    return r.top >= d.top && r.bottom <= d.bottom
+  }
+  assert.ok(await dialog.getByRole('button', { name: /Close/ }).evaluate(inside))
+  await dialog
+    .getByRole('navigation', { name: 'Bottom pagination' })
+    .getByRole('button', { name: '61–64' })
+    .click()
+  await page.waitForFunction(
+    () => document.querySelector('dialog.overview-dialog')?.scrollTop === 0,
+  )
+  await dialog.getByRole('button', { name: 'Change cover' }).click()
   assert.equal(await dialog.locator('.page-thumb').count(), 4)
   await tile(64).getByRole('button', { name: 'Set as cover' }).click()
   await tile(64).getByText('Cover', { exact: true }).waitFor()
@@ -238,6 +345,18 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     await assertNoHorizontalOverflow(page)
     assert.ok(await drawer.evaluate((el) => el.scrollWidth <= el.clientWidth))
   }
+  assert.equal(
+    await drawer.getByRole('link', { name: /Source URL/ }).getAttribute('href'),
+    a.source_url,
+  )
+  const drawerTag = drawer.getByRole('combobox', { name: 'Add tag' })
+  await drawerTag.focus()
+  assert.equal(await drawerTag.getAttribute('aria-expanded'), 'false')
+  await drawerTag.fill('topic:st')
+  await drawer.getByRole('option', { name: 'topic:stars 3' }).click()
+  assert.equal(await drawerTag.inputValue(), 'topic:stars')
+  await drawer.evaluate((el) => (el.scrollTop = el.scrollHeight))
+  assert.ok(await drawer.getByRole('button', { name: /Close/ }).evaluate(inside))
   await clickBackdrop(page, drawer)
   await drawer.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: 'Work details' }).click()
@@ -263,17 +382,36 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   )
   await page.getByRole('link', { name: '← Overview' }).click()
   await page.waitForURL(origin + '/archives/atlas')
+  await page.getByRole('button', { name: 'Bookmarks & Note' }).click()
+  assert.equal(await page.getByLabel('Personal note').inputValue(), 'Between chapters')
+  await page.getByLabel('Personal note').fill('Reviewed')
+  await page.getByRole('button', { name: 'Save note' }).click()
+  await page.getByText('Note saved', { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Page 17 Meteor shower' }).click()
+  await page.waitForFunction(() => document.querySelector('input[type=range]')?.value === '17')
+  await page.getByRole('link', { name: '← Overview' }).click()
+  await page.locator('.hero-cover').click()
+  const { back, from, queue } = await page.evaluate(() => history.state.usr)
+  assert.equal(back, '/?q=atlas&library_id=context')
+  assert.equal(from, '/archives/atlas')
+  assert.equal(queue.items[0].id, 'atlas')
+  await page.getByRole('link', { name: '← Overview' }).click()
   await page.getByRole('link', { name: 'Back to library' }).click()
   assert.equal(new URL(page.url()).searchParams.get('q'), 'atlas')
   a.can_manage = false
+  a.source_url = 'javascript:void(0)'
   const requestsBefore = configsRequested.length
   await page.goto(origin + '/archives/atlas')
   await tile(1).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Set as cover' }).count(), 0)
   assert.equal(await page.getByRole('button', { name: 'Run plugin' }).count(), 0)
+  assert.equal(await page.getByRole('link', { name: /Source URL/ }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Change cover' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Edit metadata & tags' }).count(), 0)
   assert.equal(configsRequested.length, requestsBefore)
   await page.getByRole('link', { name: 'Sky', exact: true }).click()
   assert.equal(new URL(page.url()).searchParams.get('q'), 'artist:sky')
+  assert.equal(new URL(page.url()).searchParams.get('library_id'), 'lib')
 })
 
 test('catalog restores cached pages on return but scrolls to results on explicit pagination', async (t) => {
@@ -354,8 +492,7 @@ test('catalog restores cached pages on return but scrolls to results on explicit
   await page.getByRole('slider').waitFor()
   await page.getByRole('alert').waitFor() // preferences failure doesn't prevent reading
   await page.keyboard.press('Escape')
-  await page.waitForURL(origin + '/archives/17')
-  await page.goBack() // Escape pushed Overview instead of replacing Reader
+  assert.equal(new URL(page.url()).pathname, '/read/17')
   await back.click()
   await page.getByRole('link', { name: 'Back to library' }).click()
   await page.waitForURL(catalog)
@@ -483,10 +620,16 @@ test('reader advances through the catalog, flushing a final spread and preservin
   // Advancing pushed history. The previous book also offers the next work at the end of its strip.
   await page.goBack()
   await next.waitFor()
+  await page.route('**/reader-settings', archiveSettingsFixture())
+  await settingsButton(page).click()
   await page.getByLabel('Reading mode').selectOption('webtoon')
+  await settingsButton(page).click()
   const end = page.locator('.webtoon-end')
   await end.getByRole('button', { name: 'Next work: Work c' }).click()
   await page.getByRole('heading', { name: 'Work c' }).waitFor()
+  await settingsButton(page).click()
+  await page.getByLabel('Reading mode').selectOption('webtoon')
+  await settingsButton(page).click()
   await end.getByText('End of list').waitFor()
   await end.getByRole('link', { name: 'Library' }).click()
   assert.equal(page.url(), back.href)
@@ -975,6 +1118,7 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="200"/>',
     })
   })
+  await page.route('**/reader-settings', archiveSettingsFixture())
   await page.goto(origin)
   await page.getByText('新书', { exact: true }).waitFor()
   await page.getByRole('link', { name: '阅读《星图》' }).click()
@@ -983,24 +1127,26 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   const canvas = page.locator('.canvas')
   const frame = await canvas.boundingBox()
   const center = () => page.mouse.click(frame.x + frame.width / 2, frame.y + frame.height / 2)
-  const chrome = page.locator('.reader-head, .reader-options, .reader-foot')
-  assert.equal(await chrome.count(), 3)
+  const chrome = page.locator('.reader-head, .reader-foot')
+  assert.equal(await chrome.count(), 2)
   await center()
   await page.locator('.reader-foot').waitFor({ state: 'hidden' })
   assert.equal(await chrome.filter({ visible: true }).count(), 0)
-  assert.equal((await canvas.boundingBox()).height, 844)
+  assert.deepEqual(await canvas.boundingBox(), frame)
   await center()
   await page.locator('.reader-foot').waitFor()
-  assert.equal(await chrome.filter({ visible: true }).count(), 3)
+  assert.equal(await chrome.filter({ visible: true }).count(), 2)
   await center()
   await page.locator('.reader-foot').waitFor({ state: 'hidden' })
   await page.keyboard.press('Escape')
   await page.locator('.reader-foot').waitFor()
   assert.deepEqual([...pages].sort(), [1, 2, 3, 4, 5])
   assert.deepEqual(writes, [])
+  const progressSaved = page.waitForResponse((r) => r.url().endsWith('/progress') && r.ok())
   await page.keyboard.press('ArrowLeft')
   await page.getByAltText('第 3 页', { exact: true }).waitFor()
-  await page.getByText('已同步', { exact: true }).waitFor()
+  await progressSaved
+  assert.equal(await page.locator('.sync').innerText(), '')
   assert.deepEqual(writes[0], { revision_id: 'r', row_version: 7, current_page: 3 })
   await page.keyboard.press('i')
   const drawerLocale = page.getByRole('dialog').locator('.locale-switcher')
@@ -1035,7 +1181,7 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   await page.getByText('扫描摘要').waitFor()
   await checkResponsiveLayout(page)
   await page.getByRole('link', { name: '整理未打标签作品' }).click()
-  assert.equal(await page.getByRole('searchbox').inputValue(), 'untag')
+  assert.equal(await page.locator('#search').inputValue(), 'untag')
   assert.equal(await page.getByLabel('选择书库').inputValue(), 'lib')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   assert.equal(calls.filter((v) => v === 'POST /auth/csrf').length, 1)
@@ -1109,6 +1255,9 @@ test('invite registration, login and scoped admin label ACL operations', async (
         case '/admin/label-rules':
           rules = [{ id: 'rule', namespace_key: '', ...body }]
           return r.fulfill({ status: 204 })
+        case '/admin/label-gates/gate':
+          gates = []
+          return r.fulfill({ status: 204 })
         case '/admin/label-rules/rule':
           rules = []
           return r.fulfill({ status: 204 })
@@ -1121,7 +1270,7 @@ test('invite registration, login and scoped admin label ACL operations', async (
           json = group
           break
         case '/admin/invitations':
-          json = { id: 'invite', token: 'generated-token' }
+          json = { id: 'invite', token: 'generated+token&' }
           break
         default:
           errors.push(path)
@@ -1154,9 +1303,38 @@ test('invite registration, login and scoped admin label ACL operations', async (
     assert.deepEqual(written.at(-1), ['PATCH', path, { name: newName }])
   }
   await page.getByRole('button', { name: '生成 7 天邀请码' }).click()
-  assert.equal(await page.getByLabel('邀请码（仅本次显示）').inputValue(), 'generated-token')
+  assert.equal(await page.getByLabel('邀请码（仅本次显示）').inputValue(), 'generated+token&')
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin })
+  for (const [key, value] of [
+    ['people.copyLink', origin + '/register?token=generated%2Btoken%26'],
+    ['people.copy', 'generated+token&'],
+  ]) {
+    await page.getByRole('button', { name: zhCN[key], exact: true }).click()
+    await page.waitForFunction(
+      async (value) => (await navigator.clipboard.readText()) === value,
+      value,
+    )
+  }
+  const confirm = async (trigger) => {
+    const before = written.length
+    await trigger.click()
+    const dialog = page.getByRole('dialog')
+    await dialog.waitFor()
+    assert.equal(written.length, before)
+    await dialog.getByRole('button', { name: zhCN['common.confirm'], exact: true }).click()
+  }
   await page.getByRole('button', { name: '标签访问控制' }).click()
-  await page.getByRole('button', { name: '全局限制 :untag' }).click()
+  const gateForm = page.locator('form').filter({ hasText: zhCN['policies.addGate'] })
+  const targetFilter = gateForm.getByLabel(zhCN['policies.filter'])
+  await targetFilter.fill('absent')
+  assert.equal(await gateForm.locator('optgroup option').count(), 0)
+  await targetFilter.fill('UNTAG')
+  assert.equal(await gateForm.locator('optgroup option').count(), 1)
+  await gateForm.locator('[name=target]').selectOption('l:6')
+  await gateForm.getByRole('button', { name: zhCN['policies.addGate'] }).click()
+  await page.getByRole('dialog').getByRole('button', { name: zhCN['common.cancel'] }).click()
+  assert.ok(!written.some(([, p]) => p === '/admin/label-gates'))
+  await confirm(page.getByRole('button', { name: '全局限制 :untag' }))
   await page.getByText('全部书库 / :untag', { exact: true }).waitFor()
   await checkResponsiveLayout(page)
   const form = page
@@ -1167,9 +1345,11 @@ test('invite registration, login and scoped admin label ACL operations', async (
   await form.getByLabel('标签或命名空间').selectOption('n:4')
   await form.getByLabel('策略').selectOption('allow')
   await form.getByRole('button', { name: '添加规则' }).click()
-  await page.getByRole('button', { name: '删除规则' }).click()
+  await confirm(page.getByRole('button', { name: '删除规则' }))
   await page.getByText('尚无访问规则。').waitFor()
-  assert.deepEqual(written.slice(-3), [
+  await confirm(page.getByRole('button', { name: zhCN['policies.deleteGate'] }))
+  await page.getByText(zhCN['policies.noGates']).waitFor()
+  assert.deepEqual(written.slice(-4), [
     ['POST', '/admin/label-gates', { label_id: 6 }],
     [
       'POST',
@@ -1177,11 +1357,188 @@ test('invite registration, login and scoped admin label ACL operations', async (
       { group_id: 'g', library_id: 'lib', namespace_id: 4, effect: 'allow' },
     ],
     ['DELETE', '/admin/label-rules/rule', null],
+    ['DELETE', '/admin/label-gates/gate', null],
   ])
   assert.deepEqual(errors, [])
 })
 
-test('Reader autosaves from empty preferences and restores all five choices on another archive', async (t) => {
+test('paged reader scrubs once, offers progress conflict choices and respects keyboard, wheel and touch', async (t) => {
+  const { origin, page } = await setup(t, { width: 1000, height: 800 }, 'en')
+  const book = {
+    id: 'a',
+    title: 'Atlas',
+    description: 'Sky',
+    format: 'zip',
+    labels: [],
+    can_manage: true,
+    page_count: 20,
+    active_revision_id: 'r',
+    pages: [],
+  }
+  const writes = []
+  let cloud = 1,
+    version = 1,
+    conflict = false
+  await page.route('**/api/v1/**', (route) => {
+    const req = route.request(),
+      path = new URL(req.url()).pathname.slice(7)
+    if (path === '/auth/me') return route.fulfill({ json: { id: 'u', role: 'manager' } })
+    if (path === '/auth/csrf') return route.fulfill({ json: { csrf_token: 'token' } })
+    if (path === '/me/preferences') return route.fulfill({ json: emptyPrefs })
+    if (path === '/archives/a') return route.fulfill({ json: book })
+    if (path.endsWith('/read-status'))
+      return route.fulfill({ json: { read_status: req.postDataJSON().read_status } })
+    if (path.endsWith('/progress')) {
+      const body = req.postDataJSON()
+      writes.push(body)
+      if (conflict) {
+        conflict = false
+        cloud = 4
+        version++
+        return route.fulfill({ status: 409, json: { code: 'conflict' } })
+      }
+      assert.equal(body.row_version, version)
+      cloud = body.current_page
+      version++
+    }
+    if (path.endsWith('/open') || path.endsWith('/progress'))
+      return route.fulfill({
+        json: {
+          revision_id: 'r',
+          current_page: cloud,
+          read_status: 'in_progress',
+          row_version: version,
+        },
+      })
+    return route.fulfill({ status: 404, json: {} })
+  })
+  await page.route('**/reader-settings', archiveSettingsFixture())
+  await page.route('**/media/v1/**', (r) =>
+    r.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"/>',
+    }),
+  )
+  await page.goto(origin + '/read/a')
+  const range = page.getByRole('slider'),
+    readout = page.locator('.page-readout')
+  await range.waitFor()
+  // A disabled RTL previous edge passes the tap through to the canvas, not a dead button.
+  await page.mouse.click(970, 400)
+  await page.locator('.reader[data-immersive="true"]').waitFor()
+  await page.mouse.move(970, 1)
+  await page.locator('.reader-foot').waitFor({ state: 'hidden' })
+  await page.keyboard.press('Escape')
+  await range.waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(new URL(page.url()).pathname, '/read/a')
+  await range.hover() // wait for the footer transition to finish
+  const track = await range.boundingBox(),
+    y = track.y + track.height / 2
+  await page.mouse.move(track.x + 5, y)
+  await page.mouse.down()
+  await page.mouse.move(track.x + track.width * 0.8, y, { steps: 10 })
+  const preview = Number(await range.inputValue())
+  assert.ok(preview > 10, `preview ${preview} on track ${JSON.stringify(track)}`)
+  assert.match(await readout.innerText(), new RegExp('^' + preview))
+  await page.getByAltText('Page 1', { exact: true }).waitFor()
+  assert.deepEqual(writes, [])
+  conflict = true
+  await page.mouse.up()
+  await page.getByAltText(`Page ${preview}`).waitFor()
+  const stay = page.getByRole('button', { name: 'Stay here' }),
+    jump = page.getByRole('button', { name: 'Jump to page 4', exact: true })
+  await jump.waitFor()
+  assert.deepEqual(
+    writes.map((p) => p.current_page),
+    [preview],
+  )
+  assert.equal(await range.inputValue(), String(preview))
+  const stayed = page.waitForResponse((r) => r.url().endsWith('/progress') && r.ok())
+  await stay.click()
+  await stayed
+  assert.equal(cloud, preview)
+  await readout.click()
+  const number = page.getByRole('spinbutton', { name: 'Jump to page' })
+  await number.fill('9')
+  await number.press('Escape')
+  assert.equal(await range.inputValue(), String(preview))
+  await readout.click()
+  conflict = true
+  await number.fill('8')
+  await number.press('Enter')
+  await jump.waitFor()
+  assert.equal(await range.inputValue(), '8')
+  await jump.click()
+  assert.equal(await range.inputValue(), '4')
+  await page.keyboard.press('Shift+Space')
+  assert.equal(await range.inputValue(), '3')
+  await page.mouse.move(500, 400)
+  await page.mouse.wheel(0, 90)
+  await page.mouse.wheel(0, 90)
+  await page.getByAltText('Page 4', { exact: true }).waitFor()
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+  const swipe = async (dx, dy) => {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: 500, y: 400 }],
+    })
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: 500 + dx, y: 400 + dy }],
+    })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  await swipe(100, 5)
+  await page.getByAltText('Page 5', { exact: true }).waitFor()
+  await swipe(25, 0)
+  await swipe(60, 90)
+  assert.equal(await range.inputValue(), '5')
+  await settingsButton(page).click()
+  await page.getByRole('button', { name: 'Mark as read' }).click()
+  await page.getByRole('button', { name: 'Mark as unread' }).waitFor()
+  await page.getByLabel('Reading mode').selectOption('double')
+  await page.getByLabel('Page scaling').selectOption('original')
+  await page.keyboard.press('Escape')
+  const rightAligned = () =>
+    page.waitForFunction(() => {
+      const el = document.querySelector('.stage')
+      return (
+        [...el.querySelectorAll('img')].every((img) => img.naturalWidth) &&
+        el.scrollLeft > 0 &&
+        el.scrollLeft === el.scrollWidth - el.clientWidth
+      )
+    })
+  await rightAligned()
+  await swipe(120, 0)
+  assert.equal(await range.inputValue(), '5', 'pan must not advance a wide spread')
+  await range.fill('8')
+  await page.getByAltText('Page 8', { exact: true }).waitFor()
+  await rightAligned()
+  await page.getByRole('button', { name: 'Fullscreen', exact: true }).click()
+  await page.getByRole('button', { name: 'Exit fullscreen', exact: true }).click()
+  await page.getByRole('button', { name: 'Fullscreen', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Work details' }).click()
+  const drawer = page.locator('dialog.drawer')
+  await drawer.getByLabel('Title', { exact: true }).fill('Local title')
+  const description = drawer.getByRole('textbox', { name: /^Description/ })
+  await description.fill('Local description')
+  for (const close of [
+    () => page.keyboard.press('Escape'),
+    () => clickBackdrop(page, drawer),
+    () => drawer.getByRole('button', { name: /Close/ }).click(),
+    () => page.keyboard.press('i'),
+  ]) {
+    await close()
+    await drawer.waitFor({ state: 'detached' }).catch((e) => assert.fail(`${close}: ${e.message}`))
+    await page.getByRole('button', { name: 'Work details' }).click()
+    assert.equal(await drawer.getByLabel('Title', { exact: true }).inputValue(), 'Local title')
+    assert.equal(await description.inputValue(), 'Local description')
+  }
+})
+
+test('Reader isolates archive overrides; explicit defaults survive CAS contention and restore on another archive', async (t) => {
   const { origin, page } = await setup(t, { width: 1000, height: 800 })
   let prefs = emptyPrefs
   const calls = []
@@ -1227,8 +1584,10 @@ test('Reader autosaves from empty preferences and restores all five choices on a
         return route.fulfill({ status: 404, json: {} })
     }
   }
+  const archiveRoute = archiveSettingsFixture()
   async function open(tab, id) {
     await tab.route('**/api/v1/**', fixture)
+    await tab.route('**/reader-settings', archiveRoute)
     await tab.route('**/media/v1/**', (r) =>
       r.fulfill({
         contentType: 'image/svg+xml',
@@ -1237,23 +1596,49 @@ test('Reader autosaves from empty preferences and restores all five choices on a
     )
     await tab.goto(`${origin}/read/${id}`)
     await tab.getByRole('heading', { name: id, exact: true }).waitFor()
+    await settingsButton(tab).click()
   }
   await open(page, 'a')
   const mode = page.getByLabel(zhCN['reader.mode'])
   assert.equal(await mode.inputValue(), 'single')
   assert.ok(!calls.some((call) => call.startsWith('PUT')))
-  const start = calls.length
-  const saved = page.getByRole('button', { name: zhCN['reader.saved'] })
+  for (const viewport of layoutViewports) {
+    await page.setViewportSize(viewport)
+    await assertNoHorizontalOverflow(page)
+    assert.ok(
+      await page
+        .locator('.reader-settings-panel')
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    )
+    await settingsButton(page).click()
+    await page.locator('.reader-settings-panel').waitFor({ state: 'detached' })
+    const canvas = page.locator('.canvas'),
+      frame = await canvas.boundingBox()
+    await canvas.click({ position: { x: frame.width / 2, y: frame.height / 2 } })
+    await page.locator('.reader-foot').waitFor({ state: 'hidden' })
+    assert.deepEqual(await canvas.boundingBox(), frame)
+    await page.keyboard.press('Escape')
+    await settingsButton(page).click()
+  }
   await mode.selectOption('double')
-  await saved.waitFor()
-  assert.deepEqual(calls.slice(start), ['GET 0', 'PUT 0', 'GET 1', 'PUT 1'])
-  assert.deepEqual(prefs.ui_settings, { locale: 'ja' })
   await page.getByRole('button', { name: zhCN['reader.coverAlone'], pressed: true }).click()
   await page.getByRole('button', { name: zhCN['reader.rtl'] }).click()
   await page.getByLabel(zhCN['reader.fit']).selectOption('width')
   await page.getByLabel(zhCN['reader.preset']).selectOption('desktop')
   await mode.selectOption('webtoon')
-  await saved.waitFor()
+  const isolated = await page.context().newPage()
+  await open(isolated, 'b')
+  assert.equal(await isolated.getByLabel(zhCN['reader.mode']).inputValue(), 'single')
+  await isolated.goto(`${origin}/read/a`)
+  await settingsButton(isolated).click()
+  assert.equal(await isolated.getByLabel(zhCN['reader.mode']).inputValue(), 'webtoon')
+  assert.equal(await isolated.getByLabel(zhCN['reader.preset']).inputValue(), 'desktop')
+  await isolated.close()
+  assert.ok(!calls.some((call) => call.startsWith('PUT')))
+  const start = calls.length
+  await page.getByRole('button', { name: zhCN['reader.saveDefaults'] }).click()
+  await page.getByText(zhCN['reader.saved'], { exact: true }).waitFor()
+  assert.deepEqual(calls.slice(start), ['GET 0', 'PUT 0', 'GET 1', 'PUT 1'])
   assert.deepEqual(prefs.reader_settings, {
     mode: 'webtoon',
     direction: 'ltr',
@@ -1272,13 +1657,21 @@ test('Reader autosaves from empty preferences and restores all five choices on a
   assert.equal(await restoredMode.inputValue(), 'webtoon')
   assert.equal(await next.getByLabel(ja['reader.fit']).inputValue(), 'width')
   assert.equal(await next.getByLabel(ja['reader.preset']).inputValue(), 'desktop')
-  await next.getByRole('button', { name: ja['reader.ltr'] }).waitFor()
+  assert.equal(await next.getByRole('button', { name: ja['reader.ltr'] }).count(), 0)
   const reads = calls.slice(beforeOpen)
   assert.ok(reads.length && reads.every((call) => call === `GET ${prefs.row_version}`))
   // The cover toggle is visible only in double mode.
   await restoredMode.selectOption('double')
   await next.getByRole('button', { name: ja['reader.coverAlone'], pressed: false }).waitFor()
-  await next.getByRole('button', { name: ja['reader.saved'] }).waitFor()
+  const cleared = next.waitForResponse(
+    (r) =>
+      r.url().endsWith('/reader-settings') &&
+      r.request().method() === 'PUT' &&
+      !Object.keys(r.request().postDataJSON().settings).length,
+  )
+  await next.getByRole('button', { name: ja['reader.resetDefaults'] }).click()
+  assert.deepEqual((await (await cleared).json()).settings, {})
+  assert.equal(await restoredMode.inputValue(), 'webtoon')
 })
 
 test('M2 reader restores strip mode, loads only nearby tiles and resolves note conflicts explicitly', async (t) => {
@@ -1291,6 +1684,7 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
   const a = {
     id: 'a',
     title: '长条',
+    library_id: 'lib',
     format: 'zip',
     active_revision_id: 'r',
     page_count: 3,
@@ -1312,8 +1706,10 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
       { page_no: 3, width: 0, height: 0 },
     ],
   }
-  let holdPut,
-    failNextPut = false
+  const boundary = Promise.withResolvers(),
+    bookmarkSave = Promise.withResolvers()
+  let failNextPut = false,
+    failSecondPage = true
   const prefWrites = []
   let prefs = {
     reader_settings: { mode: 'webtoon', fit: 'width', preset: 'desktop', other: 'keep' },
@@ -1339,6 +1735,10 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
       case 'GET /archives/a':
         json = a
         break
+      case 'GET /archives':
+        await boundary.promise
+        json = { items: [a], total: 1 }
+        break
       case 'GET /me/preferences':
         json = prefs
         break
@@ -1349,7 +1749,6 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
           prefs = { ...prefs, ui_settings: { ...prefs.ui_settings, locale: 'ja' }, row_version: 3 }
           return route.fulfill({ status: 409, json: { code: 'conflict' } })
         }
-        if (holdPut) await holdPut
         if (failNextPut) {
           failNextPut = false
           return route.fulfill({ status: 503, json: { code: 'unavailable' } })
@@ -1365,6 +1764,7 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
         json = { items: bookmarks }
         break
       case 'POST /archives/a/bookmarks':
+        await bookmarkSave.promise
         json = { id: 'b', archive_id: 'a', ...req.postDataJSON() }
         bookmarks.push(json)
         break
@@ -1390,8 +1790,14 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
     }
     return route.fulfill({ json })
   })
+  await page.route('**/reader-settings', archiveSettingsFixture())
   await page.route('**/media/v1/**', (route) => {
     media.push(route.request().url())
+    if (media.length === 1) return route.abort('failed')
+    if (failSecondPage && new URL(route.request().url()).pathname.endsWith('/pages/2')) {
+      failSecondPage = false
+      return route.abort('failed')
+    }
     return route.fulfill({
       contentType: 'image/svg+xml',
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"/>',
@@ -1399,21 +1805,66 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
   })
   await page.goto(origin + '/read/a')
   await page.waitForLoadState('networkidle')
+  await settingsButton(page).click()
   assert.equal(await page.getByLabel('阅读模式').inputValue(), 'webtoon')
+  await settingsButton(page).click()
   assert.deepEqual(
     media.map((v) => new URL(v).pathname),
     ['/media/v1/archives/a/revisions/r/pages/1/tiles/0'],
   )
+  const retryTile = page.locator('.strip-error button')
+  const tileFrame = page.locator('[data-page="1"]')
+  const initialFrame = await tileFrame.boundingBox()
+  await retryTile.click()
+  await tileFrame
+    .locator('img')
+    .first()
+    .evaluate((el) => el.decode())
+  assert.equal((await tileFrame.boundingBox()).height, initialFrame.height)
+  await retryTile.waitFor({ state: 'detached' })
+  const strip = page.locator('.webtoon')
+  await page.keyboard.press('Space')
+  await page.waitForFunction(() => Math.abs(document.querySelector('.webtoon').scrollTop - 680) < 2)
+  await settingsButton(page).click()
+  const ratio = () =>
+    strip.evaluate((el) => el.scrollTop / el.querySelector('[data-page="1"]').offsetHeight)
+  const beforeWidth = await ratio()
+  await page.getByLabel(zhCN['reader.webtoonWidth']).selectOption('640px')
+  const afterWidth = await ratio()
+  assert.ok(Math.abs(afterWidth - beforeWidth) < 0.0001, `${afterWidth} vs ${beforeWidth}`)
+  await page.getByLabel(zhCN['reader.webtoonWidth']).selectOption('auto')
+  await settingsButton(page).click()
+  await page.locator('[aria-controls="reader-settings"]').blur()
+  await page.keyboard.press('Shift+Space')
+  await page.waitForFunction(() => document.querySelector('.webtoon').scrollTop === 0)
   await page.getByRole('button', { name: '作品信息' }).click()
   await page.getByRole('button', { name: '书签', exact: true }).click()
   await page.getByLabel('书签备注').fill('起点')
-  await page.getByRole('button', { name: '为第 1 页添加书签' }).click()
+  await page.getByLabel('书签备注').press('Enter')
+  await page.getByLabel('书签备注').fill('Next bookmark')
+  bookmarkSave.resolve()
   await page.getByRole('button', { name: '第 1 页 起点' }).waitFor()
+  assert.equal(await page.getByLabel('书签备注').inputValue(), 'Next bookmark')
+  await page.getByRole('button', { name: zhCN['common.delete'] }).click()
+  await page.getByRole('button', { name: zhCN['common.confirmDelete'] }).waitFor()
+  await page.getByRole('button', { name: zhCN['common.cancel'] }).click()
+  assert.equal(bookmarks.length, 1)
   await page.getByRole('button', { name: '关闭 ×' }).click()
+  const savedPage = page.waitForResponse((r) => r.url().endsWith('/progress') && r.ok())
   await page.locator('.webtoon').evaluate((el) => {
     el.scrollTop = el.querySelector('[data-page="2"]').offsetTop
   })
-  await page.getByText('已同步', { exact: true }).waitFor()
+  await savedPage
+  const secondFrame = page.locator('[data-page="2"]')
+  const topBeforeRetry = await strip.evaluate((el) => el.scrollTop)
+  await secondFrame.locator('.strip-error button').click()
+  await secondFrame.locator('img').evaluate((el) => el.decode())
+  assert.equal(await strip.evaluate((el) => el.scrollTop), topBeforeRetry)
+  const end = page.locator('.webtoon-end')
+  assert.equal(await end.getByText(zhCN['reader.endOfList']).count(), 0)
+  await end.getByText(zhCN['common.loading']).waitFor()
+  boundary.resolve()
+  await end.getByText(zhCN['reader.endOfList']).waitFor()
   assert.deepEqual(progress, [2])
   await page.getByRole('button', { name: '作品信息' }).click()
   await page.getByRole('button', { name: '书签', exact: true }).click()
@@ -1424,6 +1875,14 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
   await page.getByRole('button', { name: '个人笔记', exact: true }).click()
   const draft = page.getByRole('textbox', { name: '个人笔记' })
   await draft.fill('草稿')
+  await page.getByRole('button', { name: zhCN['drawer.work'], exact: true }).click()
+  await page.getByRole('button', { name: zhCN['drawer.note'], exact: true }).click()
+  assert.equal(await draft.inputValue(), '草稿')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: zhCN['reader.info'] }).click()
+  await page.getByRole('button', { name: zhCN['drawer.note'], exact: true }).click()
+  await page.getByText(zhCN['personal.unsavedDraft']).waitFor()
+  assert.equal(await draft.inputValue(), '草稿')
   await page.getByRole('button', { name: '保存笔记' }).click()
   await page.getByText('云端版本：另一台设备').waitFor()
   assert.equal(await draft.inputValue(), '草稿')
@@ -1431,12 +1890,18 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
   await page.getByRole('button', { name: '保留草稿继续编辑' }).click()
   await page.getByRole('button', { name: '保存笔记' }).click()
   await page.getByText('笔记已保存').waitFor()
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('nitold.note.draft.a')), null)
+  await draft.fill('A discarded edit')
+  await page.getByRole('button', { name: zhCN['personal.discardDraft'] }).click()
+  assert.equal(await draft.inputValue(), notes.at(-1).body)
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('nitold.note.draft.a')), null)
   assert.deepEqual(notes, [
     { body: '草稿', row_version: 1 },
     { body: '草稿', row_version: 2 },
   ])
   await page.getByRole('button', { name: '关闭 ×' }).click()
   await t.test('webtoon page geometry at mobile and desktop widths', async () => {
+    await settingsButton(page).click()
     const fit = page.getByLabel('页面缩放')
     for (const viewport of [
       { width: 390, height: 700 },
@@ -1459,10 +1924,18 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
           assert.ok(tiled.width >= 100, `tiled page crushed to ${tiled.width}px`)
           heightFitWidth = normal.width
         } else {
-          const expected = mode === 'width' ? width : 1200
+          const expected =
+            mode === 'width'
+              ? Math.min(
+                  width,
+                  await page.evaluate(
+                    () => 56 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+                  ),
+                )
+              : 1200
           for (const box of [normal, tiled])
             assert.ok(Math.abs(box.width - expected) <= 2, `${mode}: ${box.width} vs ${expected}px`)
-          if (mode === 'width') assert.ok(normal.width > heightFitWidth)
+          if (mode === 'width') assert.ok(normal.width >= heightFitWidth)
         }
         await assertNoHorizontalOverflow(page)
       }
@@ -1481,7 +1954,9 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
     }
     await fit.selectOption('height')
   })
-  const saved = page.getByRole('button', { name: zhCN['reader.saved'] })
+  const saved = page.getByText(zhCN['reader.saved'], { exact: true })
+  assert.equal(prefWrites.length, 0)
+  await page.getByRole('button', { name: zhCN['reader.saveDefaults'] }).click()
   await saved.waitFor()
   assert.deepEqual(prefWrites[0].ui_settings, { locale: 'zh-CN', theme: 'dark' })
   for (const [i, write] of prefWrites.entries()) {
@@ -1491,49 +1966,41 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
   assert.equal(prefs.reader_settings.fit, 'height')
 
   const before = prefWrites.length
-  let release
-  holdPut = new Promise((resolve) => {
-    release = resolve
-  })
-  try {
-    const started = page.waitForRequest(
-      (r) => r.method() === 'PUT' && r.url().endsWith('/me/preferences'),
-    )
-    await page.getByLabel(zhCN['reader.mode']).selectOption('double')
-    await started
-    await page.getByRole('button', { name: zhCN['reader.coverAlone'], pressed: true }).click()
-    await page.getByRole('button', { name: zhCN['reader.rtl'] }).click()
-    await page.getByLabel(zhCN['reader.fit']).selectOption('width')
-    await page.getByLabel(zhCN['reader.preset']).selectOption('original')
-    assert.equal(prefWrites.length, before + 1, 'only one PUT in flight')
-  } finally {
-    release()
-  }
+  await page.getByLabel(zhCN['reader.mode']).selectOption('double')
+  await page.getByRole('button', { name: zhCN['reader.coverAlone'], pressed: true }).click()
+  await page.getByRole('button', { name: zhCN['reader.rtl'] }).click()
+  await page.getByLabel(zhCN['reader.fit']).selectOption('width')
+  await page.getByLabel(zhCN['reader.preset']).selectOption('original')
+  assert.equal(prefWrites.length, before)
+  await page.getByRole('button', { name: zhCN['reader.saveDefaults'] }).click()
   await saved.waitFor()
-  assert.equal(prefWrites.length, before + 2, 'one coalesced follow-up')
+  assert.equal(prefWrites.length, before + 1)
   assert.deepEqual(prefs.reader_settings, {
     mode: 'double',
     preset: 'original',
     other: 'keep',
+    webtoon_width: 'auto',
+    webtoon_fit: 'height',
     direction: 'ltr',
     fit: 'width',
     cover_offset: false,
   })
-  // Let the independent progress writer finish before navigating away from its fixture.
-  await page.getByText(zhCN['reader.sync.waiting'], { exact: true }).waitFor({ state: 'hidden' })
   await page.reload()
+  await settingsButton(page).click()
   await page.getByRole('button', { name: ja['reader.coverAlone'], pressed: false }).waitFor()
   await page.getByRole('button', { name: ja['reader.ltr'] }).waitFor()
   assert.equal(await page.getByLabel(ja['reader.mode']).inputValue(), 'double')
   assert.equal(await page.getByLabel(ja['reader.fit']).inputValue(), 'width')
   assert.equal(await page.getByLabel(ja['reader.preset']).inputValue(), 'original')
-  assert.equal(prefWrites.length, before + 2, 'restoration must not write')
+  assert.equal(prefWrites.length, before + 1, 'restoration must not write')
 
   // A failed save stays retryable across a full navigation, not just a reader remount.
   failNextPut = true
   await page.getByLabel(ja['reader.mode']).selectOption('single')
-  await page.getByRole('button', { name: ja['common.retry'] }).waitFor()
+  await page.getByRole('button', { name: ja['reader.saveDefaults'] }).click()
+  await page.getByRole('alert').waitFor()
   await page.reload()
+  await settingsButton(page).click()
   assert.equal(await page.getByLabel(ja['reader.mode']).inputValue(), 'single')
   assert.equal(prefs.reader_settings.mode, 'single')
   assert.deepEqual(errors, [])
@@ -1598,7 +2065,7 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
         json = { items: [{ ...lib, archive_count: 0 }] }
         break
       case 'GET /admin/libraries':
-        json = { items: [lib] }
+        json = { items: [lib, { id: 'second', name: 'Second shelf', grants: [] }] }
         break
       case 'POST /libraries/lib/scan-jobs':
         starts++
@@ -1623,7 +2090,7 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
       case 'GET /jobs':
         json = {
           items: [
-            ...(starts ? [job] : []),
+            ...(starts && new URL(req.url()).searchParams.get('library_id') !== 'second' ? [job] : []),
             ...(new URL(req.url()).searchParams.has('library_id') ? [] : [historical]),
           ],
         }
@@ -1668,7 +2135,11 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
     return route.fulfill({ json })
   })
   await page.goto(origin + '/admin')
-  await page.getByRole('button', { name: '启动后台扫描' }).click()
+  const scan = page
+    .locator('section.panel')
+    .filter({ has: page.getByRole('heading', { name: lib.name, exact: true }) })
+    .getByRole('button', { name: zhCN['libraries.startScan'] })
+  await scan.click()
   await t.test(
     'Libraries reattaches to live SSE progress without horizontal overflow',
     async () => {
@@ -1701,7 +2172,7 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
         )
         await assertNoHorizontalOverflow(page)
       }
-      assert.ok(await page.getByRole('button', { name: '启动后台扫描' }).isDisabled())
+      assert.ok(await scan.isDisabled())
       assert.equal(starts, 1)
     },
   )
@@ -1733,7 +2204,7 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
   await page.getByRole('button', { name: '后台任务', exact: true }).click()
   await page
     .locator('li')
-    .filter({ has: page.getByText(/^lib ·/) })
+    .filter({ has: page.getByText(lib.name + ' ·', { exact: false }) })
     .getByRole('button', { name: '查看进度' })
     .waitFor()
   await page.getByRole('button', { name: 'LANraragi 导入' }).click()
@@ -1751,11 +2222,34 @@ test('M2 console monitors a scan stream and applies only the previewed import ru
   assert.match(upload.body, /name="file"; filename="backup.json"/)
   assert.match(upload.body, /name="library_id"\r\n\r\nlib/)
   assert.deepEqual(writes, [])
-  await page.getByLabel('导入分类', { exact: true }).check()
+  const categories = page.getByLabel(zhCN['importer.importCategories'], { exact: true }),
+    visibility = page.getByLabel(zhCN['importer.visibility']),
+    enabled = page.getByLabel(zhCN['importer.enable'])
+  for (const change of ['library', 'file']) {
+    await categories.check()
+    await visibility.selectOption('global')
+    await enabled.check()
+    if (change === 'library') {
+      await page.getByLabel(zhCN['categories.library']).selectOption('second')
+    } else {
+      await page
+        .getByLabel(zhCN['importer.file'])
+        .setInputFiles({
+          name: 'second.json',
+          mimeType: 'application/json',
+          buffer: Buffer.from('{}'),
+        })
+    }
+    await page.getByRole('button', { name: zhCN['importer.preview'] }).click()
+    assert.ok(!(await categories.isChecked()))
+    await categories.check()
+    assert.equal(await visibility.inputValue(), 'personal')
+    assert.ok(!(await enabled.isChecked()))
+  }
   await page.getByRole('button', { name: '确认导入' }).click()
   await page.getByText(/导入完成/).waitFor()
   assert.deepEqual(writes, [
-    { import_categories: true, category_visibility: 'shared', enable_categories: false },
+    { import_categories: true, category_visibility: 'personal', enable_categories: false },
   ])
   assert.deepEqual(errors, [])
 })
@@ -1885,7 +2379,7 @@ test('M2 catalog inserts a scoped suggestion and manages favorites and category 
   await page.getByText('7Z').waitFor()
   await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByRole('button', { name: '收藏', pressed: true }).waitFor()
-  const search = page.getByRole('searchbox')
+  const search = page.locator('#search')
   await search.fill('new:true OR artist:al')
   await page.getByRole('option', { name: 'artist:alice 1' }).waitFor()
   assert.equal(prefix.get('q'), 'artist:al')
@@ -2323,12 +2817,9 @@ test('catalog cards, display preferences and deep-linked search/category paginat
     await page.waitForURL((url) => (url.searchParams.get('q') || '') === query)
     await popup.waitFor({ state: 'hidden' })
   }
-  await pager.getByRole('button', { name: '1', exact: true }).waitFor()
-  await page.waitForFunction(
-    () => document.querySelectorAll('.pager-bottom input:disabled').length === 1,
-  )
-  assert.ok(await pager.getByRole('button', { name: 'Go to page' }).isDisabled())
-  await page.getByRole('searchbox').fill('')
+  await top.getByText('1 / 1').waitFor()
+  assert.equal(await pager.count(), 0)
+  await page.getByRole('combobox', { name: 'Search works' }).fill('')
   await page.getByRole('button', { name: 'Display settings' }).click()
   await page.getByLabel('Tag priority').fill(' :Other:，\ngroup:; group')
   await page.getByLabel('Tags per card').selectOption('1')
@@ -2359,6 +2850,16 @@ test('catalog cards, display preferences and deep-linked search/category paginat
     hideTime: true,
     perPage: 48,
   })
+  const views = page.getByRole('group', { name: 'Gallery view' })
+  await views.getByRole('button', { name: 'Compact' }).click()
+  const compact = page.locator('article.compact').last()
+  await compact.getByRole('button', { name: '4 more tags' }).click()
+  await compact
+    .locator(':popover-open')
+    .getByRole('button', { name: 'artist:Author', exact: true })
+    .waitFor()
+  await page.keyboard.press('Escape')
+  await views.getByRole('button', { name: 'Thumbnails' }).click()
   offline = true
   await page.reload()
   await book.locator('.pill').getByText('other:o').waitFor()
@@ -2477,7 +2978,12 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
         members.c = members.c.filter((id) => !body.archive_ids.includes(id))
         return json({ removed: body.archive_ids.length })
       case 'POST /categories': {
-        const c = { ...body, id: 'created', can_edit: true, enabled: true }
+        const c = {
+          ...body,
+          id: body.name === 'Cross-library' ? 'cross' : 'created',
+          can_edit: true,
+          enabled: true,
+        }
         categories.push(c)
         return json(c)
       }
@@ -2527,23 +3033,54 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
           'artist',
           'group',
         ])
-      if (mode === 'minimal' && width === 1280) {
-        assert.equal(await row.locator('img').count(), 0)
-        await row.locator('.work-title').hover()
-        await row.locator('.hover-cover').waitFor()
+      if (mode === 'thumbnail') {
+        const check = await row.locator('.work-check').boundingBox()
+        for (const flag of await row.locator('.cover .flag').all()) {
+          const rect = await flag.boundingBox()
+          assert.ok(rect.x + rect.width <= check.x || rect.y >= check.y + check.height)
+        }
+      }
+      if (mode === 'minimal' && width === 390) {
+        const title = await row.locator('.work-title').boundingBox(),
+          meta = await row.locator('.row-pages').boundingBox()
+        assert.ok(title.width > 250 && meta.y >= title.y + title.height)
+      }
+      if (['minimal', 'compact'].includes(mode) && width === 1280) {
+        const title = row.locator('.work-title')
+        await title.evaluate((el) => el.scrollIntoView({ block: 'end' }))
+        // Shorten the viewport to put this row at its lower edge even on a short page.
+        const rect = await title.boundingBox()
+        await page.setViewportSize({ width, height: Math.ceil(rect.y + rect.height + 10) })
+        await title.hover()
+        await row.locator('.hover-cover-up').waitFor()
+        assert.ok(
+          await row
+            .locator('.hover-cover')
+            .evaluate(
+              (el) =>
+                el.getBoundingClientRect().bottom <=
+                el.parentElement.getBoundingClientRect().top + 1,
+            ),
+        )
+        await page.setViewportSize({ width, height: 900 })
       }
     }
   }
   const suggestion = page.getByRole('option', { name: 'parody:touhou project 3' })
-  for (const q of ['', 'artist:a, ']) {
+  await search.focus()
+  assert.equal(await search.getAttribute('aria-expanded'), 'false')
+  await search.fill('   ')
+  assert.equal(await search.getAttribute('aria-expanded'), 'false')
+  for (const q of ['artist:a', 'artist:a, ']) {
     await search.focus()
     await search.fill(q)
     await suggestion.waitFor() // test after empty-prefix results have arrived
     await search.press('Tab')
     assert.equal(await search.inputValue(), q)
-    assert.ok(await btn('Search').evaluate((el) => el === document.activeElement))
+    assert.ok(await btn('Clear search query').evaluate((el) => el === document.activeElement))
   }
   await search.fill('')
+  await search.press('ArrowDown')
   await suggestion.waitFor()
   await search.press('ArrowDown') // explicit choice still works with an empty prefix
   await search.press('Tab')
@@ -2555,7 +3092,8 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   )
   assert.equal(await bar.count(), 0)
   await search.press('End')
-  await page.getByRole('option', { name: 'parody:touhou project 3' }).waitFor()
+  await suggestion.waitFor()
+  await search.press('ArrowDown')
   await search.press('Tab')
   await page.waitForURL(
     (url) => url.searchParams.get('q') === 'artist:a, -parody:"touhou project" ',
@@ -2671,7 +3209,7 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   await dialog.getByText(/Batch job queued/).waitFor()
   assert.equal(
     await dialog.getByRole('link', { name: /Background jobs/ }).getAttribute('href'),
-    '/admin?tab=jobs',
+    '/admin?tab=jobs&job=batch-job',
   )
   assert.deepEqual(writes.find(([k]) => k === 'POST /plugins/batch')[1], {
     config_id: 'tagger',
@@ -2682,13 +3220,14 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   await btn('Edit tags (3/4)', bar).click()
   const batchTag = dialog.getByLabel('Add tag')
   await batchTag.focus()
-  await dialog.getByRole('option').waitFor()
+  assert.equal(await batchTag.getAttribute('aria-expanded'), 'false')
   await batchTag.press('Tab')
   assert.ok(await batchTag.evaluate((el) => el !== document.activeElement))
   assert.ok(await btn('Save', dialog).isDisabled(), 'tabbing away must not queue a tag')
   await batchTag.fill('parody:to')
   await dialog.getByRole('option').waitFor()
-  await dialog.getByLabel('Add tag').press('Tab')
+  await batchTag.press('ArrowDown')
+  await batchTag.press('Tab')
   await dialog.getByLabel('artist:a').check()
   await btn('Save', dialog).click()
   await bar.waitFor({ state: 'detached' })
@@ -2748,9 +3287,100 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
     origin +
       '/?library_id=l&sort=title&limit=2&offset=2&category=c&q=pages:25&newonly=1&untaggedonly=1',
   )
+  await page.getByLabel('Favorites only').check()
+  await btn('Clear search query').click()
+  await page.waitForFunction(() => !new URLSearchParams(location.search).has('q'))
+  assert.ok(new URL(page.url()).search.includes('category=c'))
+  assert.equal(new URL(page.url()).searchParams.get('favonly'), '1')
+  await page.locator('article').first().waitFor()
+  assert.ok(queries.includes('new:true AND untag AND favorite:true AND category:"c"'))
   await btn('Clear').click()
   await page.waitForURL((url) => url.search === '?library_id=l&sort=title&limit=2')
+  const toggle = page.locator('.category-head button[aria-expanded]')
+  const before = await page.locator('.catalog-results').boundingBox()
+  await toggle.click()
+  assert.ok((await page.locator('.catalog-results').boundingBox()).width > before.width)
+  await page.setViewportSize(layoutViewports[0])
+  await page.goto(origin + '/?library_id=l&category=c&favonly=1')
+  await page.getByRole('button', { name: /Categories · Shelf/, expanded: false }).waitFor()
+  await toggle.click()
+  await btn('All works').click()
+  await page.getByRole('button', { name: /Categories/, expanded: false }).waitFor()
+  await toggle.click()
+  await page
+    .locator('.category-row button')
+    .filter({ has: page.getByText('Shelf', { exact: true }) })
+    .click()
+  await page.getByRole('button', { name: /Categories · Shelf/, expanded: false }).waitFor()
+  await btn('New category').click()
+  await dialog.getByLabel('Target library').selectOption('other')
+  await dialog.getByLabel('Name', { exact: true }).fill('Cross-library')
+  await btn('Create', dialog).click()
+  await page.waitForURL(
+    (url) =>
+      url.searchParams.get('category') === 'cross' &&
+      url.searchParams.get('library_id') === 'other',
+  )
+  assert.equal(await library.inputValue(), 'other')
+  await page.getByRole('button', { name: /Categories · Cross-library/, expanded: false }).waitFor()
   assert.deepEqual(errors, [])
+})
+
+test('expired sessions return to local deep links; account bookmarks link straight to pages', async (t) => {
+  const { page, origin } = await setup(t, layoutViewports[0], 'en')
+  const user = { id: 'u', name: 'Reader', role: 'user' },
+    deep = '/?q=sky&favonly=1#results'
+  let signedIn = false
+  await page.route('**/api/v1/**', (r) => {
+    const path = new URL(r.request().url()).pathname.slice(7)
+    if (path === '/auth/me')
+      return r.fulfill({
+        status: signedIn ? 200 : 401,
+        json: signedIn ? user : { code: 'unauthenticated' },
+      })
+    if (path === '/auth/login') {
+      signedIn = true
+      return r.fulfill({ json: { user, csrf_token: 'token' } })
+    }
+    if (path === '/me/preferences') return r.fulfill({ json: emptyPrefs })
+    if (path === '/me/bookmarks')
+      return r.fulfill({
+        json: {
+          items: [
+            {
+              id: 'b',
+              archive_id: 'a',
+              archive: { title: 'Night atlas' },
+              page_no: 9,
+              note: 'Return here',
+            },
+          ],
+        },
+      })
+    return r.fulfill({ json: { items: [], total: 0 } })
+  })
+  async function login() {
+    await page.getByLabel('Username').fill('reader')
+    await page.getByLabel('Password').fill('password')
+    await page.getByRole('button', { name: /Sign in/ }).click()
+  }
+  await page.goto(origin + deep)
+  await page.waitForURL((url) => url.pathname === '/login' && url.searchParams.get('next') === deep)
+  await login()
+  await page.waitForURL(origin + deep)
+  await openAccount(page)
+  await page.getByRole('button', { name: 'My Bookmarks' }).click()
+  const marks = page.getByRole('dialog', { name: 'My Bookmarks' })
+  await marks.getByText('Return here').waitFor()
+  assert.equal(
+    await marks.getByRole('link', { name: 'Night atlas · Page 9' }).getAttribute('href'),
+    '/read/a?page=9',
+  )
+  for (const next of ['//outside.example', '/login?again']) {
+    await page.goto(origin + '/login?' + new URLSearchParams({ next }))
+    await login()
+    await page.waitForURL(origin + '/')
+  }
 })
 
 test('admin edits a library and must confirm before deleting its records', async (t) => {
@@ -2838,4 +3468,168 @@ test('admin edits a library and must confirm before deleting its records', async
   await panel.waitFor({ state: 'detached' })
   assert.equal(deleted, true)
   assert.equal(deleteAttempts, 2)
+})
+
+test('Console preserves catalog history, isolates directory errors and confirms permission changes', async (t) => {
+  const { page, origin } = await setup(t, { width: 1280, height: 800 }, 'en')
+  const lib = { id: 'lib', name: 'Main shelf', grants: [{ id: 'grant', user_id: 'reader' }] }
+  const person = {
+    id: 'reader',
+    login: 'sam',
+    name: 'Sam Reader',
+    role: 'user',
+    status: 'active',
+    groups: [],
+  }
+  const job = {
+    id: 'older',
+    kind: 'plugin.batch',
+    library_id: 'lib',
+    status: 'succeeded',
+    progress: 1,
+    attempt: 1,
+    max_attempts: 1,
+    created_at: '2026-01-01T00:00:00Z',
+  }
+  let offline = true,
+    recent = false
+  const writes = [],
+    release = Promise.withResolvers()
+  await page.route('**/api/v1/**', async (route) => {
+    const req = route.request(),
+      path = new URL(req.url()).pathname.slice(7)
+    const json = (json) => route.fulfill({ json }),
+      items = (...items) => json({ items })
+    switch (`${req.method()} ${path}`) {
+      case 'GET /auth/me':
+        return json({ id: 'boss', role: 'admin' })
+      case 'POST /auth/csrf':
+        return json({ csrf_token: 'token' })
+      case 'GET /me/preferences':
+        return json(emptyPrefs)
+      case 'GET /archives':
+        return json({ items: [], total: 0 })
+      case 'GET /libraries':
+      case 'GET /admin/libraries':
+        return items(lib)
+      case 'GET /admin/users':
+        return offline ? route.fulfill({ status: 503, json: {} }) : items(person)
+      case 'GET /jobs':
+        return recent ? items(job) : items()
+      case 'GET /jobs/older':
+        return json(job)
+      case 'PATCH /admin/users/reader/role':
+        writes.push(path)
+        await release.promise
+        person.role = req.postDataJSON().role
+        return json(person)
+      case 'PATCH /admin/users/reader/disable': {
+        const retry = writes.includes(path)
+        writes.push(path)
+        if (!retry) return route.fulfill({ status: 403, json: { code: 'forbidden' } })
+        person.status = 'disabled'
+        return route.fulfill({ status: 204 })
+      }
+      case 'DELETE /admin/libraries/lib/grants/grant':
+        writes.push(path)
+        lib.grants = []
+        return route.fulfill({ status: 204 })
+      default:
+        return items()
+    }
+  })
+  const catalog = origin + '/?q=atlas&library_id=lib',
+    button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
+  await page.goto(catalog)
+  await page.locator('.empty h2').waitFor()
+  assert.equal(await page.locator('.pager-bottom').count(), 0)
+  await page.locator('.console-link').click()
+  const history = await page.evaluate(() => window.history.length)
+  const details = page.locator('details').filter({ hasText: 'Library permissions' })
+  await button('Scan now (synchronous)').waitFor()
+  assert.ok(await button('Start background scan').isEnabled())
+  assert.equal(await page.getByRole('alert').count(), 0)
+  await details.locator('summary').click()
+  await details.getByRole('alert').waitFor()
+  offline = false
+  await button('Retry', details).click()
+  const dialog = page.getByRole('dialog')
+  await button('Revoke access').click()
+  await dialog.getByText('Main shelf · User · sam').waitFor()
+  assert.equal(writes.length, 0)
+  await button('Confirm', dialog).click()
+  await details.getByText('Library permissions (0)').waitFor()
+  await button('Users and groups').click()
+  const filter = page.getByLabel('Filter users'),
+    role = page.locator('select[aria-label="Role for sam"]')
+  await filter.fill('absent')
+  assert.equal(await role.count(), 0)
+  await filter.fill('READER')
+  await role.selectOption('manager')
+  await dialog.getByText('User → Manager').waitFor()
+  assert.equal(await role.inputValue(), 'user')
+  assert.equal(writes.length, 1)
+  await button('Cancel', dialog).click()
+  await role.selectOption('manager')
+  await button('Confirm', dialog).click()
+  const toast = page.locator('.console-toast')
+  await toast.getByText('Working, please wait…').waitFor()
+  const animation = () =>
+    toast.locator('.pulse').evaluate((el) => getComputedStyle(el).animationName)
+  assert.equal(await animation(), 'pulse')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(await animation(), 'none')
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 600 })
+    assert.ok(
+      await toast.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return (
+          getComputedStyle(el).position === 'fixed' &&
+          r.bottom <= innerHeight &&
+          r.top >= 0 &&
+          (innerWidth > 600 || Math.abs(r.x + r.width / 2 - innerWidth / 2) < 1)
+        )
+      }),
+    )
+  }
+  release.resolve()
+  await toast.getByText('Changes saved').waitFor()
+  assert.equal(await role.inputValue(), 'manager')
+  await button('Close', toast).click()
+  await toast.locator('.toast-item').waitFor({ state: 'detached' })
+  await button('Disable').click()
+  await dialog.getByText('Disable sam?').waitFor()
+  assert.equal(writes.length, 2)
+  await button('Confirm', dialog).click()
+  await toast.getByRole('alert').waitFor()
+  await button('Close', toast).click()
+  await toast.getByRole('alert').waitFor({ state: 'detached' })
+  await button('Disable').click()
+  await button('Confirm', dialog).click()
+  await toast.getByText('Changes saved').waitFor()
+  assert.ok(await button('Disable').isDisabled())
+  assert.equal(writes.length, 4)
+  await button('Background jobs').click()
+  const back = page.getByRole('link', { name: /Back to library/ })
+  assert.equal(await back.getAttribute('href'), new URL(catalog).pathname + new URL(catalog).search)
+  assert.equal(await page.evaluate(() => window.history.length), history)
+  await page.goBack()
+  assert.equal(page.url(), catalog)
+  await page.goForward()
+  await back.click()
+  assert.equal(page.url(), catalog)
+  for (recent of [false, true]) {
+    await page.goto(origin + '/admin?tab=jobs&job=older')
+    await page
+      .locator('.job-header')
+      .getByText(/Main shelf ·/)
+      .waitFor()
+    await page.locator('.scan-report').getByText('Batch plugin run · Succeeded').waitFor()
+    assert.ok(
+      await page.locator('.job-header button').evaluate((el) => el === document.activeElement),
+    )
+    assert.equal(await page.locator('.job-item').count(), 1)
+  }
 })

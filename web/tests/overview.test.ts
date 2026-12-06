@@ -5,6 +5,7 @@ import {
   requestedPage,
   returnTarget,
   sliceFor,
+  sliceRange,
   thumbnailPages,
 } from '../src/overview/pages.ts'
 
@@ -14,6 +15,7 @@ test('thumbnail slices contain at most thirty consecutive pages and include the 
     for (let slice = 1; slice <= sliceFor(total); slice++) {
       const group = thumbnailPages(slice, total)
       assert.ok(group.length <= 30 && group.every((n) => sliceFor(n) === slice))
+      assert.deepEqual(sliceRange(slice, total), [group[0], group.at(-1)])
       pages.push(...group)
     }
     assert.deepEqual(

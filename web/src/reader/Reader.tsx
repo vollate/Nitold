@@ -1,25 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import type { MetadataDraft } from '../archive/ArchiveEditor'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { api, media } from '../api/client'
-import type { ArchiveDetail, Open, Preferences } from '../api/types'
-import { formatApiError, useI18n, type MessageKey } from '../i18n'
+import { api } from '../api/client'
+import type { ArchiveDetail, ArchiveReaderSettings, Open, Preferences } from '../api/types'
+import { formatApiError, useI18n } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
-import { lookahead, spread } from './pages'
+import { spread } from './pages'
+import PagedStage from './PagedStage'
 import { catalogQueue, inQueueNext, resolveNextArchive, type NextTarget } from './nextArchive'
 import { ProgressWriter } from './sync'
-import { readerSettings, type ReaderPreferences, type ReaderSettings } from './preferences'
+import { ArchivePreferences, type ReaderPreferences } from './preferences'
+import { readerSettings, settingChange, validOverrides, type ReaderSettings } from './settings'
+import SettingsPanel from './SettingsPanel'
 import Drawer from './Drawer'
 import OverviewDialog from '../overview/OverviewDialog'
 import { catalogBack, requestedPage, returnTarget } from '../overview/pages'
 
 import Webtoon, { type StripHandle } from './Webtoon'
-type Session = { a: ArchiveDetail; open: Open; prefs?: Preferences; prefsError?: unknown }
-const saveLabels = {
-  idle: 'reader.saveDefaults',
-  saving: 'reader.saving',
-  saved: 'reader.saved',
-  error: 'common.retry',
-} as const
+type Session = {
+  a: ArchiveDetail
+  open: Open
+  prefs?: Preferences
+  prefsError?: unknown
+  archivePrefs: ArchiveReaderSettings
+}
 
 function useReaderExit() {
   const { state } = useLocation()
@@ -63,9 +68,10 @@ export default function Reader({
         prefsError = e
         return undefined
       }
-      const [open, a, prefs] = await Promise.all([
+      const [open, a, archivePrefs, prefs] = await Promise.all([
         api.open(id),
         api.detail(id),
+        api.getArchiveReaderSettings(id).catch(() => ({ settings: {}, row_version: 0 })),
         // Flush pending saves before reading the cloud snapshot, not before opening the work.
         preferences
           .flush()
@@ -77,7 +83,7 @@ export default function Reader({
         if (live) setError('reader.revisionChanged')
         return
       }
-      if (live) setSession({ open, a, prefs, prefsError })
+      if (live) setSession({ open, a, prefs, prefsError, archivePrefs })
     }
     load().catch((e) => {
       if (live) setError(e)
@@ -111,33 +117,44 @@ function Viewport({
 }) {
   const { t } = useI18n()
   const loc = useLocation()
-  const { from, back, options } = useReaderExit()
+  const { back } = useReaderExit()
   const [jump] = useState(() => requestedPage(loc.search, initial.a.page_count))
   const [a, setArchive] = useState(initial.a),
     [page, setPage] = useState(jump ?? (initial.open.current_page || 1)),
     [status, setStatus] = useState(initial.open.read_status)
-  const [settings, setSettings] = useState(
+  const client = useQueryClient()
+  function updateArchive(next: ArchiveDetail) {
+    setArchive(next)
+    client.setQueryData(['archive', next.id], next)
+  }
+  const [defaults, setDefaults] = useState(
     () => preferences.pending ?? readerSettings(initial.prefs?.reader_settings),
   )
-  const latest = useRef(settings)
+  const [overrides, setOverrides] = useState(initial.archivePrefs.settings ?? {})
+  const [archivePrefs] = useState(() => new ArchivePreferences(a.id, initial.archivePrefs))
+  const settings = { ...defaults, ...validOverrides(overrides) }
+  const saveVersion = useRef(0)
   const { mode, fit, preset, cover_offset: offset } = settings
   const rtl = settings.direction === 'rtl'
-  const [saveState, setSaveState] = useState<keyof typeof saveLabels>(
-      preferences.pending ? 'error' : 'idle',
-    ),
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle'),
+    [settingsOpen, setSettingsOpen] = useState(false),
+    settingsButton = useRef<HTMLButtonElement>(null),
+    [archiveError, setArchiveError] = useState<unknown>(),
+    [metadata, setMetadata] = useState<MetadataDraft>({}),
+    [isFullscreen, setFullscreen] = useState(!!document.fullscreenElement),
+    [scrubPage, setScrubPage] = useState<number | null>(null),
+    dragging = useRef(false),
+    [jumpInput, setJumpInput] = useState<string | null>(null),
     [dialog, setDialog] = useState<'info' | 'overview' | null>(null),
     [chromeHidden, setChromeHidden] = useState(false)
-  const [sync, setSync] = useState<
-      Extract<MessageKey, `reader.sync.${string}`> | { error: unknown }
-    >('reader.sync.restored'),
+  const [syncError, setSyncError] = useState<unknown>(),
+    [cloudPage, setCloudPage] = useState<number>(),
+    currentPage = useRef(page),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState<unknown>(initial.prefsError),
-    [broken, setBroken] = useState(''),
-    [retry, setRetry] = useState(0)
+    [error, setError] = useState<unknown>(initial.prefsError)
   const double = mode === 'double',
     strip = useRef<StripHandle>(null)
   const mounted = useRef(true),
-    stage = useRef<HTMLDivElement>(null),
     nav = useNavigate()
   const id = a.id,
     rid = initial.open.revision_id,
@@ -154,16 +171,14 @@ function Viewport({
             restart()
             return
           }
-          if (adopt) {
-            setPage(p.current_page || 1)
-            strip.current?.jump(p.current_page || 1)
-          }
+          const otherPage = p.current_page || 1
+          setCloudPage(adopt && otherPage !== currentPage.current ? otherPage : undefined)
           setStatus(p.read_status)
-          setSync(adopt ? 'reader.sync.adopted' : 'reader.sync.done')
+          setSyncError(null)
         },
         (e) => {
           if (mounted.current) {
-            setSync({ error: e })
+            setSyncError(e)
           }
         },
       ),
@@ -172,7 +187,6 @@ function Viewport({
     const params = new URLSearchParams(loc.search)
     if (jump === null || !params.has('page')) return
     if (jump !== initial.open.current_page) {
-      setSync('reader.sync.waiting')
       writer.turn(jump)
     }
     params.delete('page')
@@ -201,7 +215,6 @@ function Viewport({
   const [nextTarget, setNextTarget] = useState<NextTarget | null | undefined>(
     () => inQueueNext(initialQueue, id) ?? undefined,
   )
-  const [endNotice, setEndNotice] = useState(false)
   const [navigating, setNavigating] = useState(false),
     navigatingRef = useRef(false)
   const pending = useRef<{
@@ -239,9 +252,6 @@ function Viewport({
       pending.current = null
     }
   }, [nearEnd, nextTarget, lookup])
-  useEffect(() => {
-    if (last !== total) setEndNotice(false)
-  }, [last, total])
   async function goNextArchive() {
     if (busy || navigatingRef.current) return
     navigatingRef.current = true
@@ -249,10 +259,7 @@ function Viewport({
     try {
       const target = nextTarget === undefined ? await lookup() : nextTarget
       if (!mounted.current) return
-      if (!target) {
-        setEndNotice(true)
-        return
-      }
+      if (!target) return
       if (page < total) writer.turn(total)
       await writer.flush(true).catch(() => {})
       if (mounted.current)
@@ -270,26 +277,14 @@ function Viewport({
     last === total && nextTarget
       ? t('reader.nextArchiveTitle', { title: nextTarget.next.title })
       : undefined
-  useEffect(() => {
-    if (mode === 'webtoon') return
-    stage.current?.scrollTo(0, 0)
-    const imgs = lookahead(first, last, total).map((n) => {
-      const img = new Image()
-      img.decoding = 'async'
-      img.src = media.page(id, rid, n, preset)
-      return img
-    })
-    return () => {
-      imgs.forEach((img) => img.removeAttribute('src'))
-    }
-  }, [first, last, total, id, rid, preset, mode])
   function turn(n: number, scroll = true) {
     if (busy || navigatingRef.current || n < 1 || n > total) return
     if (scroll) strip.current?.jump(n)
     if (page === n) return
+    currentPage.current = n
     setPage(n)
-    setSync('reader.sync.waiting')
-    writer.turn(n)
+    if (cloudPage === undefined) writer.turn(n)
+    else if (n === cloudPage) setCloudPage(undefined)
   }
   function move(forward: boolean) {
     if (forward) {
@@ -306,7 +301,35 @@ function Viewport({
     }
   }
   useEffect(() => {
+    const update = () => setFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', update)
+    return () => document.removeEventListener('fullscreenchange', update)
+  }, [])
+  useEffect(() => {
+    if (!settingsOpen) return
+    function outside(e: Event) {
+      if (!(
+        e.target instanceof Element &&
+        e.target.closest('.reader-settings-panel,[aria-controls="reader-settings"]')
+      ))
+        setSettingsOpen(false)
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
+    }
+  }, [settingsOpen])
+  useEffect(() => {
     function key(e: KeyboardEvent) {
+      if (settingsOpen) {
+        if (e.key === 'Escape') {
+          setSettingsOpen(false)
+          settingsButton.current?.focus()
+        }
+        return
+      }
       if (
         e.ctrlKey ||
         e.metaKey ||
@@ -338,8 +361,9 @@ function Viewport({
           move(!rtl)
           break
         case ' ':
-          if (e.target instanceof HTMLElement && e.target.closest('button,a')) return
-          move(true)
+          if (!e.shiftKey && e.target instanceof HTMLElement && e.target.closest('button,a')) return
+          if (mode === 'webtoon') strip.current?.scrollStep(e.shiftKey ? -1 : 1)
+          else move(!e.shiftKey)
           break
         case 'f':
           void fullscreen()
@@ -348,8 +372,8 @@ function Viewport({
           setDialog('info')
           break
         case 'escape':
-          if (chromeHidden) setChromeHidden(false)
-          else nav(from ?? back, options)
+          if (!chromeHidden) return
+          setChromeHidden(false)
           break
         default:
           return
@@ -359,21 +383,41 @@ function Viewport({
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   })
-  async function saveDefaults(change: Partial<ReaderSettings> = {}) {
-    const next = { ...latest.current, ...change }
-    latest.current = next
-    setSettings(next)
+  async function changeArchive(change: Partial<ReaderSettings> | null) {
+    const version = ++saveVersion.current
+    const patch = change && settingChange(settings, change)
+    setOverrides((prev) => (patch ? { ...prev, ...patch } : {}))
+    setSaveState((prev) => (prev === 'saving' ? prev : 'idle'))
+    setArchiveError(null)
+    try {
+      const saved = await archivePrefs.save(patch)
+      if (mounted.current && version === saveVersion.current) setOverrides(saved ?? {})
+    } catch (e) {
+      if (mounted.current && version === saveVersion.current) setArchiveError(e)
+    }
+  }
+  async function saveDefaults() {
+    const version = saveVersion.current
     setSaveState('saving')
     setError(null)
     try {
-      await preferences.save(next)
-      if (mounted.current && latest.current === next) setSaveState('saved')
+      await preferences.save(settings)
+      if (mounted.current) {
+        setDefaults(settings)
+        setSaveState(version === saveVersion.current ? 'saved' : 'idle')
+      }
     } catch (e) {
-      if (mounted.current && latest.current === next) {
+      if (mounted.current) {
         setError(e)
-        setSaveState('error')
+        setSaveState('idle')
       }
     }
+  }
+  function commitScrub(e: React.PointerEvent<HTMLInputElement>) {
+    if (!dragging.current) return
+    dragging.current = false
+    turn(scrubPage ?? Number(e.currentTarget.value))
+    setScrubPage(null)
   }
   async function mark() {
     setBusy(true)
@@ -382,7 +426,7 @@ function Viewport({
       await writer.flush()
       const r = await api.status(id, status === 'read' ? 'unread' : 'read')
       setStatus(r.read_status)
-      setSync('reader.sync.statusSaved')
+      setSyncError(null)
     } catch (e) {
       setError(e)
     } finally {
@@ -391,13 +435,16 @@ function Viewport({
   }
   return (
     <main className="reader" data-immersive={chromeHidden}>
-      <header className="reader-head">
+      <header className="reader-head" inert={chromeHidden}>
         <ReturnLink />
         <div className="reader-title">
           <h1>{a.title}</h1>
         </div>
-        <button title={t('reader.fullscreenTitle')} onClick={fullscreen}>
-          {t('reader.fullscreen')}
+        <button
+          title={t(isFullscreen ? 'reader.exitFullscreen' : 'reader.fullscreenTitle')}
+          onClick={fullscreen}
+        >
+          {t(isFullscreen ? 'reader.exitFullscreen' : 'reader.fullscreen')}
         </button>
         <button
           title={t('reader.overviewTitle')}
@@ -409,56 +456,31 @@ function Viewport({
         <button title={t('reader.infoTitle')} onClick={() => setDialog('info')}>
           {t('reader.info')}
         </button>
-      </header>
-      <div className="reader-options">
-        <select
-          aria-label={t('reader.mode')}
-          value={mode}
-          onChange={(e) => void saveDefaults({ mode: e.target.value as typeof mode })}
-        >
-          <option value="single">{t('reader.mode.single')}</option>
-          <option value="double">{t('reader.mode.double')}</option>
-          <option value="webtoon">{t('reader.mode.webtoon')}</option>
-        </select>
-        {double && (
-          <button
-            aria-pressed={offset}
-            onClick={() => void saveDefaults({ cover_offset: !offset })}
-          >
-            {t('reader.coverAlone')}
-          </button>
-        )}
-        <button onClick={() => void saveDefaults({ direction: rtl ? 'ltr' : 'rtl' })}>
-          {t(rtl ? 'reader.rtl' : 'reader.ltr')}
-        </button>
-        <select
-          aria-label={t('reader.fit')}
-          value={fit}
-          onChange={(e) => void saveDefaults({ fit: e.target.value as typeof fit })}
-        >
-          <option value="height">{t('reader.fit.height')}</option>
-          <option value="width">{t('reader.fit.width')}</option>
-          <option value="original">{t('reader.fit.original')}</option>
-        </select>
-        <select
-          aria-label={t('reader.preset')}
-          value={preset}
-          onChange={(e) => void saveDefaults({ preset: e.target.value as typeof preset })}
-        >
-          <option value="original">{t('reader.preset.original')}</option>
-          <option value="desktop">{t('reader.preset.desktop')}</option>
-        </select>
         <button
-          className="reader-save"
-          disabled={saveState === 'saving'}
-          onClick={() => void saveDefaults()}
+          ref={settingsButton}
+          aria-label={t('reader.settings')}
+          title={t('reader.settings')}
+          aria-controls="reader-settings"
+          aria-expanded={settingsOpen}
+          onClick={() => setSettingsOpen(!settingsOpen)}
         >
-          {t(saveLabels[saveState])}
+          ⚙
         </button>
-        <button disabled={busy} onClick={mark}>
-          {t(status === 'read' ? 'reader.markUnread' : 'reader.markRead')}
-        </button>
-      </div>
+        {settingsOpen && (
+          <SettingsPanel
+            settings={settings}
+            change={changeArchive}
+            reset={() => changeArchive(null)}
+            hasOverrides={!!Object.keys(overrides).length}
+            save={saveDefaults}
+            saving={saveState === 'saving'}
+            saved={saveState === 'saved'}
+            mark={mark}
+            read={status === 'read'}
+            busy={busy}
+          />
+        )}
+      </header>
       <div
         className="canvas"
         onClick={(e) => {
@@ -467,16 +489,6 @@ function Viewport({
             !e.target.closest('button,a,input,select,textarea,[role="button"]')
           )
             setChromeHidden((hidden) => !hidden)
-        }}
-        onPointerMove={(e) => {
-          // Reveal controls at either edge without cancelling a second click in the center.
-          if (
-            chromeHidden &&
-            e.pointerType === 'mouse' &&
-            (e.movementX || e.movementY) &&
-            (e.clientY < 64 || e.clientY > innerHeight - 64)
-          )
-            setChromeHidden(false)
         }}
       >
         <button
@@ -493,61 +505,35 @@ function Viewport({
             handle={strip}
             initialPage={page}
             back={back}
-            nextArchive={
+            maxWidth={settings.webtoon_width}
+            nextState={
               nextTarget
                 ? { title: nextTarget.next.title, open: goNextArchive, busy: busy || navigating }
-                : undefined
+                : nextTarget === null
+                  ? 'none'
+                  : 'loading'
             }
             fit={fit}
             onPage={(n) => turn(n, false)}
           />
         ) : (
-          <>
-            <div ref={stage} className={'stage fit-' + fit}>
-              <div className="sheets" style={{ flexDirection: rtl ? 'row-reverse' : 'row' }}>
-                {pages.map((n) => {
-                  const url = media.page(id, rid, n, preset)
-                  return (
-                    <img
-                      key={url + ':' + retry}
-                      alt={t('reader.page', { page: n })}
-                      decoding="async"
-                      src={url}
-                      style={{ '--share': 100 / pages.length + '%' } as React.CSSProperties}
-                      onError={() => setBroken(url)}
-                    />
-                  )
-                })}
-              </div>
-            </div>
-            <button
-              className="zone left"
-              aria-label={t(rtl ? 'common.next' : 'common.previous')}
-              onClick={() => move(rtl)}
-            ></button>
-            <button
-              className="zone right"
-              aria-label={t(rtl ? 'common.previous' : 'common.next')}
-              onClick={() => move(!rtl)}
-            ></button>
-            {pages.some((n) => media.page(id, rid, n, preset) === broken) && (
-              <div className="image-error">
-                {t('reader.imageError')}{' '}
-                <button
-                  onClick={() => {
-                    setBroken('')
-                    setRetry((n) => n + 1)
-                  }}
-                >
-                  {t('common.retry')}
-                </button>
-              </div>
-            )}
-          </>
+          <PagedStage
+            id={id}
+            rid={rid}
+            pages={pages}
+            total={total}
+            rtl={rtl}
+            fit={fit}
+            preset={preset}
+            previous={!busy && !navigating && first > 1}
+            next={!busy && !navigating && (last < total || nextTarget !== null)}
+            move={move}
+          />
         )}
       </div>
-      {error ? <ErrorBox error={error} /> : null}
-      <footer className="reader-foot">
+      <footer className="reader-foot" inert={chromeHidden}>
+        {error ? <ErrorBox error={error} /> : null}
+        {archiveError ? <ErrorBox error={archiveError} retry={() => changeArchive({})} /> : null}
         <div className="reader-nav">
           <button disabled={busy || first === 1} onClick={() => move(false)}>
             {t('common.previous')}
@@ -557,14 +543,54 @@ function Viewport({
             aria-label={t('reader.jump')}
             min={1}
             max={total}
-            value={page}
+            value={scrubPage ?? page}
             disabled={busy}
-            onChange={(e) => turn(+e.target.value)}
+            onPointerDown={(e) => {
+              dragging.current = true
+              e.currentTarget.setPointerCapture(e.pointerId)
+            }}
+            onChange={(e) =>
+              dragging.current ? setScrubPage(+e.target.value) : turn(+e.target.value)
+            }
+            onPointerUp={commitScrub}
+            onPointerCancel={commitScrub}
           />
-          <b>
-            {first}
-            {last !== first ? '–' + last : ''} / {total}
-          </b>
+          {jumpInput === null ? (
+            <button
+              className="page-readout"
+              title={t('reader.jump')}
+              onClick={() => setJumpInput(String(page))}
+            >
+              {scrubPage ?? first}
+              {scrubPage === null && last !== first ? '–' + last : ''} / {total}
+            </button>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                turn(Number(jumpInput))
+                setJumpInput(null)
+              }}
+            >
+              <input
+                type="number"
+                aria-label={t('reader.jump')}
+                autoFocus
+                required
+                min={1}
+                max={total}
+                value={jumpInput}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => setJumpInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation()
+                    setJumpInput(null)
+                  }
+                }}
+              />
+            </form>
+          )}
           <button
             disabled={busy || navigating || (last === total && nextTarget === null)}
             title={nextTitle}
@@ -575,19 +601,46 @@ function Viewport({
           </button>
         </div>
         <div role="status" className="sync">
-          {last === total && endNotice && <span>{t('reader.endOfList')} · </span>}
-          {typeof sync === 'string' ? t(sync) : formatApiError(sync.error, t)}{' '}
-          {typeof sync !== 'string' && (
-            <button onClick={() => void writer.flush().catch(() => {})}>
-              {t('reader.sync.retry')}
-            </button>
+          {mode !== 'webtoon' && last === total && nextTarget === null && (
+            <span>{t('reader.endOfList')} </span>
+          )}
+          {syncError != null && (
+            <>
+              {formatApiError(syncError, t)}{' '}
+              <button onClick={() => void writer.flush().catch(() => {})}>
+                {t('reader.sync.retry')}
+              </button>
+            </>
+          )}
+          {cloudPage !== undefined && (
+            <>
+              {t('reader.cloudPage', { page: cloudPage })}{' '}
+              <button
+                onClick={() => {
+                  setPage(cloudPage)
+                  currentPage.current = cloudPage
+                  strip.current?.jump(cloudPage)
+                  setCloudPage(undefined)
+                }}
+              >
+                {t('reader.jumpCloud', { page: cloudPage })}
+              </button>{' '}
+              <button
+                onClick={() => {
+                  writer.turn(page)
+                  setCloudPage(undefined)
+                }}
+              >
+                {t('reader.stay')}
+              </button>
+            </>
           )}
         </div>
       </footer>
       {dialog === 'overview' && (
         <OverviewDialog
           a={a}
-          update={setArchive}
+          update={updateArchive}
           page={page}
           turn={turn}
           close={() => setDialog(null)}
@@ -595,10 +648,12 @@ function Viewport({
       )}
       {dialog === 'info' && (
         <Drawer
+          draft={metadata}
+          setDraft={setMetadata}
           page={page}
           jump={turn}
           a={a}
-          update={setArchive}
+          update={updateArchive}
           openOverview={() => setDialog('overview')}
           close={() => setDialog(null)}
         />

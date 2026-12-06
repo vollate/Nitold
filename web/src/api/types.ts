@@ -406,7 +406,7 @@ export interface ImportPreviewDTO {
 }
 export interface ImportApplyOptions {
   import_categories?: boolean
-  category_visibility?: 'shared' | 'global'
+  category_visibility?: Visibility
   enable_categories?: boolean
 }
 export interface ImportApplyDTO {

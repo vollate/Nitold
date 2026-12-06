@@ -22,6 +22,7 @@ export default function OverviewDialog({
   useEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
+    dialog.querySelector('.page-thumb[aria-current="page"]')?.scrollIntoView({ block: 'center' })
     return () => dialog.close()
   }, [])
   return (

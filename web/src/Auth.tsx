@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from './api/client'
+import { safeNext } from './api/links'
 import { ThemeSwitcher } from './theme'
 import { LocaleSwitcher, useI18n } from './i18n'
 import { Brand, ErrorBox, useRequiredFieldMessages } from './ui'
@@ -34,7 +35,7 @@ export default function Auth({ register = false }: { register?: boolean }) {
         const u = await api.login({ login: v('login'), password: v('password') })
         client.clear()
         client.setQueryData(['me'], u)
-        nav('/', { replace: true })
+        nav(safeNext(new URLSearchParams(loc.search).get('next')), { replace: true })
       }
     } catch (err) {
       setError(err)

@@ -58,13 +58,24 @@ export default function Browser({
     const timer = setTimeout(() => setText(q), 240)
     return () => clearTimeout(timer)
   }, [q])
+  function selectCategory(id: string, createdLibrary?: string) {
+    setParams((prev) => {
+      const p = new URLSearchParams(prev)
+      p.delete('offset')
+      if (id) p.set('category', id)
+      else p.delete('category')
+      if (createdLibrary && p.get('library_id')) p.set('library_id', createdLibrary)
+      return p
+    })
+  }
   function clearFilters() {
     clear()
     setJumpInput('')
     setText('')
     setParams((prev) => {
       const p = new URLSearchParams(prev)
-      for (const key of ['q', 'category', 'newonly', 'untaggedonly', 'offset']) p.delete(key)
+      for (const key of ['q', 'category', 'newonly', 'untaggedonly', 'favonly', 'offset'])
+        p.delete(key)
       return p
     })
   }
@@ -78,10 +89,20 @@ export default function Browser({
   const url = location.pathname + location.search
   const back = text === q && location.search ? url : '/?' + effective
   const catalog = parseCatalogParams(back, settings.perPage)
-  const { active, library_id, sort, order, newOnly, untagged, limit, offset, categoryOnly } =
-    catalog
-  const flags = [...(newOnly ? ['new:true'] : []), ...(untagged ? ['untag'] : [])],
-    filters = !!(q || flags.length || active)
+  const {
+    active,
+    library_id,
+    sort,
+    order,
+    newOnly,
+    untagged,
+    favoritesOnly,
+    flags,
+    limit,
+    offset,
+    categoryOnly,
+  } = catalog
+  const filters = !!(q || flags.length || active)
   const books = useQuery({
     queryKey: ['archives', catalog.searchParams, categoryOnly],
     queryFn: ({ signal }) => fetchCatalogPage(catalog, catalogApi, signal),
@@ -204,7 +225,7 @@ export default function Browser({
           role={role}
           search={q}
           active={active}
-          select={(v) => update('category', v)}
+          select={selectCategory}
         />
         <div className="catalog-results" ref={results}>
           <h1 className="sr-only">{t('browser.title')}</h1>
@@ -220,8 +241,27 @@ export default function Browser({
                   update={(s, r) => update('q', s, r)}
                   submit={submitSearch}
                 />
+                {q && (
+                  <button
+                    aria-label={t('gallery.clearQuery')}
+                    onClick={() => {
+                      setText('')
+                      update('q', '')
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
                 <button className="primary" onClick={submitSearch}>
                   {t('gallery.search')}
+                </button>
+                <button
+                  className="help-trigger ghost"
+                  aria-label={t('gallery.help')}
+                  title={t('gallery.help')}
+                  popoverTarget="syntax-help"
+                >
+                  ?
                 </button>
               </div>
               {filters && (
@@ -245,6 +285,14 @@ export default function Browser({
                 />
                 {t('gallery.untaggedOnly')}
               </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={favoritesOnly}
+                  onChange={(e) => update('favonly', e.target.checked ? '1' : '')}
+                />
+                {t('gallery.favoritesOnly')}
+              </label>
               {(q.trim() || flags.length > 0) && (
                 <button
                   aria-label={t('gallery.saveSearch')}
@@ -254,21 +302,13 @@ export default function Browser({
                   {t('gallery.saveShort')}
                 </button>
               )}
-              <button
-                className="help-trigger ghost"
-                aria-label={t('gallery.help')}
-                title={t('gallery.help')}
-                popoverTarget="syntax-help"
-              >
-                ?
-              </button>
             </div>
             <div id="syntax-help" className="syntax-help display-panel panel" popover="auto">
               <h2>{t('gallery.help')}</h2>
               <p>{t('search.syntax')}</p>
               <code>
                 {
-                  'artist:a, -rating:r18 · artist:ali* · artist:a? · "parody:touhou project"$ · pages:>20 AND (read:0 OR new:true)'
+                  'artist:a, -rating:r18 · artist:ali* · artist:a? · "parody:touhou project"$ · pages:>20 AND (read:0 OR new:true) · favorite:true'
                 }
               </code>
             </div>
@@ -330,7 +370,8 @@ export default function Browser({
               initialKind="dynamic"
               search={conjunction(q, flags)}
               close={() => setCreating(false)}
-              created={() => {
+              created={(id, library) => {
+                selectCategory(id, library)
                 setCreating(false)
                 void client.invalidateQueries({ queryKey: ['categories'] })
               }}
@@ -378,7 +419,7 @@ export default function Browser({
               <p>{t('browser.emptyHint')}</p>
             </div>
           )}
-          {books.data && <Pager position="bottom" {...pager} />}
+          {count > 0 && end > 1 && <Pager position="bottom" {...pager} />}
           {selected.size > 0 && (
             <BatchBar
               selected={selected}

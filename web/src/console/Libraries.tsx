@@ -10,7 +10,9 @@ import {
   Form,
   SubjectSelect,
   subject,
+  ToastRegion,
   useActions,
+  useConfirmation,
   useDirectory,
   useLibraries,
   val,
@@ -258,30 +260,92 @@ function LibraryActions({ library }: { library: AdminLibrary }) {
   )
 }
 
+function GrantDisclosure({ library }: { library: AdminLibrary }) {
+  const { t } = useI18n()
+  // Load the directory on first use, not once per library on the scan screen.
+  const [visited, setVisited] = useState(false)
+  return (
+    <details
+      onToggle={(e) => {
+        if (e.currentTarget.open) setVisited(true)
+      }}
+    >
+      <summary>{t('libraries.grants', { count: library.grants?.length || 0 })}</summary>
+      {visited && <LibraryGrants library={library} />}
+    </details>
+  )
+}
+
+function LibraryGrants({ library: l }: { library: AdminLibrary }) {
+  const { t } = useI18n()
+  const { users, groups } = useDirectory()
+  const { confirm, dialog } = useConfirmation()
+  const { run, busy, feedback } = useActions()
+  if (users.error || groups.error)
+    return (
+      <ErrorBox
+        error={users.error || groups.error}
+        retry={() => {
+          void users.refetch()
+          void groups.refetch()
+        }}
+      />
+    )
+  if (!users.data || !groups.data) return <Loading />
+  const us = users.data.items,
+    gs = groups.data.items
+  return (
+    <>
+      {dialog}
+      {feedback}
+      <fieldset disabled={busy}>
+        <ul className="rows">
+          {(l.grants || []).map((g) => (
+            <li key={g.id}>
+              <span>
+                {who(g, us, gs, t)} ·{' '}
+                {t(g.can_manage ? 'libraries.canManage' : 'libraries.canRead')}
+              </span>
+              <button
+                className="danger"
+                onClick={async () => {
+                  if (await confirm(t('libraries.revoke'), `${l.name} · ${who(g, us, gs, t)}`))
+                    void run(() => admin.revoke(l.id, g.id))
+                }}
+              >
+                {t('libraries.revoke')}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <Form
+          title={t('libraries.grantForm')}
+          action={t('libraries.grant')}
+          submit={(d) =>
+            run(() => admin.grant(l.id, { ...subject(d), can_manage: d.has('manage') }))
+          }
+        >
+          <SubjectSelect users={us} groups={gs} />
+          <label className="check">
+            <input type="checkbox" name="manage" />
+            {t('libraries.allowManage')}
+          </label>
+        </Form>
+      </fieldset>
+    </>
+  )
+}
+
 export function AdminLibraries() {
   const { t } = useI18n()
   const [creating, setCreating] = useState(false)
   const fieldMessages = useRequiredFieldMessages()
   const counts = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
   const libs = useLibraries(),
-    { users, groups } = useDirectory(),
     { run, busy, feedback } = useActions()
-  const error = libs.error || users.error || groups.error
-  if (error)
-    return (
-      <ErrorBox
-        error={error}
-        retry={() => {
-          void libs.refetch()
-          void users.refetch()
-          void groups.refetch()
-        }}
-      />
-    )
-  if (!libs.data || !users.data || !groups.data) return <Loading />
-  const us = users.data.items,
-    gs = groups.data.items,
-    archiveCounts = new Map(counts.data?.items.map((l) => [l.id, l.archive_count]))
+  if (libs.error) return <ErrorBox error={libs.error} retry={libs.refetch} />
+  if (!libs.data) return <Loading />
+  const archiveCounts = new Map(counts.data?.items.map((l) => [l.id, l.archive_count]))
   return (
     <>
       {!creating && feedback}
@@ -313,7 +377,7 @@ export function AdminLibraries() {
           >
             <fieldset disabled={busy} className="stack">
               <LibraryFields />
-              {feedback}
+              <ToastRegion>{feedback}</ToastRegion>
               <div className="actions">
                 <button className="primary">{t('libraries.create')}</button>
                 <button type="button" onClick={() => setCreating(false)}>
@@ -332,35 +396,7 @@ export function AdminLibraries() {
               <LibraryActions library={l} />
             </div>
             <ScanTools id={l.id} />
-            <details>
-              <summary>{t('libraries.grants', { count: l.grants?.length || 0 })}</summary>
-              <ul className="rows">
-                {(l.grants || []).map((g) => (
-                  <li key={g.id}>
-                    <span>
-                      {who(g, us, gs, t)} ·{' '}
-                      {t(g.can_manage ? 'libraries.canManage' : 'libraries.canRead')}
-                    </span>
-                    <button className="danger" onClick={() => run(() => admin.revoke(l.id, g.id))}>
-                      {t('libraries.revoke')}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <Form
-                title={t('libraries.grantForm')}
-                action={t('libraries.grant')}
-                submit={(d) =>
-                  run(() => admin.grant(l.id, { ...subject(d), can_manage: d.has('manage') }))
-                }
-              >
-                <SubjectSelect users={us} groups={gs} />
-                <label className="check">
-                  <input type="checkbox" name="manage" />
-                  {t('libraries.allowManage')}
-                </label>
-              </Form>
-            </details>
+            <GrantDisclosure library={l} />
           </section>
         ))}
       </fieldset>

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
+import type { Visibility } from '../api/types'
 import { admin } from '../api/client'
 import { useLibraries } from './shared'
 import { useI18n } from '../i18n'
@@ -10,7 +11,7 @@ export default function Importer() {
     [library, setLibrary] = useState(''),
     [file, setFile] = useState<File>(),
     [categories, setCategories] = useState(false),
-    [visibility, setVisibility] = useState<'shared' | 'global'>('shared'),
+    [visibility, setVisibility] = useState<Visibility>('personal'),
     [enabled, setEnabled] = useState(false)
   const preview = useMutation({ mutationFn: () => admin.previewLRRImport(library, file!) }),
     p = preview.data
@@ -26,6 +27,9 @@ export default function Importer() {
   function reset() {
     preview.reset()
     apply.reset()
+    setCategories(false)
+    setVisibility('personal')
+    setEnabled(false)
   }
   if (libs.error) return <ErrorBox error={libs.error} retry={libs.refetch} />
   if (!libs.data) return <Loading />
@@ -125,6 +129,7 @@ export default function Importer() {
                     disabled={!!a}
                     onChange={(e) => setVisibility(e.target.value as typeof visibility)}
                   >
+                    <option value="personal">{t('categories.personal')}</option>
                     <option value="shared">{t('categories.shared')}</option>
                     <option value="global">{t('categories.global')}</option>
                   </select>

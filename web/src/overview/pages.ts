@@ -4,9 +4,13 @@ export function sliceFor(page: number) {
   return Math.ceil(page / sliceSize)
 }
 
+export function sliceRange(slice: number, total: number) {
+  return [(slice - 1) * sliceSize + 1, Math.min(slice * sliceSize, total)] as const
+}
+
 export function thumbnailPages(slice: number, total: number) {
-  const start = (slice - 1) * sliceSize + 1
-  return Array.from({ length: Math.min(sliceSize, total - start + 1) }, (_, i) => start + i)
+  const [start, end] = sliceRange(slice, total)
+  return Array.from({ length: end - start + 1 }, (_, i) => start + i)
 }
 
 export function requestedPage(search: string, total: number) {

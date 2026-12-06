@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
 import type { JobDTO } from '../api/types'
 import { formatApiError, useI18n, type Translate } from '../i18n'
@@ -8,7 +9,7 @@ import { ErrorBox, Loading } from '../ui'
 export const terminal = (j: JobDTO) => !['queued', 'running'].includes(j.status)
 const fields = ['discovered', 'created', 'updated', 'skipped', 'failed'] as const
 const jobKind = (kind: string, t: Translate) =>
-  kind === 'library.scan' ? t('jobs.kind.library.scan') : kind
+  kind === 'library.scan' || kind === 'plugin.batch' ? t(`jobs.kind.${kind}`) : kind
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
 function refreshCatalog(client: QueryClient) {
@@ -189,10 +190,17 @@ export function JobMonitor({
     </div>
   )
 }
-function JobRow({ job }: { job: JobDTO }) {
+function JobRow({ job, library, focused }: { job: JobDTO; library?: string; focused: boolean }) {
   const { t, locale } = useI18n()
   const client = useQueryClient()
   const [toggled, setToggled] = useState<boolean>()
+  const toggle = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (focused) {
+      setToggled(true)
+      toggle.current?.focus()
+    }
+  }, [focused])
   const [monitored, setMonitored] = useState<JobDTO>()
   // A mounted monitor has supplied a snapshot: keep it visible through completion.
   const open = toggled ?? (!terminal(job) || monitored !== undefined)
@@ -218,7 +226,7 @@ function JobRow({ job }: { job: JobDTO }) {
           {percent(live?.progress ?? progressOf(job))}
           <br />
           <small>
-            {job.library_id && `${job.library_id} · `}
+            {job.library_id && `${library || job.library_id} · `}
             <time dateTime={job.created_at}>
               {new Date(job.created_at).toLocaleString(locale, {
                 dateStyle: 'short',
@@ -227,7 +235,7 @@ function JobRow({ job }: { job: JobDTO }) {
             </time>
           </small>
         </span>
-        <button aria-expanded={open} onClick={() => setToggled(!open)}>
+        <button ref={toggle} aria-expanded={open} onClick={() => setToggled(!open)}>
           {t(open ? 'jobs.hide' : 'jobs.view')}
         </button>
       </div>
@@ -238,26 +246,42 @@ function JobRow({ job }: { job: JobDTO }) {
 
 export default function Jobs() {
   const { t } = useI18n()
+  const [params] = useSearchParams()
+  const id = params.get('job')
+  const libraries = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
+  const names = new Map(libraries.data?.items.map((l) => [l.id, l.name]))
   const list = useQuery({
     queryKey: ['jobs'],
     queryFn: () => api.listJobs({ limit: 30 }),
     refetchInterval: 5000,
   })
+  const recent = list.data?.items ?? []
+  const missing = !!id && !list.isPending && !recent.some((j) => j.id === id)
+  const linked = useQuery({
+    queryKey: ['job', id],
+    queryFn: ({ signal }) => api.getJob(id!, signal),
+    enabled: missing,
+  })
+  const rows = missing && linked.data ? [linked.data, ...recent] : recent
   return (
     <section className="panel">
       <h2>{t('console.tab.jobs')}</h2>
       {list.error && <ErrorBox error={list.error} retry={list.refetch} />}
-      {list.isPending && <Loading />}
-      {list.data && (
-        <>
-          <ul className="rows">
-            {list.data.items.map((job) => (
-              <JobRow key={job.id} job={job} />
-            ))}
-          </ul>
-          {!list.data.items.length && <p>{t('jobs.empty')}</p>}
-        </>
+      {(list.isPending || (missing && linked.isPending)) && <Loading />}
+      {missing && linked.error && !linked.data && (
+        <ErrorBox error={linked.error} retry={linked.refetch} />
       )}
+      <ul className="rows">
+        {rows.map((job) => (
+          <JobRow
+            key={job.id}
+            job={job}
+            focused={job.id === id}
+            library={job.library_id && names.get(job.library_id)}
+          />
+        ))}
+      </ul>
+      {list.data && !rows.length && !(missing && linked.isPending) && <p>{t('jobs.empty')}</p>}
     </section>
   )
 }

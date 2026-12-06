@@ -27,12 +27,17 @@ export function parseCatalogParams(search: string, defaultLimit = defaults.perPa
     sort = catalogSorts.find((s) => s === params.get('sort')) ?? 'updated_at',
     order = params.get('order') === 'asc' ? 'asc' : 'desc',
     newOnly = params.get('newonly') === '1',
-    untagged = params.get('untaggedonly') === '1'
+    untagged = params.get('untaggedonly') === '1',
+    favoritesOnly = params.get('favonly') === '1'
   const n = Number(params.get('limit')),
     limit = validLimit(n) ? n : defaultLimit,
     raw = Number(params.get('offset')),
     offset = Number.isSafeInteger(raw) && raw > 0 ? Math.floor(raw / limit) * limit : 0
-  const flags = [...(newOnly ? ['new:true'] : []), ...(untagged ? ['untag'] : [])]
+  const flags = [
+    ...(newOnly ? ['new:true'] : []),
+    ...(untagged ? ['untag'] : []),
+    ...(favoritesOnly ? ['favorite:true'] : []),
+  ]
   const categoryOnly =
     !!active && !q && !flags.length && !params.has('sort') && !params.has('order')
   const searchParams: Search = {
@@ -51,6 +56,8 @@ export function parseCatalogParams(search: string, defaultLimit = defaults.perPa
     order,
     newOnly,
     untagged,
+    favoritesOnly,
+    flags,
     limit,
     offset,
     categoryOnly,

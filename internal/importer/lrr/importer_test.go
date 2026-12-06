@@ -21,12 +21,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
 	"nitold/internal/catalog"
 	"nitold/internal/jobs/jobstest"
 	"nitold/internal/media/source"
 	"nitold/internal/search"
+	"nitold/internal/storage/pg"
 )
 
 func check(t *testing.T, err error) {
@@ -240,6 +242,20 @@ func TestPreviewApply(t *testing.T) {
 	only, err := s.Preview(ctx, admin, lib, "cached", strings.NewReader(fmt.Sprintf(`{"archives":[{"arcid":%q}]}`, zid)))
 	check(t, err)
 	check(t, s.DiscardPreview(ctx, admin, only.RunID))
+	t.Run("personal categories belong to the importing admin", func(t *testing.T) {
+		input := fmt.Sprintf(`{"archives":[{"arcid":%q}],"categories":[{"catid":"p","name":"Private shelf","archives":[%q]}]}`, zid, zid)
+		p, err := s.Preview(ctx, admin, lib, "personal", strings.NewReader(input))
+		check(t, err)
+		_, err = s.Apply(ctx, admin, p.RunID, ApplyOptions{Visibility: "personal"})
+		check(t, err)
+		var owner uuid.UUID
+		check(t, pg.WithUserTx(ctx, pool, admin, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT owner_user_id FROM qi.categories WHERE visibility='personal' AND name='Private shelf'`).Scan(&owner)
+		}))
+		if owner != admin {
+			t.Fatal("unexpected category owner", owner)
+		}
+	})
 	t.Run("durable plan larger than JSONB report", func(t *testing.T) {
 		svc := NewService(pool, root)
 		var b Backup

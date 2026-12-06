@@ -31,8 +31,9 @@ try {
   await first.waitFor()
   await first.evaluate((image) => image.decode())
   assert.equal(await first.evaluate((image) => image.naturalWidth), 641)
+  const saved = tab.waitForResponse((r) => r.url().endsWith('/progress') && r.ok())
   await tab.keyboard.press('ArrowLeft')
-  await tab.getByText('Synced', { exact: true }).waitFor()
+  await saved
   await tab.reload()
   await tab.getByAltText('Page 2', { exact: true }).waitFor()
 } finally {

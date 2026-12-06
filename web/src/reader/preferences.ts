@@ -1,22 +1,32 @@
-import { api, ApiError } from '../api/client'
+import { api, ApiError } from '../api/client.ts'
 import type { ArchiveReaderSettings, Settings } from '../api/types'
-import { readerSettings, type ReaderSettings } from './settings'
+import { readerSettings, type ReaderSettings } from './settings.ts'
 
 // Serialize edits and rebase only the changed keys on a fresh snapshot after a CAS miss.
 export class ArchivePreferences {
   private tail = Promise.resolve()
   private pending: Settings = {}
   private clearing = false
-  constructor(private id: string, private base: ArchiveReaderSettings) {}
+  private id: string
+  private base: ArchiveReaderSettings
+  constructor(id: string, base: ArchiveReaderSettings) {
+    this.id = id
+    this.base = base
+  }
 
   save(change: Settings | null) {
     const write = async () => {
-      if (change === null) { this.clearing = true; this.pending = {} }
-      else Object.assign(this.pending, change)
+      if (change === null) {
+        this.clearing = true
+        this.pending = {}
+      } else Object.assign(this.pending, change)
       for (let attempt = 0; ; attempt++) {
         const settings = { ...(!this.clearing && this.base.settings), ...this.pending }
         try {
-          this.base = await api.saveArchiveReaderSettings(this.id, { settings, row_version: this.base.row_version ?? 0 })
+          this.base = await api.saveArchiveReaderSettings(this.id, {
+            settings,
+            row_version: this.base.row_version ?? 0,
+          })
           this.pending = {}
           this.clearing = false
           return this.base.settings
@@ -27,7 +37,10 @@ export class ArchivePreferences {
       }
     }
     const result = this.tail.then(write)
-    this.tail = result.then(() => {}, () => {})
+    this.tail = result.then(
+      () => {},
+      () => {},
+    )
     return result
   }
 }

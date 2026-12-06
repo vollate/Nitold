@@ -57,6 +57,8 @@ import type {
   User,
 } from './types'
 
+import { safeNext } from './links.ts'
+
 const key = 'nitold.csrf_token'
 let csrf = ''
 const stores = ['localStorage', 'sessionStorage'] as const
@@ -152,7 +154,10 @@ async function request<T>(
     const code: string = (await r.json().catch(() => ({}))).code || ''
     if (r.status === 401 && path !== '/auth/login' && path !== '/auth/register') {
       save('')
-      if (location.pathname !== '/login') location.replace('/login')
+      if (location.pathname !== '/login') {
+        const next = safeNext(location.pathname + location.search + location.hash)
+        location.replace('/login?' + new URLSearchParams({ next }))
+      }
     }
     if (r.status === 403 && code === 'csrf_invalid' && protectedWrite) {
       const sent = headers['X-CSRF-Token'],

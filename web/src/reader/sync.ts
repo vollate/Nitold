@@ -59,10 +59,11 @@ export class ProgressWriter {
     } catch (e) {
       if (!(e && typeof e === 'object' && 'status' in e && e.status === 409)) throw e
       const cloud = await this.resume()
-      // Never replay stale coordinates onto another revision. Reload its manifest.
-      if (cloud.revision_id !== revision_id) this.pending = undefined
+      // Do not replay turns queued during the failed write. Let the reader choose
+      // whether to keep its current position, now based on the fresh version.
+      this.pending = undefined
       this.state = cloud
-      this.notify(cloud, this.pending === undefined)
+      this.notify(cloud, true)
     }
   }
 }

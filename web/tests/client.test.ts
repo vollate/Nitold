@@ -29,7 +29,12 @@ test('mutations share CSRF recovery, retry only rejected stale tokens, and keep 
       setItem: (k: string, v: string) => store.set(k, v),
       removeItem: (k: string) => store.delete(k),
     },
-    location: { pathname: '/', replace: (s: string) => redirects.push(s) },
+    location: {
+      pathname: '/archives/atlas',
+      search: '?page=9',
+      hash: '#tag',
+      replace: (s: string) => redirects.push(s),
+    },
   })
   globalThis.fetch = async (url, init) => {
     assert.equal(init.credentials, 'same-origin')
@@ -58,7 +63,7 @@ test('mutations share CSRF recovery, retry only rejected stale tokens, and keep 
     await assert.rejects(api.open('a'), (e) => e instanceof ApiError && e.status === reject)
   assert.equal(rotates, 2)
   assert.equal(store.size, 0)
-  assert.deepEqual(redirects, ['/login'])
+  assert.deepEqual(redirects, ['/login?next=%2Farchives%2Fatlas%3Fpage%3D9%23tag'])
 })
 
 test('file and pasted manifests reach server validation without normalization', async () => {

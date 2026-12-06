@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './api/client'
 import type { CategoryDTO, CategoryInput, Role, Visibility } from './api/types'
@@ -26,14 +26,17 @@ export function CreateCategory({
   search: string
   close: () => void
   initialKind?: CategoryInput['kind']
-  created: (id: string) => void
+  created: (id: string, libraryId: string) => void
 }) {
   const { t } = useI18n()
   const fieldMessages = useRequiredFieldMessages()
   const libs = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
   const [lib, setLib] = useState(libraryId ?? ''),
     [kind, setKind] = useState<CategoryInput['kind']>(initialKind)
-  const create = useMutation({ mutationFn: api.createCategory, onSuccess: (c) => created(c.id) })
+  const create = useMutation({
+    mutationFn: api.createCategory,
+    onSuccess: (c) => created(c.id, c.library_id),
+  })
   return (
     <Dialog title={t('categories.new')} close={close} busy={create.isPending}>
       <form
@@ -209,31 +212,46 @@ export default function CategoriesSidebar({
   role: Role
   search: string
   active: string
-  select: (id: string) => void
+  select: (id: string, createdLibrary?: string) => void
 }) {
   const { t } = useI18n()
-  const panelId = useId()
-  const [desktop] = useState(() => window.matchMedia('(min-width: 801px)'))
-  const [open, setOpen] = useState(() => !!active || desktop.matches),
+  const panelId = useId(),
+    toggle = useRef<HTMLButtonElement>(null)
+  const [mobile] = useState(() => window.matchMedia('(max-width: 800px)'))
+  const [open, setOpen] = useState(() => !mobile.matches),
     [creating, setCreating] = useState(false),
     [editing, setEditing] = useState<CategoryDTO>()
   useEffect(() => {
-    const resize = () => setOpen(desktop.matches || !!active)
-    desktop.addEventListener('change', resize)
-    return () => desktop.removeEventListener('change', resize)
-  }, [desktop, active])
+    const resize = () => setOpen(!mobile.matches)
+    mobile.addEventListener('change', resize)
+    return () => mobile.removeEventListener('change', resize)
+  }, [mobile])
+  function choose(id: string, createdLibrary?: string) {
+    select(id, createdLibrary)
+    if (mobile.matches) {
+      setOpen(false)
+      toggle.current?.focus()
+    }
+  }
   const libs = useQuery({
     queryKey: ['libraries'],
     queryFn: api.libraries,
     enabled: open,
   })
-  const cats = useCategories(libraryId, open),
+  const cats = useCategories(libraryId, open || !!active),
+    activeName = cats.data?.items.find((c) => c.id === active)?.name,
     client = useQueryClient()
   return (
     <aside className="category-side">
       <div className="category-head">
-        <button aria-controls={panelId} aria-expanded={open} onClick={() => setOpen(!open)}>
-          {t(active ? 'categories.filtered' : 'categories.title')} {open ? '▾' : '▸'}
+        <button
+          ref={toggle}
+          aria-controls={panelId}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {activeName ? t('categories.filtered', { name: activeName }) : t('categories.title')}{' '}
+          {open ? '▾' : '▸'}
         </button>
         <button
           aria-label={t('categories.new')}
@@ -245,7 +263,7 @@ export default function CategoriesSidebar({
       </div>
       <div className="category-fold" id={panelId} inert={!open}>
         <div className="stack category-groups">
-          <button aria-pressed={!active} onClick={() => select('')}>
+          <button aria-pressed={!active} onClick={() => choose('')}>
             {t('categories.all')}
           </button>
           {cats.error ? (
@@ -268,7 +286,7 @@ export default function CategoriesSidebar({
                             title={`${c.name} · ${t(`categories.${c.kind}`)} · ${source}`}
                             disabled={!c.enabled}
                             aria-pressed={active === c.id}
-                            onClick={() => select(c.id)}
+                            onClick={() => choose(c.id)}
                           >
                             {c.kind === 'dynamic' && (
                               <small aria-label={t('categories.dynamic')}>✧</small>
@@ -315,10 +333,10 @@ export default function CategoriesSidebar({
           role={role}
           search={search}
           close={() => setCreating(false)}
-          created={(id) => {
+          created={(id, library) => {
             void client.invalidateQueries({ queryKey: ['categories'] })
             setCreating(false)
-            select(id)
+            choose(id, library)
           }}
         />
       )}

@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, useState, useImperativeHandle, type CSSProperties, type Ref } from 'react'
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  useImperativeHandle,
+  type CSSProperties,
+  type Ref,
+} from 'react'
 import { Link } from 'react-router-dom'
 import { media } from '../api/client'
 import type { ArchiveDetail } from '../api/types'
@@ -14,14 +21,31 @@ function StripImage({ url, alt, style }: { url: string; alt: string; style?: CSS
   const { t } = useI18n()
   const img = useRef<HTMLImageElement>(null)
   const [failed, setFailed] = useState(false)
-  return <>
-    <img ref={img} alt={alt} decoding="async" data-url={url} style={style}
-      onLoad={() => setFailed(false)} onError={() => setFailed(true)} />
-    {failed && <div className="strip-error" style={style}><button onClick={() => {
-      setFailed(false)
-      img.current!.src = url
-    }}>{alt} · {t('reader.imageError')} · {t('common.retry')}</button></div>}
-  </>
+  return (
+    <>
+      <img
+        ref={img}
+        alt={alt}
+        decoding="async"
+        data-url={url}
+        style={style}
+        onLoad={() => setFailed(false)}
+        onError={() => setFailed(true)}
+      />
+      {failed && (
+        <div className="strip-error" style={style}>
+          <button
+            onClick={() => {
+              setFailed(false)
+              img.current!.src = url
+            }}
+          >
+            {alt} · {t('reader.imageError')} · {t('common.retry')}
+          </button>
+        </div>
+      )}
+    </>
+  )
 }
 export default function Webtoon({
   archive,
@@ -60,10 +84,21 @@ export default function Webtoon({
       programmed.current = r.scrollTop
     }
   }
-  useImperativeHandle(handle, () => ({ jump, scrollStep(direction) {
-    const r = root.current
-    if (r) r.scrollBy({ top: direction * r.clientHeight * .85, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
-  } }), [])
+  useImperativeHandle(
+    handle,
+    () => ({
+      jump,
+      scrollStep(direction) {
+        const r = root.current
+        if (r)
+          r.scrollBy({
+            top: direction * r.clientHeight * 0.85,
+            behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+          })
+      },
+    }),
+    [],
+  )
   useLayoutEffect(() => {
     jump(currentPageRef.current, ratio.current)
   }, [fit, maxWidth])
@@ -104,7 +139,10 @@ export default function Webtoon({
           else hi = mid - 1
         }
         currentPageRef.current = Number(pages[lo].dataset.page)
-        ratio.current = Math.min(1, Math.max(0, (r.scrollTop - pages[lo].offsetTop) / (pages[lo].offsetHeight || 1)))
+        ratio.current = Math.min(
+          1,
+          Math.max(0, (r.scrollTop - pages[lo].offsetTop) / (pages[lo].offsetHeight || 1)),
+        )
         onPage(currentPageRef.current)
       }}
     >

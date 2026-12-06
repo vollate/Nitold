@@ -1,3 +1,4 @@
+import { useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { admin } from '../api/client'
 import type { AdminLabel, AdminLibrary, Gate, Target } from '../api/types'
@@ -8,14 +9,23 @@ import {
   SubjectSelect,
   subject,
   useActions,
+  useConfirmation,
   useDirectory,
   useLibraries,
   val,
   who,
 } from './shared'
+import { targetOptions } from './directory'
+
 function Scope({ libs, labels }: { libs: AdminLibrary[]; labels: AdminLabel[] }) {
   const { t } = useI18n()
-  const ns = new Map(labels.map((l) => [l.namespace_id, l.namespace]))
+  const [filter, setFilter] = useState('')
+  const select = useRef<HTMLSelectElement>(null)
+  const unnamed = t('policies.noNamespace')
+  const { tags, namespaces } = useMemo(
+    () => targetOptions(labels, filter, unnamed),
+    [labels, filter, unnamed],
+  )
   return (
     <>
       <label>
@@ -30,22 +40,33 @@ function Scope({ libs, labels }: { libs: AdminLibrary[]; labels: AdminLabel[] })
         </select>
       </label>
       <label>
+        {t('policies.filter')}
+        <input
+          type="search"
+          value={filter}
+          onChange={(e) => {
+            setFilter(e.target.value)
+            if (select.current) select.current.value = ''
+          }}
+        />
+      </label>
+      <label>
         {t('policies.target')}
-        <select name="target" required defaultValue="">
+        <select ref={select} name="target" required defaultValue="">
           <option value="" disabled>
             {t('policies.selectTarget')}
           </option>
           <optgroup label={t('policies.tags')}>
-            {labels.map((l) => (
+            {tags.map((l) => (
               <option key={l.id} value={'l:' + l.id}>
                 {l.normalized_key}
               </option>
             ))}
           </optgroup>
           <optgroup label={t('policies.namespaces')}>
-            {[...ns].map(([id, key]) => (
+            {namespaces.map(([id, key]) => (
               <option key={id} value={'n:' + id}>
-                {key || t('policies.noNamespace')}
+                {key}
               </option>
             ))}
           </optgroup>
@@ -68,7 +89,8 @@ export default function Policies() {
     labels = useQuery({ queryKey: ['admin', 'labels'], queryFn: admin.labels }),
     gates = useQuery({ queryKey: ['admin', 'gates'], queryFn: admin.gates }),
     rules = useQuery({ queryKey: ['admin', 'rules'], queryFn: admin.rules }),
-    { run, busy, feedback } = useActions()
+    { run, busy, feedback } = useActions(),
+    { confirm, dialog } = useConfirmation()
   const queries = [libraries, users, groups, labels, gates, rules],
     error = queries.find((q) => q.error)?.error
   if (error)
@@ -79,7 +101,7 @@ export default function Policies() {
     us = users.data.items,
     gs = groups.data.items,
     labs = labels.data.items
-  function describe(g: Gate) {
+  function describe(g: Target & Pick<Gate, 'namespace_key' | 'label_key'>) {
     return (
       (g.library_id
         ? ls.find((l) => l.id === g.library_id)?.name || g.library_id
@@ -87,18 +109,28 @@ export default function Policies() {
       ' / ' +
       (g.label_id
         ? g.label_key || labs.find((l) => l.id === g.label_id)?.normalized_key || g.label_id
-        : t('policies.namespace', { name: g.namespace_key || t('policies.default') }))
+        : t('policies.namespace', {
+            name:
+              g.namespace_key ||
+              labs.find((l) => l.namespace_id === g.namespace_id)?.namespace ||
+              t('policies.default'),
+          }))
     )
+  }
+  async function addGate(g: Target) {
+    if (!g.library_id && !(await confirm(t('policies.addGate'), describe(g)))) return false
+    return run(() => admin.gate(g))
   }
   return (
     <>
+      {dialog}
       {feedback}
       <fieldset className="stack" disabled={busy}>
         <div className="console-grid">
           <Form
             title={t('policies.restrict')}
             action={t('policies.addGate')}
-            submit={(d) => run(() => admin.gate(target(d)))}
+            submit={(d) => addGate(target(d))}
           >
             <p>{t('policies.hint')}</p>
             <Scope libs={ls} labels={labs} />
@@ -137,7 +169,7 @@ export default function Policies() {
                 <button
                   disabled={!l || exists}
                   key={k}
-                  onClick={() => l && run(() => admin.gate({ label_id: l.id }))}
+                  onClick={() => l && addGate({ label_id: l.id })}
                 >
                   {t('policies.restrictGlobal', { label: k })}
                   {!l ? ` ${t('policies.missingTag')}` : exists ? ' ✓' : ''}
@@ -149,7 +181,13 @@ export default function Policies() {
             {gates.data.items.map((g) => (
               <li key={g.id}>
                 <b>{describe(g)}</b>
-                <button className="danger" onClick={() => run(() => admin.deleteGate(g.id))}>
+                <button
+                  className="danger"
+                  onClick={async () => {
+                    if (await confirm(t('policies.deleteGate'), describe(g)))
+                      void run(() => admin.deleteGate(g.id))
+                  }}
+                >
                   {t('policies.deleteGate')}
                 </button>
               </li>
@@ -166,7 +204,18 @@ export default function Policies() {
                   <span className="badge">{t(`policies.${r.effect}`)}</span> {who(r, us, gs, t)}
                   <p>{describe(r)}</p>
                 </div>
-                <button className="danger" onClick={() => run(() => admin.deleteRule(r.id))}>
+                <button
+                  className="danger"
+                  onClick={async () => {
+                    if (
+                      await confirm(
+                        t('policies.deleteRule'),
+                        `${who(r, us, gs, t)} · ${t(`policies.${r.effect}`)} · ${describe(r)}`,
+                      )
+                    )
+                      void run(() => admin.deleteRule(r.id))
+                  }}
+                >
                   {t('policies.deleteRule')}
                 </button>
               </li>
