@@ -1,18 +1,18 @@
 # Standalone dev stack, not an override for the production manifest.
-name: quic-image-dev
+name: nitold-dev
 services:
   postgres:
     image: docker.io/library/postgres:latest
     environment:
-      POSTGRES_DB: quic_image
-      POSTGRES_PASSWORD: qi_dev_admin
+      POSTGRES_DB: nitold
+      POSTGRES_PASSWORD: nitold_dev_admin
     ports:
       - "127.0.0.1:54329:5432"
     volumes:
       - pgdata:/var/lib/postgresql
       - ./build/dev/init-roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro,Z
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "quic_image"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "nitold"]
       interval: 2s
       timeout: 3s
       retries: 30

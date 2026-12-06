@@ -10,8 +10,8 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/scratch"
+	"nitold/internal/media"
+	"nitold/internal/media/scratch"
 )
 
 func (a *archive) extractTAR(ctx context.Context, w *scratch.Writer) error {

@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/app"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/app"
+	"nitold/internal/storage/pg"
 )
 
 type libraryFixture struct{ lib, arc, file string }
@@ -55,7 +55,7 @@ func librarySnapshot(t *testing.T, observer *pgxpool.Pool, f libraryFixture, del
 }
 
 func TestLibraryAdmin(t *testing.T) {
-	owner, redis := os.Getenv("QI_TEST_DATABASE_URL"), os.Getenv("QI_TEST_REDIS_URL")
+	owner, redis := os.Getenv("NITOLD_TEST_DATABASE_URL"), os.Getenv("NITOLD_TEST_REDIS_URL")
 	if owner == "" || redis == "" {
 		t.Skip("run tests/integration/verify-docker.sh")
 	}
@@ -196,7 +196,7 @@ func TestLibraryAdmin(t *testing.T) {
 }
 
 func TestScanInvalidatesLabelDictionary(t *testing.T) {
-	owner, redis := os.Getenv("QI_TEST_DATABASE_URL"), os.Getenv("QI_TEST_REDIS_URL")
+	owner, redis := os.Getenv("NITOLD_TEST_DATABASE_URL"), os.Getenv("NITOLD_TEST_REDIS_URL")
 	if owner == "" || redis == "" {
 		t.Skip("requires test PostgreSQL and Redis")
 	}
@@ -232,7 +232,7 @@ func TestScanInvalidatesLabelDictionary(t *testing.T) {
 }
 
 func TestAdminPeopleRename(t *testing.T) {
-	owner, redis := os.Getenv("QI_TEST_DATABASE_URL"), os.Getenv("QI_TEST_REDIS_URL")
+	owner, redis := os.Getenv("NITOLD_TEST_DATABASE_URL"), os.Getenv("NITOLD_TEST_REDIS_URL")
 	if owner == "" || redis == "" {
 		t.Skip("run tests/integration/verify-docker.sh")
 	}

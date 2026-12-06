@@ -3,9 +3,9 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, admin } from '../api/client'
 import { JobMonitor, terminal } from './Jobs'
-import type { AdminLibrary, JobDTO, Scan } from '../api/types'
+import type { AdminLibrary, LibraryBase, JobDTO, Scan } from '../api/types'
 import { useI18n } from '../i18n'
-import { ErrorBox, Loading, useRequiredFieldMessages } from '../ui'
+import { Dialog, ErrorBox, Loading, useRequiredFieldMessages } from '../ui'
 import {
   Form,
   SubjectSelect,
@@ -47,20 +47,25 @@ function ScanTools({ id }: { id: string }) {
         >
           {t('libraries.startScan')}
         </button>
+        <Link className="button" to={'/?' + new URLSearchParams({ library_id: id, q: 'untag' })}>
+          {t('libraries.organize')} →
+        </Link>
         <button
+          className="ghost"
           disabled={scanDisabled}
           onClick={() => run(async () => setReport(await api.scan(id)), 'libraries.scanComplete')}
         >
           {t(busy ? 'libraries.scanning' : 'libraries.scanNow')}
         </button>
-        <Link className="button" to={'/?' + new URLSearchParams({ library_id: id, q: 'untag' })}>
-          {t('libraries.organize')} →
-        </Link>
       </div>
       {feedback}
       {job && <JobMonitor key={job.id} initial={job} onUpdate={setJob} />}
       {report && (
-        <div className="scan-report" role="status">
+        <div
+          className="scan-report"
+          data-status={report.failed ? 'warning' : 'succeeded'}
+          role="status"
+        >
           <b>{t('libraries.summary')}</b>
           <p>
             {t('libraries.counts', {
@@ -86,6 +91,31 @@ function ScanTools({ id }: { id: string }) {
     </div>
   )
 }
+function LibrarySummary({ library: l, count }: { library: LibraryBase; count?: number }) {
+  const { t, locale } = useI18n()
+  return (
+    <div className="library-summary">
+      <h2>{l.name}</h2>
+      <div className="library-meta">
+        <span className="badge mono">{l.root_path || t('libraries.root')}</span>
+        {count !== undefined && (
+          <span className="badge">
+            {t('browser.count', { count: count.toLocaleString(locale) })}
+          </span>
+        )}
+        {typeof l.default_label_visible === 'boolean' && (
+          <span className="badge">
+            {t(l.default_label_visible ? 'libraries.visible' : 'libraries.hidden')}
+          </span>
+        )}
+        <span className="badge">
+          {t(l.auto_timestamp_new_archives ? 'libraries.timestampOn' : 'libraries.timestampOff')}
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export function ManagerLibraries() {
   const { t } = useI18n()
   const libs = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
@@ -96,13 +126,7 @@ export function ManagerLibraries() {
     <div className="stack">
       {managed.map((l) => (
         <section className="panel" key={l.id}>
-          <h2>{l.name}</h2>
-          <p>
-            {t('browser.count', { count: l.archive_count })} · {l.root_path || t('libraries.root')}
-          </p>
-          <p>
-            {t(l.auto_timestamp_new_archives ? 'libraries.timestampOn' : 'libraries.timestampOff')}
-          </p>
+          <LibrarySummary library={l} count={l.archive_count} />
           <ScanTools id={l.id} />
         </section>
       ))}
@@ -224,10 +248,10 @@ function LibraryActions({ library }: { library: AdminLibrary }) {
     )
   return (
     <div className="actions">
-      <button type="button" onClick={() => setMode('edit')}>
+      <button type="button" className="ghost" onClick={() => setMode('edit')}>
         {t('common.editRename')}
       </button>
-      <button type="button" className="danger" onClick={() => setMode('delete')}>
+      <button type="button" className="ghost danger" onClick={() => setMode('delete')}>
         {t('common.delete')}
       </button>
     </div>
@@ -236,6 +260,9 @@ function LibraryActions({ library }: { library: AdminLibrary }) {
 
 export function AdminLibraries() {
   const { t } = useI18n()
+  const [creating, setCreating] = useState(false)
+  const fieldMessages = useRequiredFieldMessages()
+  const counts = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
   const libs = useLibraries(),
     { users, groups } = useDirectory(),
     { run, busy, feedback } = useActions()
@@ -253,41 +280,57 @@ export function AdminLibraries() {
     )
   if (!libs.data || !users.data || !groups.data) return <Loading />
   const us = users.data.items,
-    gs = groups.data.items
+    gs = groups.data.items,
+    archiveCounts = new Map(counts.data?.items.map((l) => [l.id, l.archive_count]))
   return (
     <>
-      {feedback}
+      {!creating && feedback}
+      <div className="library-head">
+        <h2>{t('console.tab.libraries')}</h2>
+        <button className="primary" onClick={() => setCreating(true)}>
+          + {t('libraries.create')}
+        </button>
+      </div>
+      {creating && (
+        <Dialog title={t('libraries.create')} busy={busy} close={() => setCreating(false)}>
+          <form
+            {...fieldMessages}
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const d = new FormData(e.currentTarget)
+              if (
+                await run(() =>
+                  admin.createLibrary({
+                    name: val(d, 'name'),
+                    root_path: val(d, 'root_path') || undefined,
+                    default_label_visible: d.has('visible'),
+                    auto_timestamp_new_archives: d.has('auto_timestamp_new_archives'),
+                  }),
+                )
+              )
+                setCreating(false)
+            }}
+          >
+            <fieldset disabled={busy} className="stack">
+              <LibraryFields />
+              {feedback}
+              <div className="actions">
+                <button className="primary">{t('libraries.create')}</button>
+                <button type="button" onClick={() => setCreating(false)}>
+                  {t('common.cancel')}
+                </button>
+              </div>
+            </fieldset>
+          </form>
+        </Dialog>
+      )}
       <fieldset disabled={busy} className="stack">
-        <Form
-          title={t('libraries.create')}
-          action={t('libraries.create')}
-          submit={(d) =>
-            run(() =>
-              admin.createLibrary({
-                name: val(d, 'name'),
-                root_path: val(d, 'root_path') || undefined,
-                default_label_visible: d.has('visible'),
-                auto_timestamp_new_archives: d.has('auto_timestamp_new_archives'),
-              }),
-            )
-          }
-        >
-          <LibraryFields />
-        </Form>
         {libs.data.items.map((l) => (
           <section key={l.id} className="panel">
-            <div className="eyebrow">{t('libraries.kicker')}</div>
-            <h2>{l.name}</h2>
-            <p className="mono">
-              {l.root_path || t('libraries.root')} ·{' '}
-              {t(l.default_label_visible ? 'libraries.visible' : 'libraries.hidden')}
-            </p>
-            <p>
-              {t(
-                l.auto_timestamp_new_archives ? 'libraries.timestampOn' : 'libraries.timestampOff',
-              )}
-            </p>
-            <LibraryActions library={l} />
+            <div className="library-head">
+              <LibrarySummary library={l} count={archiveCounts.get(l.id)} />
+              <LibraryActions library={l} />
+            </div>
             <ScanTools id={l.id} />
             <details>
               <summary>{t('libraries.grants', { count: l.grants?.length || 0 })}</summary>

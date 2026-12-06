@@ -10,9 +10,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/authz"
-	"quic-image/internal/catalog"
-	"quic-image/internal/catalog/readmodel"
+	"nitold/internal/authz"
+	"nitold/internal/catalog"
+	"nitold/internal/catalog/readmodel"
 )
 
 type categoryDef struct {

@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/catalog"
+	"nitold/internal/catalog"
 )
 
 type Runner struct {

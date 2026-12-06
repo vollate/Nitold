@@ -29,10 +29,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/klauspost/compress/zstd"
 
-	"quic-image/internal/app"
-	"quic-image/internal/cache"
-	"quic-image/internal/config"
-	"quic-image/internal/media"
+	"nitold/internal/app"
+	"nitold/internal/cache"
+	"nitold/internal/config"
+	"nitold/internal/media"
 )
 
 func m2Library(t *testing.T, c *config.Config) string {
@@ -72,10 +72,10 @@ func m2Library(t *testing.T, c *config.Config) string {
 		write("packed-"+ext+".tar."+ext, b.Bytes())
 	}
 	c.PopplerBinDir = t.TempDir()
-	for name, script := range map[string]string{"pdfinfo": "echo 'Pages: 1'\necho 'Page size: 20 x 10 pts'", "pdftoppm": `cp "$QI_PDF_TEST_PAGE" "${9}-1.png"`} {
+	for name, script := range map[string]string{"pdfinfo": "echo 'Pages: 1'\necho 'Page size: 20 x 10 pts'", "pdftoppm": `cp "$NITOLD_PDF_TEST_PAGE" "${9}-1.png"`} {
 		check(t, os.WriteFile(filepath.Join(c.PopplerBinDir, name), []byte("#!/bin/sh\nset -eu\n"+script+"\n"), 0700))
 	}
-	t.Setenv("QI_PDF_TEST_PAGE", filepath.Join(dir, "folder-b", "page1.png"))
+	t.Setenv("NITOLD_PDF_TEST_PAGE", filepath.Join(dir, "folder-b", "page1.png"))
 	write("sample.pdf", []byte("%PDF-1.4\nscripted Poppler fixture\n"))
 	var buf bytes.Buffer
 	z := zip.NewWriter(&buf)
@@ -120,7 +120,7 @@ func (h apiTest) stream(job string, s session, last string) string {
 	return string(b)
 }
 func TestM2E2E(t *testing.T) {
-	owner, redis := os.Getenv("QI_TEST_DATABASE_URL"), os.Getenv("QI_TEST_REDIS_URL")
+	owner, redis := os.Getenv("NITOLD_TEST_DATABASE_URL"), os.Getenv("NITOLD_TEST_REDIS_URL")
 	if owner == "" || redis == "" {
 		t.Skip("run verify-docker.sh for M2")
 	}
@@ -368,7 +368,7 @@ func TestM2E2E(t *testing.T) {
 	pdf := byName["sample"]
 	pdfPage := "/media/v1/archives/" + pdf["id"].(string) + "/revisions/" + pdf["active_revision_id"].(string) + "/pages/1?preset=original"
 	pdfHeaders, rawPDFPage := h.fetch(pdfPage, boss, 200, "")
-	wantPDFPage, err := os.ReadFile(os.Getenv("QI_PDF_TEST_PAGE"))
+	wantPDFPage, err := os.ReadFile(os.Getenv("NITOLD_PDF_TEST_PAGE"))
 	check(t, err)
 	if !bytes.Equal(rawPDFPage, wantPDFPage) {
 		t.Fatal("wrong virtual PDF page")
@@ -547,7 +547,7 @@ func TestM2E2E(t *testing.T) {
 	h.fetch(hot, reader, 401, hdr.Get("ETag"))
 	h.fetch(page+"/tiles/0", reader, 401, "")
 	h.fetch("/media/v1/"+res+"/download", reader, 401, "*")
-	if bin := os.Getenv("QI_TEST_APP_BIN"); bin != "" {
+	if bin := os.Getenv("NITOLD_TEST_APP_BIN"); bin != "" {
 		b, e := json.Marshal(obj{"archives": []obj{{"arcid": sha, "tags": "cli:tested"}}})
 		check(t, e)
 		file := filepath.Join(t.TempDir(), "backup.json")
@@ -558,7 +558,7 @@ func TestM2E2E(t *testing.T) {
 				args = append(args, "--apply")
 			}
 			cmd := exec.CommandContext(t.Context(), bin, args...)
-			cmd.Env = append(os.Environ(), "DATABASE_URL="+cfg.DatabaseURL, "QI_LIBRARY_ROOT="+cfg.LibraryRoot, "DEPLOYMENT_ID="+cfg.DeploymentID.String(), "REDIS_URL="+cfg.RedisURL)
+			cmd.Env = append(os.Environ(), "DATABASE_URL="+cfg.DatabaseURL, "NITOLD_LIBRARY_ROOT="+cfg.LibraryRoot, "DEPLOYMENT_ID="+cfg.DeploymentID.String(), "REDIS_URL="+cfg.RedisURL)
 			if out, e := cmd.CombinedOutput(); e != nil {
 				t.Fatalf("CLI import: %s: %v", out, e)
 			}

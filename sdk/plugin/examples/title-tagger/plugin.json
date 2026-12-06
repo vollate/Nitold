@@ -1,0 +1,16 @@
+{
+  "manifestVersion": 1,
+  "id": "org.nitold.title-tagger",
+  "name": "Title Tagger",
+  "version": "1.0.0",
+  "sdkVersion": "^1.0.0",
+  "entry": "index.js",
+  "types": ["metadata", "tagger"],
+  "capabilities": {
+    "archive.read": ["meta"],
+    "metadata.write": ["title"],
+    "labels.write": {"add": true, "remove": false, "namespaces": ["artist", "group", "language"]}
+  },
+  "configSchema": {}, "secretsSchema": {}, "secretBindings": [],
+  "execution": {"timeoutMs": 5000, "maxHttpRequests": 0}
+}

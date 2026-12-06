@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
 import type { Archive, Label } from '../api/types'
@@ -10,6 +10,9 @@ import Favorite from '../Favorite'
 import Rename from '../Rename'
 import { labelTerm } from '../LabelSearch'
 
+import type { CatalogQueue } from '../reader/nextArchive'
+
+type CatalogState = { back: string; queue?: CatalogQueue }
 type Filter = (term: string) => void
 function TagPill({
   label,
@@ -41,10 +44,31 @@ function TagPill({
     </span>
   )
 }
-function Tools({ a, compact = false }: { a: Archive; compact?: boolean }) {
+function Tools({ a, state, quickRead }: { a: Archive; state: CatalogState; quickRead?: boolean }) {
+  const { t } = useI18n()
   const client = useQueryClient()
   return (
     <div className="actions card-tools">
+      {quickRead && (
+        <Link
+          className="button ghost"
+          aria-label={t('browser.read', { title: a.title })}
+          title={t('browser.read', { title: a.title })}
+          to={'/read/' + encodeURIComponent(a.id)}
+          state={state}
+        >
+          ▶
+        </Link>
+      )}
+      <Link
+        className="button ghost"
+        aria-label={t('browser.overview')}
+        title={t('browser.overview')}
+        to={'/archives/' + encodeURIComponent(a.id)}
+        state={state}
+      >
+        ⊞
+      </Link>
       <Favorite compact id={a.id} value={a.is_favorite} />
       {a.can_manage && (
         <Rename
@@ -57,19 +81,17 @@ function Tools({ a, compact = false }: { a: Archive; compact?: boolean }) {
           }}
         />
       )}
-      <AddToCategory compact={compact} archiveId={a.id} libraryId={a.library_id} />
+      <AddToCategory compact archiveId={a.id} libraryId={a.library_id} />
     </div>
   )
 }
 function CardLabels({
   visible,
   rest,
-  max,
   filter,
 }: {
   visible: Label[]
   rest: Label[]
-  max: number
   filter: Filter
 }) {
   const { t } = useI18n(),
@@ -77,7 +99,7 @@ function CardLabels({
     ref = useRef<HTMLDivElement>(null),
     [open, setOpen] = useState(false)
   return (
-    <div className="pills card-labels" style={{ gridTemplateRows: `repeat(${max + 1}, 1.7rem)` }}>
+    <div className="pills card-labels">
       {visible.map((l) => (
         <TagPill key={l.id} label={l} filter={filter} />
       ))}
@@ -121,22 +143,23 @@ function CardLabels({
 export function Gallery({
   a,
   back,
+  queue,
   settings,
   filter,
   selected,
-  multi,
+  selecting,
   pick,
 }: {
   a: Archive
+  queue?: CatalogQueue
   back: string
   settings: DisplaySettings
   filter: Filter
   selected: boolean
-  multi: boolean
+  selecting: boolean
   pick: (range: boolean) => void
 }) {
   const { t, locale } = useI18n(),
-    navigate = useNavigate(),
     [preview, setPreview] = useState(false)
   const mode = settings.viewMode,
     thumbnail = mode === 'thumbnail',
@@ -145,7 +168,7 @@ export function Gallery({
     labels = a.labels ?? [],
     { visible, rest } = cardLabels(labels, settings)
   const to = '/read/' + encodeURIComponent(a.id),
-    state = { back },
+    state = { back, queue },
     done = Math.min(a.current_page ?? 0, a.page_count),
     date = new Date(a.created_at)
   const check = (
@@ -176,7 +199,9 @@ export function Gallery({
     </span>
   )
   const pages = t('browser.pages', { done, total: a.page_count }),
-    progress = <progress aria-label={t('browser.progress')} value={done} max={a.page_count || 1} />
+    progress = done > 0 && (
+      <progress aria-label={t('browser.progress')} value={done} max={a.page_count || 1} />
+    )
   const cover = (
     <Link
       className="cover"
@@ -184,8 +209,14 @@ export function Gallery({
       state={state}
       aria-label={t('browser.read', { title: a.title })}
     >
-      <img loading="lazy" decoding="async" alt={a.title} src={media.cover(a.id)} />
+      <img
+        loading="lazy"
+        decoding="async"
+        alt={a.title}
+        src={media.cover(a.id, a.cover_page_no ?? 1)}
+      />
       {thumbnail && flags}
+      {progress}
     </Link>
   )
   const startPreview = () => {
@@ -200,11 +231,16 @@ export function Gallery({
       onFocus={startPreview}
       onBlur={() => setPreview(false)}
     >
-      <Link className="book-title" title={a.title} to={to} state={state}>
+      <Link
+        className="book-title"
+        title={a.title}
+        to={'/archives/' + encodeURIComponent(a.id)}
+        state={state}
+      >
         {a.title}
       </Link>
       {preview && !thumbnail && !extended && (
-        <img className="hover-cover" alt="" src={media.cover(a.id)} />
+        <img className="hover-cover" alt="" src={media.cover(a.id, a.cover_page_no ?? 1)} />
       )}
     </span>
   )
@@ -219,15 +255,17 @@ export function Gallery({
     <article
       data-id={a.id}
       data-selected={selected}
-      className={(thumbnail ? 'book' : 'gallery-row ' + mode) + (multi ? ' multi' : '')}
+      className={(thumbnail ? 'book' : 'gallery-row ' + mode) + (selecting ? ' multi' : '')}
       onClickCapture={(e) => {
         const target = e.target as HTMLElement
-        if (target.closest('button,input,select,textarea,dialog,[popover],label')) return
-        if (multi || e.ctrlKey || e.metaKey || e.shiftKey) {
-          e.preventDefault()
-          e.stopPropagation()
-          pick(e.shiftKey)
-        } else if (!target.closest('a')) navigate(to, { state })
+        if (
+          !selecting ||
+          target.closest('button,input,select,textarea,form,dialog,[popover],label')
+        )
+          return
+        e.preventDefault()
+        e.stopPropagation()
+        pick(e.shiftKey)
       }}
     >
       {thumbnail ? (
@@ -240,11 +278,10 @@ export function Gallery({
             {title}
             <div className="book-meta">
               {format}
-              <span>{pages}</span>
+              <span title={pages}>{pages}</span>
+              <Tools a={a} state={state} />
             </div>
-            <Tools a={a} />
-            {progress}
-            <CardLabels visible={visible} rest={rest} max={settings.maxTags} filter={filter} />
+            <CardLabels visible={visible} rest={rest} filter={filter} />
           </div>
         </>
       ) : (
@@ -260,12 +297,12 @@ export function Gallery({
               {title}
               <span className="row-pages">
                 {pages}
-                {(compact || extended) && progress}
+                {compact && progress}
               </span>
               <time title={t('browser.sort.created_at')} dateTime={a.created_at}>
                 {Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString(locale)}
               </time>
-              <Tools a={a} compact />
+              <Tools a={a} state={state} quickRead={!extended} />
             </div>
             {compact && (
               <div className="pills">

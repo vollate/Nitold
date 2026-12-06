@@ -8,13 +8,13 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"quic-image/internal/app"
+	"nitold/internal/app"
 )
 
 // Exercise the real middleware (session, CSRF and rate limiter), primary ACL
 // loader and FORCE RLS under the runtime login, in a disposable database.
 func TestArchiveBatchAPI(t *testing.T) {
-	owner, redis := os.Getenv("QI_TEST_DATABASE_URL"), os.Getenv("QI_TEST_REDIS_URL")
+	owner, redis := os.Getenv("NITOLD_TEST_DATABASE_URL"), os.Getenv("NITOLD_TEST_REDIS_URL")
 	if owner == "" || redis == "" {
 		t.Skip("requires integration PostgreSQL and Redis")
 	}

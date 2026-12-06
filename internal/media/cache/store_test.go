@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/render"
+	"nitold/internal/media"
+	"nitold/internal/media/render"
 )
 
 // The disk store is codec-independent; return stable, distinguishable bytes.

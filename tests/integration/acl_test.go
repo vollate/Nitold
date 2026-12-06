@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/authz"
+	"nitold/internal/authz"
 )
 
 // Start with the canonical verifier fixtures: Lib A contains one published

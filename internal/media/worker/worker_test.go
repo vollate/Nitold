@@ -13,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/render"
+	"nitold/internal/media"
+	"nitold/internal/media/render"
 )
 
 // The test executable doubles as a real child binary. Only its parent uses
 // the testing framework; stdout in child mode is exclusively protocol data.
 func TestMain(m *testing.M) {
-	if os.Getenv("QI_TEST_RENDER_CHILD") == "1" {
+	if os.Getenv("NITOLD_TEST_RENDER_CHILD") == "1" {
 		if RunChild(os.Stdin, os.Stdout, testBackend{}) != nil {
 			os.Exit(1)
 		}
@@ -34,7 +34,7 @@ type testBackend struct{ render.PureGo }
 func (t testBackend) Render(ctx context.Context, b []byte, m string, s media.RenderSpec) ([]byte, int, int, string, error) {
 	switch s.Preset {
 	case "barrier":
-		dir := os.Getenv("QI_TEST_BARRIER")
+		dir := os.Getenv("NITOLD_TEST_BARRIER")
 		if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(os.Getpid())), nil, 0600); err != nil {
 			return nil, 0, 0, "", err
 		}
@@ -67,7 +67,7 @@ func testClient(t *testing.T, n, jobs int, d time.Duration) *Client {
 	socket := filepath.Join(t.TempDir(), "media.sock")
 	s := Supervisor{SocketPath: socket, PoolSize: n, MaxJobs: jobs, jobTimeout: d, command: func(ctx context.Context) *exec.Cmd {
 		c := exec.CommandContext(ctx, os.Args[0])
-		c.Env = append(os.Environ(), "QI_TEST_RENDER_CHILD=1", "GORACE=atexit_sleep_ms=0")
+		c.Env = append(os.Environ(), "NITOLD_TEST_RENDER_CHILD=1", "GORACE=atexit_sleep_ms=0")
 		return c
 	}}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -154,7 +154,7 @@ func TestPoolRecyclesAndRecovers(t *testing.T) {
 }
 
 func TestConcurrentSlots(t *testing.T) {
-	t.Setenv("QI_TEST_BARRIER", t.TempDir())
+	t.Setenv("NITOLD_TEST_BARRIER", t.TempDir())
 	c := testClient(t, 2, 500, timeout)
 	var wg sync.WaitGroup
 	for range 2 {

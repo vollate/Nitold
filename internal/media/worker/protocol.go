@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 // Each message is [uint32be JSON length][JSON][raw payload]. Bytes in the

@@ -1,4 +1,4 @@
-# Quic-Image：Canonical Master Architecture Blueprint (v3)
+# Nitold：Canonical Master Architecture Blueprint (v3)
 
 状态：**已按审查意见收敛的实现蓝图，准备进入 M0 编码**。本目录四份文档为唯一规范：
 
@@ -19,7 +19,7 @@
 | 权限模型 | **三层角色 `user` / `manager` / `admin` + Library 范围 + Label 规则（无位掩码）** | 去掉 `roles`/13 项能力表/位掩码/`expires_at`/`quarantine`，直观易配，彻底消除默认库无法编辑的 Bug |
 | `untag` 与 `new` 分离 | **全局系统标签 `untag`（未打标签自动挂、打标自动消）** vs **按用户独立 `new`（未打开当前 revision）** | `untag` 便于一键筛选未刮削新书跑 JS 刮削插件，且可直接复用 Label Gate 隐藏未分类新书；`new` 保持每人独立阅读提醒 |
 | 授权缓存 vs Redis | **Session/ACL 走 Go 进程内缓存（同步失效 + Redis Pub/Sub）；Redis 专放跨用户共享热数据与限流** | 10–100 人授权数据仅几 MB；去掉复杂的 `invalidation_queue`/`outbox_events`/跨 COMMIT 屏障；取消命中率极低的按用户搜索页缓存 |
-| 媒体分层 | **纯 Go 归档/文件夹在 App 进程高并发直读**；**`cshum/vipsgen` + Poppler 在 `qi-media-worker` 常驻进程池（2–4 进程）运行** | 原图直出零 IPC；C/Native 解码隔离防崩防 OOM，常驻池消除单 job 冷启动吞吐瓶颈 |
+| 媒体分层 | **纯 Go 归档/文件夹在 App 进程高并发直读**；**`cshum/vipsgen` + Poppler 在 `nitold-media-worker` 常驻进程池（2–4 进程）运行** | 原图直出零 IPC；C/Native 解码隔离防崩防 OOM，常驻池消除单 job 冷启动吞吐瓶颈 |
 | JS 插件定位 | **专注外部站点标签刮削与自定义脚本（Deno Sidecar，2–4 并发，支持批量与 Dev 热重载）** | 不做未要求的内置 ComicInfo/文件名提取；支持 `readCoverThumb()` 与二进制 `fetch`（以图搜图） |
 | 客户端与迁移 | **Web 优先（React + TS + Vite，`embed.FS`）**；**仅迁移 LANraragi 的 labels 与 categories** | 无 LRR 兼容 API、无 OPDS、无 Perl 插件、不迁移旧阅读进度 |
 
@@ -32,8 +32,8 @@
 - **后端**：Go 1.24+ Modular Monolith（`net/http` + `chi/v5`、`pgx/v5` + `sqlc` + `goose`、`go-redis/v9`、`os.OpenRoot`/`os.Root`）。
 - **数据库**：PostgreSQL 16/17+（双角色：`migrator` 仅离线迁移，`qi_app` 唯一运行角色，个人表启用 `ENABLE + FORCE RLS`）。
 - **缓存与协调**：单实例 Redis 7.4（`maxmemory 256mb`、`volatile-lfu`、无持久化、ACL、全数据 Key 带 TTL）。
-- **图片与 PDF 处理**：`qi-media-worker` 无网隔离容器，内含 `github.com/cshum/vipsgen` 生成的 `internal/media/vips`（绑定锁定版本 `libvips`）与 Poppler（`pdfinfo`/`pdftoppm`）。
-- **JS 插件沙箱**：可选 `qi-plugin-runner` 无网隔离 Deno 容器（`--profile plugins` 按需启用）。
+- **图片与 PDF 处理**：`nitold-media-worker` 无网隔离容器，内含 `github.com/cshum/vipsgen` 生成的 `internal/media/vips`（绑定锁定版本 `libvips`）与 Poppler（`pdfinfo`/`pdftoppm`）。
+- **JS 插件沙箱**：可选 `nitold-plugin-runner` 无网隔离 Deno 容器（`--profile plugins` 按需启用）。
 - **前端**：React + TypeScript + Vite + React Router + TanStack Query/Virtual + Tailwind，构建产物通过 `embed.FS` 嵌入 Go 单二进制。
 - **边缘代理**：Caddy 提供 TLS + HTTP/2 + HTTP/3（TCP/UDP 443）；禁止 mutation 走未防重放的 0-RTT；所有 `/media/v1/*` 必须经 Go 鉴权，无公开静态媒体目录。
 
@@ -46,21 +46,21 @@ Browser (React SPA)
 Caddy Reverse Proxy
    │  Private HTTP
    ▼
-Go App / Coordinator / Broker (cmd/quic-image)
+Go App / Coordinator / Broker (cmd/nitold)
    ├── 进程内 Auth/ACL 缓存 (TTL 60s, 同步失效 + Redis Pub/Sub)
    ├── 纯 Go 高并发直读: ZIP / RAR / 7z / TAR / Folder (os.Root) + /library:ro + /scratch
    ├── PostgreSQL 16/17  (权威数据、FORCE RLS、SKIP LOCKED Jobs)
    ├── Single Redis 7.4  (跨用户共享热数据、限流、fill 锁、Pub/Sub)
-   ├── Unix Socket ──▶ qi-media-worker (network: none, 常驻 2–4 进程池: vipsgen + Poppler)
-   └── Unix Socket ──▶ qi-plugin-runner (可选, network: none, Deno 2–4 并发 + Dev 模式)
+   ├── Unix Socket ──▶ nitold-media-worker (network: none, 常驻 2–4 进程池: vipsgen + Poppler)
+   └── Unix Socket ──▶ nitold-plugin-runner (可选, network: none, Deno 2–4 并发 + Dev 模式)
 ```
 
 ### 2.3 Go 项目目录布局
 
 ```text
-cmd/quic-image/           # serve, migrate, admin bootstrap/recover, import-labels
-cmd/qi-media-worker/      # 常驻进程池 supervisor + vipsgen / Poppler worker
-cmd/qi-plugin-runner/     # trusted launcher + Deno subprocess pool / Dev 模式
+cmd/nitold/           # serve, migrate, admin bootstrap/recover, import-labels
+cmd/nitold-media-worker/      # 常驻进程池 supervisor + vipsgen / Poppler worker
+cmd/nitold-plugin-runner/     # trusted launcher + Deno subprocess pool / Dev 模式
 api/openapi.yaml          # /api/v1 + /media/v1 契约
 api/plugin/v1/            # manifest.schema.json, JSON-RPC schema
 internal/
@@ -82,7 +82,7 @@ internal/
   httpapi/                # 路由、中间件、Media Delivery、SSE
 migrations/               # goose 迁移脚本
 web/                      # React + TS + Vite SPA
-sdk/plugin/               # @quic-image/plugin-sdk (.d.ts)
+sdk/plugin/               # @nitold/plugin-sdk (.d.ts)
 build/                    # 锁定版本 Dockerfile 与 docker-compose.yml
 tests/sql/                # 可复现 PostgreSQL 基线验证脚本 (verify_baseline.sql)
 tests/{integration,acl,media,plugins}/
@@ -95,9 +95,9 @@ tests/{integration,acl,media,plugins}/
 ### 3.1 身份与会话
 
 - 默认 **Invite-only**，无匿名浏览、无开放注册。
-- `quic-image admin bootstrap`：在无有效 `admin` 时通过 TTY 创建首位管理员；数据库触发器 `guard_user_security` 阻止删除、禁用或降级最后一个有效 `admin`。
+- `nitold admin bootstrap`：在无有效 `admin` 时通过 TTY 创建首位管理员；数据库触发器 `guard_user_security` 阻止删除、禁用或降级最后一个有效 `admin`。
 - 密码采用 Argon2id PHC（初始 `64 MiB / t=3 / p=1`）+ PG `login_backoffs` 指数退避 + Redis 限流。
-- 会话 Cookie：`__Host-qi_session; Secure; HttpOnly; SameSite=Lax; Path=/`（256-bit 随机值，PG 存 SHA-256 摘要，绝对 30 天 / idle 7 天）；写操作强制校验 CSRF Token + Origin。
+- 会话 Cookie：`__Host-nitold_session; Secure; HttpOnly; SameSite=Lax; Path=/`（256-bit 随机值，PG 存 SHA-256 摘要，绝对 30 天 / idle 7 天）；写操作强制校验 CSRF Token + Origin。
 - 修改密码、禁用用户、变更角色、注销全部设备时自动递增 `users.session_epoch`，所有旧会话即时失效。
 
 ### 3.2 三层角色 + 统一范围模型（无位掩码）
@@ -190,7 +190,7 @@ else:
    - **Solid RAR/7z 与压缩 TAR**：首次打开或渲染时经 `singleflight` 一次性解压至 `/scratch/<revision_id>/`（8 GiB 配额 + LRU 淘汰），后续翻页直接读盘。
    - 统一硬预算：单页编码 ≤ 64 MiB、单归档展开 ≤ 20 GiB、条目 ≤ 100,000、页数 ≤ 20,000、有界 LRU 句柄池。
 
-2. **无网隔离 `qi-media-worker` 常驻进程池（仅跑 C/Native 库）**：
+2. **无网隔离 `nitold-media-worker` 常驻进程池（仅跑 C/Native 库）**：
    - 负责 **`cshum/vipsgen`（libvips）** 图像缩略图/转 WebP/长图切片，以及 **Poppler（`pdfinfo`/`pdftoppm`）** PDF 渲染。
    - **常驻进程池**：容器内默认常驻 `N = min(CPU数, 4)` 个 worker 子进程（每个子进程内固定 `VIPS_CONCURRENCY=1`、`MaxCacheSize=0`），处理满 500–1000 个任务或 RSS 超过 256 MiB、或单任务超时（图片 10s / PDF 20s）时由 Supervisor 强杀并拉起新槽位，兼顾吞吐与防 C 内存碎片/崩溃隔离。
    - **PDF 窗口预渲染**：`pdftoppm` 渲染第 `N` 页时按需顺带渲染小窗口（如 `N..N+2`）落盘 `/cache`，避免大 PDF 翻页重复解析。
@@ -226,28 +226,28 @@ else:
 
 ### 6.3 标准 Docker Compose 部署
 
-默认 4 个核心服务（**1 个 App + PostgreSQL 17 + 1 个 Redis 7.4 + 常驻池 `qi-media-worker`**），JS 插件通过 `--profile plugins` 按需启停，普通 `docker compose up -d` 开箱即用（无需嵌套 OCI daemon 或手工 cgroup v2 delegation）：
+默认 4 个核心服务（**1 个 App + PostgreSQL 17 + 1 个 Redis 7.4 + 常驻池 `nitold-media-worker`**），JS 插件通过 `--profile plugins` 按需启停，普通 `docker compose up -d` 开箱即用（无需嵌套 OCI daemon 或手工 cgroup v2 delegation）：
 
 ```yaml
 services:
   app:
-    image: quic-image/app:${QI_VERSION}
+    image: nitold/app:${NITOLD_VERSION}
     command: [serve]
     user: "10001:10001"
     environment:
       DATABASE_URL_FILE: /run/secrets/pg_app_url
       REDIS_URL_FILE: /run/secrets/redis_app_url
       VAULT_KEK_FILE: /run/secrets/vault_kek
-      MEDIA_ENDPOINT: unix:///run/qi-media/media.sock
-      PLUGIN_ENDPOINT: unix:///run/qi-plugin/plugin.sock
-      PLUGINS_ENABLED: ${QI_PLUGINS_ENABLED:-false}
+      MEDIA_ENDPOINT: unix:///run/nitold-media/media.sock
+      PLUGIN_ENDPOINT: unix:///run/nitold-plugin/plugin.sock
+      PLUGINS_ENABLED: ${NITOLD_PLUGINS_ENABLED:-false}
     secrets: [pg_app_url, redis_app_url, vault_kek]
     volumes:
-      - '${QI_LIBRARY_ROOT}:/library:ro'
+      - '${NITOLD_LIBRARY_ROOT}:/library:ro'
       - derivatives:/cache
       - scratch:/scratch
-      - media-ipc:/run/qi-media
-      - plugin-ipc:/run/qi-plugin
+      - media-ipc:/run/nitold-media
+      - plugin-ipc:/run/nitold-plugin
     read_only: true
     tmpfs: ["/tmp:size=64m,uid=10001,gid=10001,mode=0700"]
     cap_drop: [ALL]
@@ -258,7 +258,7 @@ services:
   postgres:
     image: postgres:17
     environment:
-      POSTGRES_DB: quic_image
+      POSTGRES_DB: nitold
       POSTGRES_PASSWORD_FILE: /run/secrets/pg_bootstrap_password
     secrets: [pg_bootstrap_password]
     volumes: [pgdata:/var/lib/postgresql/data]
@@ -275,8 +275,8 @@ services:
     mem_limit: 384m
     pids_limit: 64
 
-  qi-media-worker:
-    image: quic-image/media:${QI_VERSION}
+  nitold-media-worker:
+    image: nitold/media:${NITOLD_VERSION}
     command: [supervise]
     user: "10001:10001"
     network_mode: none
@@ -288,18 +288,18 @@ services:
     pids_limit: 256
     cpus: 2.0
     environment:
-      QI_WORKER_POOL_SIZE: "2"
-      QI_WORKER_MAX_JOBS_PER_PROC: "500"
+      NITOLD_WORKER_POOL_SIZE: "2"
+      NITOLD_WORKER_MAX_JOBS_PER_PROC: "500"
     tmpfs: ["/tmp:size=64m,uid=10001,gid=10001,mode=0700"]
     volumes:
-      - media-ipc:/run/qi-media
-      - '${QI_LIBRARY_ROOT}:/library:ro'
+      - media-ipc:/run/nitold-media
+      - '${NITOLD_LIBRARY_ROOT}:/library:ro'
       - derivatives:/cache
       - scratch:/scratch
 
-  qi-plugin-runner:
+  nitold-plugin-runner:
     profiles: [plugins]
-    image: quic-image/plugin-runner:${QI_VERSION}
+    image: nitold/plugin-runner:${NITOLD_VERSION}
     command: [serve]
     user: "10001:10001"
     network_mode: none
@@ -311,10 +311,10 @@ services:
     pids_limit: 128
     cpus: 1.0
     environment:
-      QI_PLUGIN_CONCURRENCY: "2"
+      NITOLD_PLUGIN_CONCURRENCY: "2"
     tmpfs: ["/run/invocation:size=32m,uid=10001,gid=10001,mode=0700"]
     volumes:
-      - plugin-ipc:/run/qi-plugin
+      - plugin-ipc:/run/nitold-plugin
 ```
 
 ---
@@ -324,9 +324,9 @@ services:
 | 里程碑 | 核心交付 | 验收门槛 |
 |---|---|---|
 | **M0：地基与验证** | Go 骨架、`schema.postgres.sql` 转 `goose` 迁移 + `sqlc`、可复现 `tests/sql/verify_baseline.sql`、单 Redis Compose、登录/Session/CSRF、三层角色 + Library/Label ACL + `untag` 逻辑、`cshum/vipsgen` 固定镜像编译验证 | `docker compose up` 一键起服；SQL 验证脚本与 Go 权限单测全绿；`vipsgen` 显式 loader 安全裁剪实测通过 |
-| **M1：端到端可用 Web MVP** | 纯 Go **ZIP/CBZ + 文件夹 (`os.Root`)** 扫描与直读；常驻池 `qi-media-worker`（缩略图/WebP）；React Web（登录、书库缩略图墙、基础搜索含 `untag`/`new`、单/双页阅读器、云端进度同步、用户/组/库/Label Gate 管理界面） | **浏览器端到端跑通看图与权限隔离**：普通用户看不到 Gate/Deny 标签作品，`manager` 可在授权范围编辑标签并自动消除 `untag`，`admin` 全通行；两人进度/`new` 互不干扰 |
+| **M1：端到端可用 Web MVP** | 纯 Go **ZIP/CBZ + 文件夹 (`os.Root`)** 扫描与直读；常驻池 `nitold-media-worker`（缩略图/WebP）；React Web（登录、书库缩略图墙、基础搜索含 `untag`/`new`、单/双页阅读器、云端进度同步、用户/组/库/Label Gate 管理界面） | **浏览器端到端跑通看图与权限隔离**：普通用户看不到 Gate/Deny 标签作品，`manager` 可在授权范围编辑标签并自动消除 `untag`，`admin` 全通行；两人进度/`new` 互不干扰 |
 | **M2：全格式 + 完整检索/分类 + 迁移** | 补齐 **RAR/CBR（solid `/scratch` 缓存）、7z/CB7、TAR(gz/zst)、PDF（Poppler 窗口渲染）**；长条 Webtoon 切片；完整搜索 DSL + 自动补全 + 静/动态分类 + 收藏/书签/笔记；Redis 共享热数据缓存接入；LANraragi 标签/分类导入工具 | 6 种格式 + `1200×60000` 长条真实渲染通过；LRR `backup.json` 干跑/幂等导入通过；翻页热图无逐页 PG 查询 |
-| **M3：JS 外部站点标签刮削插件** | `qi-plugin-runner` Deno sidecar（2–4 并发 + 批量 job + Dev 热重载）、Go Broker（SSRF + AES-256-GCM 凭据库）、TypeScript SDK（含 `readCoverThumb` + 二进制 `fetch`）、插件管理与 Dry-Run/Apply UI | 针对 `untag` 筛出的一批作品并发跑外部站点 JS 刮削插件并应用补丁；SSRF/超时/OOM/凭据隔离安全测试通过 |
+| **M3：JS 外部站点标签刮削插件** | `nitold-plugin-runner` Deno sidecar（2–4 并发 + 批量 job + Dev 热重载）、Go Broker（SSRF + AES-256-GCM 凭据库）、TypeScript SDK（含 `readCoverThumb` + 二进制 `fetch`）、插件管理与 Dry-Run/Apply UI | 针对 `untag` 筛出的一批作品并发跑外部站点 JS 刮削插件并应用补丁；SSRF/超时/OOM/凭据隔离安全测试通过 |
 | **M4：生产加固与体验增强** | 10 万归档 / 500 万标签压测与索引调优、备份/恢复与 KEK 轮换演练、Caddy HTTP/3 弱网实测、批量改标签 UI、重复检测 (`source_sha256`)、随机、Web 上传、手动重建缩略图、可选 OIDC | 输出可复现压测与故障恢复报告（PG/Redis 重启、worker OOM、磁盘满有界失败） |
 
 ---

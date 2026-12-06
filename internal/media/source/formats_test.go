@@ -23,9 +23,9 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/scratch"
-	"quic-image/internal/media/source"
+	"nitold/internal/media"
+	"nitold/internal/media/scratch"
+	"nitold/internal/media/source"
 )
 
 func tarFixture(t *testing.T, ext string) []byte {
@@ -318,7 +318,7 @@ type cancelDuringFill struct {
 }
 
 func (c cancelDuringFill) Err() error {
-	if members, _ := filepath.Glob(filepath.Join(c.scratch, ".qi-extract-*", "[0-9]*")); len(members) > 0 {
+	if members, _ := filepath.Glob(filepath.Join(c.scratch, ".nitold-extract-*", "[0-9]*")); len(members) > 0 {
 		c.cancel()
 	}
 	return c.Context.Err()

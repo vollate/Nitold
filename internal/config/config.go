@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"nitold/internal/origin"
+
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
@@ -23,6 +25,8 @@ type Config struct {
 	LibraryRoot, CacheDir, MediaEndpoint, NodeID string
 	CacheQuotaBytes                              int64
 	HTTPAddr, PublicBaseURL                      string
+	TLSCertFile, TLSKeyFile                      string
+	AllowedOrigins                               []string
 	CookieSecure                                 bool
 	DeploymentID                                 uuid.UUID
 	DatabaseURL, MigratorDatabaseURL, RedisURL   string
@@ -31,11 +35,14 @@ type Config struct {
 	Argon2                                       Argon2Params
 	AuthCacheTTL, RedisOpTimeout                 time.Duration
 
-	ScratchDir        string
-	ScratchQuotaBytes int64
-	PopplerBinDir     string // Empty means resolve Poppler commands on PATH.
-	JobWorkers        int
-	CursorKey         []byte
+	ScratchDir                             string
+	ScratchQuotaBytes                      int64
+	PopplerBinDir                          string // Empty means resolve Poppler commands on PATH.
+	JobWorkers                             int
+	CursorKey                              []byte
+	PluginsEnabled                         bool
+	PluginEndpoint, PluginsDevDir, DenoBin string
+	VaultKEK                               []byte
 }
 
 type Argon2Params struct {
@@ -61,7 +68,13 @@ func readSetting(key, fallback string, allowEmpty bool) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("read %s_FILE: %w", key, err)
 		}
-		v = strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
+		// A raw AES-256 key may itself end in CR/LF. Preserve an exact
+		// 32-byte KEK file; longer text secrets retain the mounted-file convention.
+		if key == "VAULT_KEK" && len(b) == sha256.Size {
+			v = string(b)
+		} else {
+			v = strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
+		}
 	case !direct:
 		return fallback, nil
 	}
@@ -79,8 +92,8 @@ func Load() (Config, error) {
 		k, def string
 		dst    *string
 	}{
-		{"QI_SCRATCH_DIR", filepath.Join(os.TempDir(), "qi-scratch"), &c.ScratchDir},
-		{"QI_CACHE_DIR", filepath.Join(os.TempDir(), "qi-cache"), &c.CacheDir}, {"QI_NODE_ID", "local", &c.NodeID},
+		{"NITOLD_SCRATCH_DIR", filepath.Join(os.TempDir(), "nitold-scratch"), &c.ScratchDir},
+		{"NITOLD_CACHE_DIR", filepath.Join(os.TempDir(), "nitold-cache"), &c.CacheDir}, {"NITOLD_NODE_ID", "local", &c.NodeID},
 		{"HTTP_ADDR", ":8080", &c.HTTPAddr}, {"PUBLIC_BASE_URL", "", &c.PublicBaseURL},
 		{"DATABASE_URL", "", &c.DatabaseURL}, {"REDIS_URL", "redis://localhost:6379/0", &c.RedisURL},
 	} {
@@ -89,37 +102,65 @@ func Load() (Config, error) {
 			return Config{}, err
 		}
 	}
-	if c.PopplerBinDir, err = readSetting("QI_POPPLER_BIN_DIR", "", true); err != nil {
+	if c.TLSCertFile, err = readSetting("TLS_CERT_FILE", "", true); err != nil {
 		return Config{}, err
 	}
-	if c.LibraryRoot, err = readSetting("QI_LIBRARY_ROOT", "", true); err != nil {
+	if c.TLSKeyFile, err = readSetting("TLS_KEY_FILE", "", true); err != nil {
+		return Config{}, err
+	}
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		return Config{}, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must both be set")
+	}
+	if c.PopplerBinDir, err = readSetting("NITOLD_POPPLER_BIN_DIR", "", true); err != nil {
+		return Config{}, err
+	}
+	if c.LibraryRoot, err = readSetting("NITOLD_LIBRARY_ROOT", "", true); err != nil {
 		return Config{}, err
 	}
 	if c.MediaEndpoint, err = readSetting("MEDIA_ENDPOINT", "", true); err != nil {
 		return Config{}, err
 	}
-	if c.MediaEndpoint != "" {
-		u, err := url.Parse(c.MediaEndpoint)
-		if err != nil || !strings.HasPrefix(c.MediaEndpoint, "unix:///") || u.Host != "" || u.Path == "/" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			return Config{}, errors.New("invalid MEDIA_ENDPOINT: expected unix:///path/to/socket")
+	if c.PluginEndpoint, err = readSetting("PLUGIN_ENDPOINT", "", true); err != nil {
+		return Config{}, err
+	}
+	for key, endpoint := range map[string]string{"MEDIA_ENDPOINT": c.MediaEndpoint, "PLUGIN_ENDPOINT": c.PluginEndpoint} {
+		if endpoint == "" {
+			continue
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil || !strings.HasPrefix(endpoint, "unix:///") || u.Host != "" || u.Path == "/" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return Config{}, fmt.Errorf("invalid %s: expected unix:///path/to/socket", key)
 		}
 	}
-	quota, err := positiveUint("QI_CACHE_QUOTA_BYTES", strconv.FormatInt(20<<30, 10), 63)
+	if c.PluginsDevDir, err = readSetting("NITOLD_PLUGINS_DEV_DIR", "", true); err != nil {
+		return Config{}, err
+	}
+	if c.DenoBin, err = setting("NITOLD_DENO_BIN", "deno"); err != nil {
+		return Config{}, err
+	}
+	enabled, err := setting("PLUGINS_ENABLED", "false")
+	if err != nil {
+		return Config{}, err
+	}
+	if c.PluginsEnabled, err = strconv.ParseBool(enabled); err != nil {
+		return Config{}, errors.New("invalid PLUGINS_ENABLED")
+	}
+	quota, err := positiveUint("NITOLD_CACHE_QUOTA_BYTES", strconv.FormatInt(20<<30, 10), 63)
 	if err != nil {
 		return Config{}, err
 	}
 	c.CacheQuotaBytes = int64(quota)
-	quota, err = positiveUint("QI_SCRATCH_QUOTA_BYTES", strconv.FormatInt(8<<30, 10), 63)
+	quota, err = positiveUint("NITOLD_SCRATCH_QUOTA_BYTES", strconv.FormatInt(8<<30, 10), 63)
 	if err != nil {
 		return Config{}, err
 	}
 	c.ScratchQuotaBytes = int64(quota)
-	workers, err := positiveUint("QI_JOB_WORKERS", "2", 8)
+	workers, err := positiveUint("NITOLD_JOB_WORKERS", "2", 8)
 	if err != nil {
 		return Config{}, err
 	}
 	if workers > 16 {
-		return Config{}, errors.New("invalid QI_JOB_WORKERS: expected 1..16")
+		return Config{}, errors.New("invalid NITOLD_JOB_WORKERS: expected 1..16")
 	}
 	c.JobWorkers = int(workers)
 	if c.DatabaseURL == "" {
@@ -135,6 +176,25 @@ func Load() (Config, error) {
 		u, err := url.Parse(c.PublicBaseURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return Config{}, errors.New("invalid PUBLIC_BASE_URL")
+		}
+	}
+	rawOrigins, err := readSetting("ALLOWED_ORIGINS", "", true)
+	if err != nil {
+		return Config{}, err
+	}
+	seen := make(map[string]bool)
+	for i, raw := range strings.Split(rawOrigins, ",") {
+		v := strings.Trim(raw, " ")
+		if v == "" {
+			continue
+		}
+		key, ok := origin.AllowedKey(v)
+		if !ok {
+			return Config{}, fmt.Errorf("invalid ALLOWED_ORIGINS entry %d: expected an exact http(s) origin", i+1)
+		}
+		if !seen[key] {
+			seen[key] = true
+			c.AllowedOrigins = append(c.AllowedOrigins, v)
 		}
 	}
 	secure, err := setting("COOKIE_SECURE", "true")
@@ -199,9 +259,25 @@ func Load() (Config, error) {
 	}
 	if key == "" {
 		slog.Warn("using development RATE_LIMIT_KEY; configure a secret in production")
-		key = "quic-image-local-development-only"
+		key = "nitold-local-development-only"
 	}
 	c.RateLimitKey = []byte(key)
+	kek, err := readSetting("VAULT_KEK", "", true)
+	if err != nil {
+		return Config{}, err
+	}
+	switch len(kek) {
+	case 0:
+		slog.Warn("deriving development VAULT_KEK; configure a separate secret in production")
+		mac := hmac.New(sha256.New, c.RateLimitKey)
+		mac.Write([]byte("nitold/vault-kek/v1"))
+		c.VaultKEK = mac.Sum(nil)
+	case 32:
+		c.VaultKEK = []byte(kek)
+	default:
+		sum := sha256.Sum256([]byte(kek))
+		c.VaultKEK = sum[:]
+	}
 	cursor, err := setting("CURSOR_KEY", "")
 	if err != nil {
 		return Config{}, err
@@ -209,7 +285,7 @@ func Load() (Config, error) {
 	if cursor == "" {
 		// Domain-separate the development fallback from rate limiter HMACs.
 		mac := hmac.New(sha256.New, c.RateLimitKey)
-		mac.Write([]byte("quic-image/cursor-key/v1"))
+		mac.Write([]byte("nitold/cursor-key/v1"))
 		c.CursorKey = mac.Sum(nil)
 	} else {
 		c.CursorKey = []byte(cursor)

@@ -37,8 +37,8 @@ FROM bindings-check AS builder
 RUN go mod download
 COPY migrations ./migrations
 COPY internal ./internal
-COPY cmd/qi-media-worker ./cmd/qi-media-worker
-RUN go build -mod=readonly -tags "libvips cgo" -trimpath -o /out/qi-media-worker ./cmd/qi-media-worker
+COPY cmd/nitold-media-worker ./cmd/nitold-media-worker
+RUN go build -mod=readonly -tags "libvips cgo" -trimpath -o /out/nitold-media-worker ./cmd/nitold-media-worker
 
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 # Poppler is a separate executable, never a libvips loader. No compiler or
@@ -46,10 +46,10 @@ FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff6
 RUN apt-get update && apt-get install -y --no-install-recommends \
     poppler-utils libglib2.0-0 libexpat1 zlib1g libjpeg62-turbo libpng16-16 \
     libwebp7 libwebpmux3 libwebpdemux2 libheif1 libexif12 liblcms2-2 && \
-    rm -rf /var/lib/apt/lists/* && install -d -o 10001 -g 10001 /cache /scratch /run/qi-media
+    rm -rf /var/lib/apt/lists/* && install -d -o 10001 -g 10001 /cache /scratch /run/nitold-media
 COPY --from=native /opt/vips/lib/libvips.so.* /opt/vips/lib/
-COPY --from=builder /out/qi-media-worker /usr/local/bin/qi-media-worker
+COPY --from=builder /out/nitold-media-worker /usr/local/bin/nitold-media-worker
 ENV LD_LIBRARY_PATH=/opt/vips/lib VIPS_CONCURRENCY=1
 USER 10001:10001
-ENTRYPOINT ["/usr/local/bin/qi-media-worker"]
+ENTRYPOINT ["/usr/local/bin/nitold-media-worker"]
 CMD ["supervise"]

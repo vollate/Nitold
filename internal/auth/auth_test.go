@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"quic-image/internal/config"
+	"nitold/internal/config"
 )
 
 // Independent OpenSSL ARGON2ID vector: password, salt 0123456789abcdef,
@@ -167,6 +167,24 @@ func TestOrigin(t *testing.T) {
 	}
 	if CheckOrigin("https://site.test", "") == nil {
 		t.Fatal("empty trusted URL")
+	}
+}
+
+func TestCheckAllowedOrigins(t *testing.T) {
+	const base = "https://public.test/app"
+	allowed := []string{"https://a.test", "http://localhost:8080"}
+	for _, origin := range []string{"https://PUBLIC.test:443", "https://a.test", "http://localhost:8080"} {
+		if err := CheckAllowedOrigins(origin, base, allowed); err != nil {
+			t.Fatal(origin, err)
+		}
+	}
+	if err := CheckAllowedOrigins("https://a.test", "", allowed); err != nil {
+		t.Fatal(err)
+	}
+	for _, origin := range []string{"", "null", "https://evil.test", "http://a.test", "https://a.test/", "https://a.test,https://evil.test"} {
+		if !errors.Is(CheckAllowedOrigins(origin, base, allowed), ErrCSRFInvalid) {
+			t.Fatalf("accepted %q", origin)
+		}
 	}
 }
 

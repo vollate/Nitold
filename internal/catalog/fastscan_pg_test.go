@@ -15,12 +15,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
-	"quic-image/internal/catalog"
-	"quic-image/internal/jobs/jobstest"
-	"quic-image/internal/media"
-	"quic-image/internal/media/source"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/catalog"
+	"nitold/internal/jobs/jobstest"
+	"nitold/internal/media"
+	"nitold/internal/media/source"
 )
 
 type failedProbe struct {

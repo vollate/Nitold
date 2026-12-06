@@ -20,8 +20,9 @@ try {
   const book = page.getByRole('link', { name: 'Read comic-a' })
   await book.waitFor()
   assert.equal(await page.getByRole('link', { name: 'Read folder-b' }).count(), 0)
-  // A new tab has the cookie but no token in sessionStorage. Real Origin and
-  // CSRF rotation must work before the reader can POST /open or PUT /progress.
+  // Simulate missing browser storage but a valid cookie. Real Origin and
+  // CSRF recovery must still work before the reader can POST /open or PUT /progress.
+  await page.evaluate(() => localStorage.removeItem('nitold.csrf_token'))
   const tab = await context.newPage()
   const rotated = tab.waitForResponse((r) => r.url().endsWith('/auth/csrf'))
   await tab.goto(new URL(await book.getAttribute('href'), origin).href)

@@ -1,5 +1,180 @@
 export type Role = 'admin' | 'manager' | 'user'
 export type ReadStatus = 'unread' | 'in_progress' | 'read'
+export type TLSStatus =
+  | { enabled: false }
+  | {
+      enabled: true
+      cert_file: string
+      key_file: string
+      subject: string
+      issuer: string
+      dns_names: string[]
+      ip_addresses: string[]
+      not_before: string
+      not_after: string
+      loaded_at: string
+      last_error: string
+    }
+type MetadataKey = 'title' | 'description' | 'sourceUrl' | 'coverPageNo'
+export interface PluginCapabilities {
+  http?: { domains: string[]; methods: ('GET' | 'HEAD' | 'POST')[] }
+  'archive.read'?: ('meta' | 'coverThumb' | 'imageHash')[]
+  'metadata.write'?: MetadataKey[]
+  'labels.write'?: { add: boolean; remove: boolean; namespaces: string[] }
+}
+export interface PluginManifest {
+  manifestVersion: 1
+  id: string
+  name: string
+  description?: string
+  version: string
+  sdkVersion: '^1.0.0'
+  entry: 'index.js'
+  types: ('metadata' | 'tagger' | 'hook' | 'script')[]
+  capabilities: PluginCapabilities
+  configSchema: Record<string, unknown>
+  secretsSchema: Record<string, unknown>
+  secretBindings: {
+    secret: string
+    origin: string
+    pathPrefix: string
+    inject:
+      { type: 'cookie' } | { type: 'header'; name: 'Authorization' | 'X-Api-Key'; prefix: string }
+  }[]
+  execution: { timeoutMs: number; maxHttpRequests: number }
+}
+export interface InstalledPlugin {
+  id: string
+  plugin_key: string
+  version: string
+  display_name: string
+  runtime: 'deno'
+  manifest: PluginManifest
+  source_sha256: string
+  package_sha256: string
+  installed_by: string | null
+  installed_at: string
+}
+export interface PluginInventory extends Items<InstalledPlugin> {
+  dev_items: { dev_dir_name: string; manifest: PluginManifest }[]
+  runtime: {
+    enabled: boolean
+    mode: 'local' | 'sidecar'
+    dev_dir_configured: boolean
+    deno_available: boolean
+  }
+}
+export type PluginInstall =
+  | { manifest: PluginManifest; entry_source: string; dev_dir_name?: never }
+  | { dev_dir_name: string; manifest?: never; entry_source?: never }
+export interface PluginBatchInput {
+  config_id: string
+  archive_ids: string[]
+  dry_run?: boolean
+}
+// Batch returns the newly inserted jobs row rather than the projected Jobs REST DTO.
+export interface PluginBatchJob extends Omit<
+  JobDTO,
+  'library_id' | 'archive_id' | 'result' | 'error_code' | 'finished_at'
+> {
+  kind: 'plugin.batch'
+  status: 'queued'
+  library_id: null
+  archive_id: null
+  requested_by: string
+  payload: Omit<PluginBatchInput, 'dry_run'> & { dry_run: boolean | null }
+  priority: number
+  run_after: string
+  lease_owner: null
+  lease_until: null
+  lease_token: number
+  dedupe_key: null
+  event_seq: number
+  result: null
+  error_code: null
+  finished_at: null
+}
+export interface RunnableConfig {
+  id: string
+  plugin_id: string
+  library_id: string | null
+  name: string
+  enabled: boolean
+}
+export interface PluginConfig extends RunnableConfig {
+  config: Record<string, unknown>
+  grants: PluginCapabilities
+  hook_events: ('archive.imported' | 'archive.metadataUpdated')[]
+  run_as_user_id: string | null
+  row_version: number
+  grant_version: number
+  credential_version: number
+  created_by: string | null
+  updated_at: string
+}
+export type ConfigCreate = Pick<PluginConfig, 'plugin_id' | 'name'> &
+  Partial<
+    Pick<
+      PluginConfig,
+      'enabled' | 'library_id' | 'config' | 'grants' | 'hook_events' | 'run_as_user_id'
+    >
+  >
+export type ConfigUpdate = Partial<Omit<ConfigCreate, 'plugin_id' | 'library_id'>> & {
+  row_version: number
+}
+export interface PluginSecretMeta {
+  secret_name: string
+  row_version: number
+  rotated_at: string
+  revoked_at: string | null
+}
+type PluginLabel = { namespace: string; value: string }
+interface PluginMetadata {
+  title?: string
+  description?: string | null
+  sourceUrl?: string | null
+  coverPageNo?: number | null
+}
+export interface PluginDiff {
+  before: PluginMetadata & { labels?: PluginLabel[] }
+  patch: PluginMetadata & { addLabels?: PluginLabel[]; removeLabels?: PluginLabel[] }
+}
+export interface PluginRun {
+  id: string
+  config_id: string
+  plugin_id: string
+  job_id: string
+  apply_job_id: string | null
+  archive_id: string
+  revision_id: string
+  requested_by: string
+  idempotency_key: string
+  apply_idempotency_key: string | null
+  config_version: number
+  grant_version: number
+  credential_version: number
+  metadata_version: number
+  labels_version: number
+  status: Exclude<JobStatus, 'queued'>
+  dry_run: boolean
+  apply_status: 'none' | 'preview' | 'applied' | 'rejected'
+  patch_diff: PluginDiff | null
+  applied_at: string | null
+  applied_by: string | null
+  audit_event_id: number | null
+  started_at: string
+  finished_at: string | null
+  cpu_ms: number | null
+  peak_memory_bytes: number | null
+  error_code: string | null
+}
+export interface SystemStatus {
+  http_addr: string
+  public_base_url: string
+  allowed_origins: string[]
+  cookie_secure: boolean
+  tls: TLSStatus
+}
 export interface User {
   id: string
   login: string

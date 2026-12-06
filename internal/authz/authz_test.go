@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/storage/pg"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -148,11 +148,11 @@ func TestSQLComposition(t *testing.T) {
 	}
 }
 
-// QI_AUTHZ_TEST_PG=1 runs against a throwaway Unix-socket-only cluster. No
+// NITOLD_AUTHZ_TEST_PG=1 runs against a throwaway Unix-socket-only cluster. No
 // developer DSN, container or existing service is used.
 func TestPostgresPolicy(t *testing.T) {
-	if os.Getenv("QI_AUTHZ_TEST_PG") != "1" {
-		t.Skip("set QI_AUTHZ_TEST_PG=1 to run with local PostgreSQL binaries")
+	if os.Getenv("NITOLD_AUTHZ_TEST_PG") != "1" {
+		t.Skip("set NITOLD_AUTHZ_TEST_PG=1 to run with local PostgreSQL binaries")
 	}
 	ctx := context.Background()
 	run := func(cmd string, args ...string) {

@@ -21,7 +21,7 @@ func (s *Scanner) ScanLibraryWithProgress(ctx context.Context, libraryID uuid.UU
 - Larger plans outlive the app process via PostgreSQL large objects referenced by `import_runs.report`. `Apply` unlinks them atomically on success; call `DiscardPreview` for an abandoned preview **before hard-deleting its library/source/run**. Back up large objects along with import tables if outstanding previews must survive restore.
 - `ApplyOptions{}` creates supported global categories disabled; `EnableCategories` opts in and `SkipCategories` omits category writes altogether. Unsupported queries, recursion and existing-name collisions produce `needs_review` mappings rather than modifying curated categories. An already-successful run returns its original summary without further writes.
 - `ReadOnlyRedisBackup` uses the DB selected by its URL. Supply a read-only source credential; after authentication/connection setup, the reader uses only SCAN and HMGET. Marshal the returned `Backup` to JSON to use the same preview path; do not accept untrusted connection URLs in public endpoints.
-- `internal/jobs/jobstest.Pool(t *testing.T) *pgxpool.Pool` is **test-only**. Queue/import PG tests use new socket-only local clusters as `qi_app`. Set `QI_M1_TEST_PG=1 QI_LRR_TEST_REDIS=1` to include the M1 PG suite and isolated Redis ACL test.
+- `internal/jobs/jobstest.Pool(t *testing.T) *pgxpool.Pool` is **test-only**. Queue/import PG tests use new socket-only local clusters as `qi_app`. Set `NITOLD_M1_TEST_PG=1 NITOLD_LRR_TEST_REDIS=1` to include the M1 PG suite and isolated Redis ACL test.
 
 ## Exact exported declarations
 

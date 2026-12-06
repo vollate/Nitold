@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"net/netip"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/cache"
+	"nitold/internal/auth"
+	"nitold/internal/cache"
 )
 
 type principalKey struct{}
@@ -18,9 +18,9 @@ func actor(r *http.Request) auth.Principal {
 
 func (a *API) cookieName() string {
 	if a.Config.CookieSecure {
-		return "__Host-qi_session"
+		return "__Host-nitold_session"
 	}
-	return "qi_session"
+	return "nitold_session"
 }
 
 func readMethod(r *http.Request) bool { return r.Method == "GET" || r.Method == "HEAD" }
@@ -65,7 +65,7 @@ func (a *API) authenticate(cacheReads bool) func(http.Handler) http.Handler {
 
 func (a *API) origin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(r.Header.Values("Origin")) != 1 || auth.CheckOrigin(r.Header.Get("Origin"), a.Config.PublicBaseURL) != nil {
+		if len(r.Header.Values("Origin")) != 1 || auth.CheckAllowedOrigins(r.Header.Get("Origin"), a.Config.PublicBaseURL, a.Config.AllowedOrigins) != nil {
 			failure(w, auth.ErrCSRFInvalid)
 			return
 		}

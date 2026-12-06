@@ -12,10 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"quic-image/internal/authz"
-	"quic-image/internal/catalog"
-	"quic-image/internal/catalog/readmodel"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/authz"
+	"nitold/internal/catalog"
+	"nitold/internal/catalog/readmodel"
+	"nitold/internal/storage/pg"
 )
 
 type Bookmark struct {

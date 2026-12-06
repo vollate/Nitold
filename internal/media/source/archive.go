@@ -8,8 +8,8 @@ import (
 	"io"
 	"os"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/scratch"
+	"nitold/internal/media"
+	"nitold/internal/media/scratch"
 )
 
 // PrefixSHA1 is LANraragi's legacy identifier (512000 decimal bytes, not 512 KiB).
@@ -107,7 +107,7 @@ func (o Opener) openArchive(ctx context.Context, root *os.Root, path string, for
 	// Without an application-wide store, keep bounded private scratch for the
 	// lifetime of this source. Never buffer an entire solid archive in RAM.
 	if a.store == nil {
-		a.temp, err = os.MkdirTemp("", "qi-source-")
+		a.temp, err = os.MkdirTemp("", "nitold-source-")
 		if err != nil {
 			return nil, err
 		}

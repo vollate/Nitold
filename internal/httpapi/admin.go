@@ -12,9 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/cache"
-	"quic-image/internal/catalog"
+	"nitold/internal/auth"
+	"nitold/internal/cache"
+	"nitold/internal/catalog"
 )
 
 // Explicit projections: never serialize a users row (it contains a password hash).
@@ -27,6 +27,8 @@ const targetCols = `t.id,t.library_id,t.label_id,l.normalized_key AS label_key,t
 const targetJoins = ` t LEFT JOIN qi.labels l ON l.id=t.label_id LEFT JOIN qi.namespaces n ON n.id=t.namespace_id ORDER BY t.id`
 
 func (a *API) adminRoutes(r chi.Router) {
+	r.Get("/system", a.system)
+	r.Post("/system/tls-reload", a.reloadTLS)
 	for route, stmt := range map[string]string{
 		"/users": usersSQL, "/groups": groupsSQL, "/libraries": libsSQL, "/labels": labelsSQL,
 		"/label-gates": "SELECT " + targetCols + " FROM qi.label_gates" + targetJoins,

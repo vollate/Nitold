@@ -6,8 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/catalog"
+	"nitold/internal/auth"
+	"nitold/internal/catalog"
 )
 
 type credentials struct {

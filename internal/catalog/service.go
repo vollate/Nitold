@@ -9,11 +9,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"quic-image/internal/authz"
-	"quic-image/internal/cache"
-	"quic-image/internal/catalog/readmodel"
-	"quic-image/internal/media"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/authz"
+	"nitold/internal/cache"
+	"nitold/internal/catalog/readmodel"
+	"nitold/internal/media"
+	"nitold/internal/storage/pg"
 )
 
 type Service struct {
@@ -156,7 +156,7 @@ func (s *Service) ResolveArchiveSource(ctx context.Context, p *authz.UserPolicy,
 func validText(s string, maxBytes int) bool {
 	return len(s) <= maxBytes && utf8.ValidString(s) && !strings.ContainsRune(s, '\x00')
 }
-func validatePatch(in UpdateArchiveInput, pageCount int) error {
+func ValidatePatch(in UpdateArchiveInput, pageCount int) error {
 	if in.Title != nil && (!validText(*in.Title, 8000) || NormalizeKey(*in.Title) == "" || utf8.RuneCountInString(*in.Title) > 2000 || utf8.RuneCountInString(NormalizeKey(*in.Title)) > 2000) {
 		return fmt.Errorf("%w: title", ErrInvalidInput)
 	}
@@ -196,26 +196,32 @@ func (s *Service) UpdateArchive(ctx context.Context, actorID uuid.UUID, policy *
 		if !p.HasLibraryManage(lib) || !policy.HasLibraryManage(lib) {
 			return s.forbidden
 		}
-		if err := validatePatch(in, count); err != nil {
-			return err
-		}
-		if in.Title != nil || in.Description != nil || in.SourceURL != nil || in.CoverPageNo != nil {
-			var sort *string
-			if in.Title != nil {
-				v := NormalizeKey(*in.Title)
-				sort = &v
-			}
-			_, err := tx.Exec(ctx, `UPDATE qi.archives SET title=coalesce($2,title),title_sort=coalesce($3,title_sort),description=coalesce($4,description),source_url=nullif(coalesce($5,source_url),''),cover_page_no=coalesce($6,cover_page_no),metadata_version=metadata_version+1,updated_at=now() WHERE id=$1`, id, in.Title, sort, in.Description, in.SourceURL, in.CoverPageNo)
-			if err != nil {
-				return err
-			}
-		}
-		if err := applyLabelChanges(ctx, tx, &actorID, []uuid.UUID{id}, in.AddLabels, in.RemoveLabels, "manual"); err != nil {
+		if err := s.PatchArchive(ctx, tx, actorID, id, in, count, false, "manual"); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO qi.audit_events(actor_user_id,library_id,action,object_type,object_id,outcome) VALUES($1,$2,'archive.update','archive',$3,'allowed')`, actorID, lib, id.String())
 		return err
 	})
+}
+
+// PatchArchive updates an already locked and authorized archive in the caller's transaction.
+// This lets plugin apply commit its optimistic version checks, patch and audit atomically.
+func (s *Service) PatchArchive(ctx context.Context, tx pgx.Tx, actorID, id uuid.UUID, in UpdateArchiveInput, count int, clearCover bool, source string) error {
+	if err := ValidatePatch(in, count); err != nil {
+		return err
+	}
+	if in.Title != nil || in.Description != nil || in.SourceURL != nil || in.CoverPageNo != nil || clearCover {
+		var sort *string
+		if in.Title != nil {
+			v := NormalizeKey(*in.Title)
+			sort = &v
+		}
+		_, err := tx.Exec(ctx, `UPDATE qi.archives SET title=coalesce($2,title),title_sort=coalesce($3,title_sort),description=coalesce($4,description),source_url=nullif(coalesce($5,source_url),''),cover_page_no=case when $7 then null else coalesce($6,cover_page_no) end,metadata_version=metadata_version+1,updated_at=now() WHERE id=$1`, id, in.Title, sort, in.Description, in.SourceURL, in.CoverPageNo, clearCover)
+		if err != nil {
+			return err
+		}
+	}
+	return applyLabelChanges(ctx, tx, &actorID, []uuid.UUID{id}, in.AddLabels, in.RemoveLabels, source)
 }
 
 // BatchUpdateLabels authorizes the entire selection before changing any label:

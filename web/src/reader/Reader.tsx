@@ -5,9 +5,12 @@ import type { ArchiveDetail, Open, Preferences } from '../api/types'
 import { formatApiError, useI18n, type MessageKey } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
 import { lookahead, spread } from './pages'
+import { catalogQueue, inQueueNext, resolveNextArchive, type NextTarget } from './nextArchive'
 import { ProgressWriter } from './sync'
 import { readerSettings, type ReaderPreferences, type ReaderSettings } from './preferences'
 import Drawer from './Drawer'
+import OverviewDialog from '../overview/OverviewDialog'
+import { catalogBack, requestedPage, returnTarget } from '../overview/pages'
 
 import Webtoon, { type StripHandle } from './Webtoon'
 type Session = { a: ArchiveDetail; open: Open; prefs?: Preferences; prefsError?: unknown }
@@ -17,6 +20,27 @@ const saveLabels = {
   saved: 'reader.saved',
   error: 'common.retry',
 } as const
+
+function useReaderExit() {
+  const { state } = useLocation()
+  const back = catalogBack(state?.back)
+  const from = returnTarget(state?.from)
+  return {
+    back,
+    from,
+    options: { replace: !from, state: from ? { back, queue: state?.queue } : undefined },
+  }
+}
+
+function ReturnLink() {
+  const { from, back, options } = useReaderExit()
+  const { t } = useI18n()
+  return (
+    <Link to={from ?? back} {...options} className="button">
+      ← {t(from ? 'browser.overview' : 'reader.library')}
+    </Link>
+  )
+}
 
 export default function Reader({
   id,
@@ -34,24 +58,24 @@ export default function Reader({
     setSession(undefined)
     setError(null)
     async function load() {
-      const open = await api.open(id)
-      if (!live) return
-      const a = await api.detail(id)
+      let prefsError: unknown
+      const capturePrefsError = (e: unknown) => {
+        prefsError = e
+        return undefined
+      }
+      const [open, a, prefs] = await Promise.all([
+        api.open(id),
+        api.detail(id),
+        // Flush pending saves before reading the cloud snapshot, not before opening the work.
+        preferences
+          .flush()
+          .catch(capturePrefsError)
+          .then(() => api.getPreferences())
+          .catch(capturePrefsError),
+      ])
       if (a.active_revision_id !== open.revision_id) {
         if (live) setError('reader.revisionChanged')
         return
-      }
-      let prefs: Preferences | undefined, prefsError: unknown
-      // An immediately reopened reader must not restore an older cloud snapshot.
-      try {
-        await preferences.flush()
-      } catch (e) {
-        prefsError = e
-      }
-      try {
-        prefs = await api.getPreferences()
-      } catch (e) {
-        prefsError = e
       }
       if (live) setSession({ open, a, prefs, prefsError })
     }
@@ -63,17 +87,17 @@ export default function Reader({
     }
   }, [id, epoch, preferences])
   const restart = useCallback(() => reload((n) => n + 1), [])
-  if (error)
-    return (
-      <main className="shell">
-        <Link to="/">← {t('reader.library')}</Link>
-        <ErrorBox error={error} retry={restart} />
-      </main>
-    )
-  return session ? (
+  return session && !error ? (
     <Viewport key={epoch} initial={session} preferences={preferences} restart={restart} />
   ) : (
-    <Loading>{t('reader.restoring')}</Loading>
+    <main className="shell">
+      <ReturnLink />
+      {error ? (
+        <ErrorBox error={error} retry={restart} />
+      ) : (
+        <Loading>{t('reader.restoring')}</Loading>
+      )}
+    </main>
   )
 }
 function Viewport({
@@ -86,8 +110,11 @@ function Viewport({
   restart: () => void
 }) {
   const { t } = useI18n()
+  const loc = useLocation()
+  const { from, back, options } = useReaderExit()
+  const [jump] = useState(() => requestedPage(loc.search, initial.a.page_count))
   const [a, setArchive] = useState(initial.a),
-    [page, setPage] = useState(initial.open.current_page || 1),
+    [page, setPage] = useState(jump ?? (initial.open.current_page || 1)),
     [status, setStatus] = useState(initial.open.read_status)
   const [settings, setSettings] = useState(
     () => preferences.pending ?? readerSettings(initial.prefs?.reader_settings),
@@ -98,7 +125,8 @@ function Viewport({
   const [saveState, setSaveState] = useState<keyof typeof saveLabels>(
       preferences.pending ? 'error' : 'idle',
     ),
-    [info, setInfo] = useState(false)
+    [dialog, setDialog] = useState<'info' | 'overview' | null>(null),
+    [chromeHidden, setChromeHidden] = useState(false)
   const [sync, setSync] = useState<
       Extract<MessageKey, `reader.sync.${string}`> | { error: unknown }
     >('reader.sync.restored'),
@@ -110,10 +138,7 @@ function Viewport({
     strip = useRef<StripHandle>(null)
   const mounted = useRef(true),
     stage = useRef<HTMLDivElement>(null),
-    loc = useLocation(),
     nav = useNavigate()
-  const back =
-    typeof loc.state?.back === 'string' && loc.state.back.startsWith('/?') ? loc.state.back : '/'
   const id = a.id,
     rid = initial.open.revision_id,
     total = a.page_count
@@ -144,6 +169,19 @@ function Viewport({
       ),
   )
   useEffect(() => {
+    const params = new URLSearchParams(loc.search)
+    if (jump === null || !params.has('page')) return
+    if (jump !== initial.open.current_page) {
+      setSync('reader.sync.waiting')
+      writer.turn(jump)
+    }
+    params.delete('page')
+    nav(
+      { pathname: loc.pathname, search: params.toString(), hash: loc.hash },
+      { replace: true, state: loc.state },
+    )
+  }, [writer, jump, initial.open.current_page, nav, loc])
+  useEffect(() => {
     mounted.current = true
     const flush = () => {
       void writer.flush(true).catch(() => {})
@@ -158,6 +196,80 @@ function Viewport({
   const pages = spread(page, total, double, offset),
     first = pages[0],
     last = pages[pages.length - 1]
+  const [initialQueue] = useState(() => catalogQueue(loc.state?.queue))
+  // undefined = not resolved; null = confirmed end of list.
+  const [nextTarget, setNextTarget] = useState<NextTarget | null | undefined>(
+    () => inQueueNext(initialQueue, id) ?? undefined,
+  )
+  const [endNotice, setEndNotice] = useState(false)
+  const [navigating, setNavigating] = useState(false),
+    navigatingRef = useRef(false)
+  const pending = useRef<{
+    controller: AbortController
+    result: Promise<NextTarget | null>
+  } | null>(null)
+  const lookup = useCallback(() => {
+    if (pending.current) return pending.current.result
+    const controller = new AbortController()
+    const result = resolveNextArchive({
+      currentId: id,
+      libraryId: a.library_id,
+      back,
+      queue: initialQueue,
+      fetchArchives: api.archives,
+      fetchCategoryArchives: api.listCategoryArchives,
+      signal: controller.signal,
+    })
+      .then((target) => {
+        controller.signal.throwIfAborted()
+        setNextTarget(target)
+        return target
+      })
+      .finally(() => {
+        if (pending.current?.controller === controller) pending.current = null
+      })
+    pending.current = { controller, result }
+    return result
+  }, [id, a.library_id, back, initialQueue])
+  const nearEnd = last >= Math.max(1, total - 1)
+  useEffect(() => {
+    if (nearEnd && nextTarget === undefined) void lookup().catch(() => {}) // retry on explicit advance
+    return () => {
+      pending.current?.controller.abort()
+      pending.current = null
+    }
+  }, [nearEnd, nextTarget, lookup])
+  useEffect(() => {
+    if (last !== total) setEndNotice(false)
+  }, [last, total])
+  async function goNextArchive() {
+    if (busy || navigatingRef.current) return
+    navigatingRef.current = true
+    setNavigating(true)
+    try {
+      const target = nextTarget === undefined ? await lookup() : nextTarget
+      if (!mounted.current) return
+      if (!target) {
+        setEndNotice(true)
+        return
+      }
+      if (page < total) writer.turn(total)
+      await writer.flush(true).catch(() => {})
+      if (mounted.current)
+        nav('/read/' + encodeURIComponent(target.next.id), {
+          state: { back: target.back, queue: target.queue },
+        })
+    } catch (e) {
+      if (mounted.current && !(e instanceof DOMException && e.name === 'AbortError')) setError(e)
+    } finally {
+      navigatingRef.current = false
+      if (mounted.current) setNavigating(false)
+    }
+  }
+  const nextTitle =
+    last === total && nextTarget
+      ? t('reader.nextArchiveTitle', { title: nextTarget.next.title })
+      : undefined
   useEffect(() => {
     if (mode === 'webtoon') return
     stage.current?.scrollTo(0, 0)
@@ -172,7 +284,7 @@ function Viewport({
     }
   }, [first, last, total, id, rid, preset, mode])
   function turn(n: number, scroll = true) {
-    if (busy || n < 1 || n > total) return
+    if (busy || navigatingRef.current || n < 1 || n > total) return
     if (scroll) strip.current?.jump(n)
     if (page === n) return
     setPage(n)
@@ -182,6 +294,7 @@ function Viewport({
   function move(forward: boolean) {
     if (forward) {
       if (last < total) turn(last + 1)
+      else if (last === total) void goNextArchive()
     } else if (first > 1) turn(spread(first - 1, total, double, offset)[0])
   }
   async function fullscreen() {
@@ -202,13 +315,19 @@ function Viewport({
           e.target.closest('input,textarea,select,[contenteditable=true]'))
       )
         return
-      if (info) {
+      if (dialog === 'info') {
         if (e.key.toLowerCase() === 'i') {
           e.preventDefault()
-          setInfo(false)
+          setDialog(null)
         }
         return
       }
+      if (e.key.toLowerCase() === 'o') {
+        e.preventDefault()
+        if (!e.repeat) setDialog((open) => (open === 'overview' ? null : 'overview'))
+        return
+      }
+      if (dialog === 'overview') return
       switch (e.key.toLowerCase()) {
         case 'arrowleft':
         case 'a':
@@ -226,10 +345,11 @@ function Viewport({
           void fullscreen()
           break
         case 'i':
-          setInfo(true)
+          setDialog('info')
           break
         case 'escape':
-          nav(back, { replace: true })
+          if (chromeHidden) setChromeHidden(false)
+          else nav(from ?? back, options)
           break
         default:
           return
@@ -270,19 +390,23 @@ function Viewport({
     }
   }
   return (
-    <main className="reader">
+    <main className="reader" data-immersive={chromeHidden}>
       <header className="reader-head">
-        <Link to={back} replace className="button">
-          ← {t('reader.library')}
-        </Link>
+        <ReturnLink />
         <div className="reader-title">
-          <div className="eyebrow">{t('reader.kicker')}</div>
           <h1>{a.title}</h1>
         </div>
         <button title={t('reader.fullscreenTitle')} onClick={fullscreen}>
           {t('reader.fullscreen')}
         </button>
-        <button title={t('reader.infoTitle')} onClick={() => setInfo(true)}>
+        <button
+          title={t('reader.overviewTitle')}
+          aria-label={t('reader.overviewTitle')}
+          onClick={() => setDialog('overview')}
+        >
+          <span aria-hidden="true">⊞</span> {t('browser.overview')}
+        </button>
+        <button title={t('reader.infoTitle')} onClick={() => setDialog('info')}>
           {t('reader.info')}
         </button>
       </header>
@@ -335,13 +459,45 @@ function Viewport({
           {t(status === 'read' ? 'reader.markUnread' : 'reader.markRead')}
         </button>
       </div>
-      <div className="canvas">
+      <div
+        className="canvas"
+        onClick={(e) => {
+          if (
+            e.target instanceof Element &&
+            !e.target.closest('button,a,input,select,textarea,[role="button"]')
+          )
+            setChromeHidden((hidden) => !hidden)
+        }}
+        onPointerMove={(e) => {
+          // Reveal controls at either edge without cancelling a second click in the center.
+          if (
+            chromeHidden &&
+            e.pointerType === 'mouse' &&
+            (e.movementX || e.movementY) &&
+            (e.clientY < 64 || e.clientY > innerHeight - 64)
+          )
+            setChromeHidden(false)
+        }}
+      >
+        <button
+          className="chrome-toggle"
+          aria-pressed={chromeHidden}
+          onClick={() => setChromeHidden((hidden) => !hidden)}
+        >
+          {t('reader.immersive')}
+        </button>
         {mode === 'webtoon' ? (
           <Webtoon
             archive={a}
             preset={preset}
             handle={strip}
             initialPage={page}
+            back={back}
+            nextArchive={
+              nextTarget
+                ? { title: nextTarget.next.title, open: goNextArchive, busy: busy || navigating }
+                : undefined
+            }
             fit={fit}
             onPage={(n) => turn(n, false)}
           />
@@ -409,11 +565,17 @@ function Viewport({
             {first}
             {last !== first ? '–' + last : ''} / {total}
           </b>
-          <button disabled={busy || last === total} onClick={() => move(true)}>
-            {t('common.next')}
+          <button
+            disabled={busy || navigating || (last === total && nextTarget === null)}
+            title={nextTitle}
+            aria-label={nextTitle}
+            onClick={() => move(true)}
+          >
+            {nextTitle ? t('reader.nextArchive') + ' →' : t('common.next')}
           </button>
         </div>
         <div role="status" className="sync">
+          {last === total && endNotice && <span>{t('reader.endOfList')} · </span>}
           {typeof sync === 'string' ? t(sync) : formatApiError(sync.error, t)}{' '}
           {typeof sync !== 'string' && (
             <button onClick={() => void writer.flush().catch(() => {})}>
@@ -422,8 +584,24 @@ function Viewport({
           )}
         </div>
       </footer>
-      {info && (
-        <Drawer page={page} jump={turn} a={a} update={setArchive} close={() => setInfo(false)} />
+      {dialog === 'overview' && (
+        <OverviewDialog
+          a={a}
+          update={setArchive}
+          page={page}
+          turn={turn}
+          close={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'info' && (
+        <Drawer
+          page={page}
+          jump={turn}
+          a={a}
+          update={setArchive}
+          openOverview={() => setDialog('overview')}
+          close={() => setDialog(null)}
+        />
       )}
     </main>
   )

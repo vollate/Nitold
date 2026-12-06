@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-11-29T13:40:00.000Z" agent="Quic-Image Architecture v3" version="24.7.17" pages="4">
+<mxfile host="app.diagrams.net" modified="2026-11-29T13:40:00.000Z" agent="Nitold Architecture v3" version="24.7.17" pages="4">
   <diagram id="page-system" name="1-程序架构图 (System v3)">
     <mxGraphModel dx="1680" dy="1000" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1680" pageHeight="960" math="0" shadow="0">
       <root>
@@ -6,12 +6,12 @@
         <mxCell id="1" parent="0" />
 
         <!-- Title -->
-        <mxCell id="s-title" value="Quic-Image 程序与部署架构（v3 定稿：三层角色 + 进程内Auth缓存 + 共享Redis + 纯Go直读/常驻Worker池）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1a365d;strokeColor=#0f2544;fontColor=#ffffff;fontSize=15;fontStyle=1;" vertex="1" parent="1">
+        <mxCell id="s-title" value="Nitold 程序与部署架构（v3 定稿：三层角色 + 进程内Auth缓存 + 共享Redis + 纯Go直读/常驻Worker池）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1a365d;strokeColor=#0f2544;fontColor=#ffffff;fontSize=15;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="30" y="15" width="1620" height="44" as="geometry" />
         </mxCell>
 
         <!-- Row 1: Client, Edge, Design Highlights -->
-        <mxCell id="s-browser" value="&lt;b&gt;Browser / React SPA&lt;/b&gt;&lt;br&gt;React + TS + Vite (embed.FS)&lt;br&gt;TanStack Query / Virtual&lt;br&gt;Web Reader (单/双页, RTL/LTR, Webtoon Tile)&lt;br&gt;Cookie: __Host-qi_session + CSRF" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;align=left;spacingLeft=10;" vertex="1" parent="1">
+        <mxCell id="s-browser" value="&lt;b&gt;Browser / React SPA&lt;/b&gt;&lt;br&gt;React + TS + Vite (embed.FS)&lt;br&gt;TanStack Query / Virtual&lt;br&gt;Web Reader (单/双页, RTL/LTR, Webtoon Tile)&lt;br&gt;Cookie: __Host-nitold_session + CSRF" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;align=left;spacingLeft=10;" vertex="1" parent="1">
           <mxGeometry x="30" y="80" width="340" height="110" as="geometry" />
         </mxCell>
 
@@ -19,12 +19,12 @@
           <mxGeometry x="440" y="80" width="320" height="110" as="geometry" />
         </mxCell>
 
-        <mxCell id="s-highlights" value="&lt;b&gt;✓ v3 架构核心优化要点&lt;/b&gt;&lt;br&gt;• &lt;b&gt;权限极简清晰&lt;/b&gt;：user(只读) / manager(可看可管) / admin(全控制)，去掉位掩码与 quarantine；新增全局 &lt;b&gt;untag&lt;/b&gt; 系统标签&lt;br&gt;• &lt;b&gt;媒体高并发分层&lt;/b&gt;：纯 Go 6 格式在 App 进程高并发直读；仅 libvips(vipsgen)/Poppler 放 qi-media-worker &lt;b&gt;常驻 2–4 进程池&lt;/b&gt;&lt;br&gt;• &lt;b&gt;缓存各司其职&lt;/b&gt;：Session/ACL 放 Go 进程内缓存(60s+同步失效)；单 Redis 专放跨用户共享热数据与限流；JS 插件专注外站刮削" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e6fffa;strokeColor=#2c7a7b;strokeWidth=2;fontColor=#1d4044;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="1">
+        <mxCell id="s-highlights" value="&lt;b&gt;✓ v3 架构核心优化要点&lt;/b&gt;&lt;br&gt;• &lt;b&gt;权限极简清晰&lt;/b&gt;：user(只读) / manager(可看可管) / admin(全控制)，去掉位掩码与 quarantine；新增全局 &lt;b&gt;untag&lt;/b&gt; 系统标签&lt;br&gt;• &lt;b&gt;媒体高并发分层&lt;/b&gt;：纯 Go 6 格式在 App 进程高并发直读；仅 libvips(vipsgen)/Poppler 放 nitold-media-worker &lt;b&gt;常驻 2–4 进程池&lt;/b&gt;&lt;br&gt;• &lt;b&gt;缓存各司其职&lt;/b&gt;：Session/ACL 放 Go 进程内缓存(60s+同步失效)；单 Redis 专放跨用户共享热数据与限流；JS 插件专注外站刮削" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e6fffa;strokeColor=#2c7a7b;strokeWidth=2;fontColor=#1d4044;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="1">
           <mxGeometry x="820" y="80" width="830" height="110" as="geometry" />
         </mxCell>
 
         <!-- Row 2 Left: Go Modular Monolith -->
-        <mxCell id="s-go-app" value="Go App / Coordinator / Broker (cmd/quic-image, uid 10001, read_only, 1 GiB)" style="swimlane;whiteSpace=wrap;html=1;startSize=34;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;fontStyle=1;rounded=1;" vertex="1" parent="1">
+        <mxCell id="s-go-app" value="Go App / Coordinator / Broker (cmd/nitold, uid 10001, read_only, 1 GiB)" style="swimlane;whiteSpace=wrap;html=1;startSize=34;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;fontStyle=1;rounded=1;" vertex="1" parent="1">
           <mxGeometry x="30" y="220" width="1040" height="390" as="geometry" />
         </mxCell>
 
@@ -65,7 +65,7 @@
         </mxCell>
 
         <!-- Row 2 Right: Isolated Sidecars -->
-        <mxCell id="s-media-worker" value="qi-media-worker (network_mode: none, read_only, 1.5 GiB, 2 CPU, 256 PID)" style="swimlane;whiteSpace=wrap;html=1;startSize=34;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;rounded=1;" vertex="1" parent="1">
+        <mxCell id="s-media-worker" value="nitold-media-worker (network_mode: none, read_only, 1.5 GiB, 2 CPU, 256 PID)" style="swimlane;whiteSpace=wrap;html=1;startSize=34;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;rounded=1;" vertex="1" parent="1">
           <mxGeometry x="1130" y="220" width="520" height="190" as="geometry" />
         </mxCell>
 
@@ -73,11 +73,11 @@
           <mxGeometry x="15" y="46" width="490" height="130" as="geometry" />
         </mxCell>
 
-        <mxCell id="s-plugin-runner" value="qi-plugin-runner (--profile plugins, network_mode: none, 512 MiB, 128 PID)" style="swimlane;whiteSpace=wrap;html=1;startSize=34;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;rounded=1;" vertex="1" parent="1">
+        <mxCell id="s-plugin-runner" value="nitold-plugin-runner (--profile plugins, network_mode: none, 512 MiB, 128 PID)" style="swimlane;whiteSpace=wrap;html=1;startSize=34;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;rounded=1;" vertex="1" parent="1">
           <mxGeometry x="1130" y="430" width="520" height="180" as="geometry" />
         </mxCell>
 
-        <mxCell id="s-pr-inner" value="&lt;b&gt;Trusted Launcher → 2–4 并发零权限 Deno 沙箱（专注外站标签刮削）&lt;/b&gt;&lt;br&gt;• 启动参数：--no-remote --no-npm --cached-only（零 --allow-* 标志）&lt;br&gt;• 仅运行自包含单 ESM index.js + 全局只读 quic SDK；支持本地 Dev 热重载模式&lt;br&gt;• 4-byte Length-Prefixed JSON-RPC over stdio → Unix socket → Go Broker&lt;br&gt;• 无 DB / Redis / KEK / /library / /cache 挂载，仅 32 MiB tmpfs" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#d79b00;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="s-plugin-runner">
+        <mxCell id="s-pr-inner" value="&lt;b&gt;Trusted Launcher → 2–4 并发零权限 Deno 沙箱（专注外站标签刮削）&lt;/b&gt;&lt;br&gt;• 启动参数：--no-remote --no-npm --cached-only（零 --allow-* 标志）&lt;br&gt;• 仅运行自包含单 ESM index.js + 全局只读 nitold SDK；支持本地 Dev 热重载模式&lt;br&gt;• 4-byte Length-Prefixed JSON-RPC over stdio → Unix socket → Go Broker&lt;br&gt;• 无 DB / Redis / KEK / /library / /cache 挂载，仅 32 MiB tmpfs" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#d79b00;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="s-plugin-runner">
           <mxGeometry x="15" y="46" width="490" height="120" as="geometry" />
         </mxCell>
 
@@ -94,7 +94,7 @@
           <mxGeometry x="580" y="660" width="490" height="270" as="geometry" />
         </mxCell>
 
-        <mxCell id="s-redis-inner" value="&lt;b&gt;前缀&lt;/b&gt;：qi:v3:&amp;lt;deployment&amp;gt;:（全数据 Key 必带 TTL，value ≤ 64 KiB）&lt;br&gt;&lt;b&gt;跨用户共享热数据（高命中率，授权通过后读取）&lt;/b&gt;：&lt;br&gt;• manifest:&amp;lt;rid&amp;gt;:&amp;lt;sha&amp;gt;:c:&amp;lt;chunk&amp;gt;（不可变页/tile清单，TTL 3600s）&lt;br&gt;• arc:&amp;lt;aid&amp;gt;:m:&amp;lt;meta_ver&amp;gt;（作品公开元数据 DTO，TTL 300s）&lt;br&gt;• artifact:&amp;lt;node&amp;gt;:&amp;lt;recipe_hash&amp;gt;（本地磁盘衍生图索引，TTL 3600s）&lt;br&gt;• labels:dict（标签字典缓存，TTL 300s）&lt;br&gt;&lt;b&gt;协调与限流&lt;/b&gt;：fill: 防击穿锁(5s)、rl: Lua 令牌桶、conc:plugin: 并发锁、pub:authz / pub:job:&amp;lt;id&amp;gt;&lt;br&gt;&lt;b&gt;不存&lt;/b&gt;：Session/按用户搜索页、原图二进制、PDF、Secret、持久队列" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="s-redis">
+        <mxCell id="s-redis-inner" value="&lt;b&gt;前缀&lt;/b&gt;：nitold:v3:&amp;lt;deployment&amp;gt;:（全数据 Key 必带 TTL，value ≤ 64 KiB）&lt;br&gt;&lt;b&gt;跨用户共享热数据（高命中率，授权通过后读取）&lt;/b&gt;：&lt;br&gt;• manifest:&amp;lt;rid&amp;gt;:&amp;lt;sha&amp;gt;:c:&amp;lt;chunk&amp;gt;（不可变页/tile清单，TTL 3600s）&lt;br&gt;• arc:&amp;lt;aid&amp;gt;:m:&amp;lt;meta_ver&amp;gt;（作品公开元数据 DTO，TTL 300s）&lt;br&gt;• artifact:&amp;lt;node&amp;gt;:&amp;lt;recipe_hash&amp;gt;（本地磁盘衍生图索引，TTL 3600s）&lt;br&gt;• labels:dict（标签字典缓存，TTL 300s）&lt;br&gt;&lt;b&gt;协调与限流&lt;/b&gt;：fill: 防击穿锁(5s)、rl: Lua 令牌桶、conc:plugin: 并发锁、pub:authz / pub:job:&amp;lt;id&amp;gt;&lt;br&gt;&lt;b&gt;不存&lt;/b&gt;：Session/按用户搜索页、原图二进制、PDF、Secret、持久队列" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="s-redis">
           <mxGeometry x="15" y="46" width="460" height="210" as="geometry" />
         </mxCell>
 
@@ -102,7 +102,7 @@
           <mxGeometry x="1130" y="660" width="520" height="270" as="geometry" />
         </mxCell>
 
-        <mxCell id="s-storage-inner" value="&lt;b&gt;/library (:ro)&lt;/b&gt;：原始漫画包 / PDF / 文件夹（只读挂给 App 与 qi-media-worker，永不修改或删除）&lt;br&gt;&lt;b&gt;/cache (derivatives, 20 GiB 配额)&lt;/b&gt;：&lt;br&gt;• /cache/recipes/&amp;lt;h&amp;gt;.json &amp;amp; /cache/blobs/&amp;lt;sha256&amp;gt;.&amp;lt;ext&amp;gt;（App 读、media-worker 写）&lt;br&gt;&lt;b&gt;/scratch (8 GiB 配额)&lt;/b&gt;：solid RAR/7z 与压缩 TAR 解压缓存（LRU 淘汰）&lt;br&gt;&lt;b&gt;IPC Volumes&lt;/b&gt;：media-ipc (/run/qi-media/media.sock), plugin-ipc (/run/qi-plugin/plugin.sock)&lt;br&gt;&lt;b&gt;/run/secrets/*&lt;/b&gt;：pg_app_url, redis_app_url, redis.conf, redis_users.acl, &lt;b&gt;vault_kek&lt;/b&gt; (独立备份)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="s-storage">
+        <mxCell id="s-storage-inner" value="&lt;b&gt;/library (:ro)&lt;/b&gt;：原始漫画包 / PDF / 文件夹（只读挂给 App 与 nitold-media-worker，永不修改或删除）&lt;br&gt;&lt;b&gt;/cache (derivatives, 20 GiB 配额)&lt;/b&gt;：&lt;br&gt;• /cache/recipes/&amp;lt;h&amp;gt;.json &amp;amp; /cache/blobs/&amp;lt;sha256&amp;gt;.&amp;lt;ext&amp;gt;（App 读、media-worker 写）&lt;br&gt;&lt;b&gt;/scratch (8 GiB 配额)&lt;/b&gt;：solid RAR/7z 与压缩 TAR 解压缓存（LRU 淘汰）&lt;br&gt;&lt;b&gt;IPC Volumes&lt;/b&gt;：media-ipc (/run/nitold-media/media.sock), plugin-ipc (/run/nitold-plugin/plugin.sock)&lt;br&gt;&lt;b&gt;/run/secrets/*&lt;/b&gt;：pg_app_url, redis_app_url, redis.conf, redis_users.acl, &lt;b&gt;vault_kek&lt;/b&gt; (独立备份)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="s-storage">
           <mxGeometry x="15" y="46" width="490" height="210" as="geometry" />
         </mxCell>
 
@@ -167,7 +167,7 @@
         <mxCell id="1" parent="0" />
 
         <!-- Title -->
-        <mxCell id="a-title" value="Quic-Image 权限架构（v3 定稿：三层角色 + Library/Label 范围 + untag 联动 + FORCE RLS）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1a365d;strokeColor=#0f2544;fontColor=#ffffff;fontSize=15;fontStyle=1;" vertex="1" parent="1">
+        <mxCell id="a-title" value="Nitold 权限架构（v3 定稿：三层角色 + Library/Label 范围 + untag 联动 + FORCE RLS）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1a365d;strokeColor=#0f2544;fontColor=#ffffff;fontSize=15;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="30" y="15" width="1620" height="44" as="geometry" />
         </mxCell>
 
@@ -176,7 +176,7 @@
           <mxGeometry x="30" y="80" width="460" height="840" as="geometry" />
         </mxCell>
 
-        <mxCell id="a-authn" value="&lt;b&gt;认证与会话 (Authentication &amp;amp; Sessions)&lt;/b&gt;&lt;br&gt;• 默认 Invite-only，无匿名浏览、无开放注册&lt;br&gt;• 密码：Argon2id PHC (64MiB/t=3/p=1) + PG login_backoffs&lt;br&gt;• Cookie：__Host-qi_session (256-bit, 30d/7d) + CSRF/Origin&lt;br&gt;• session_epoch：改密码 / 禁用 / 改角色 / 全注销即递增&lt;br&gt;• 可选 OIDC (M4)：Code+PKCE，(issuer, subject) 绑定" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#6c8ebf;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="a-col-id">
+        <mxCell id="a-authn" value="&lt;b&gt;认证与会话 (Authentication &amp;amp; Sessions)&lt;/b&gt;&lt;br&gt;• 默认 Invite-only，无匿名浏览、无开放注册&lt;br&gt;• 密码：Argon2id PHC (64MiB/t=3/p=1) + PG login_backoffs&lt;br&gt;• Cookie：__Host-nitold_session (256-bit, 30d/7d) + CSRF/Origin&lt;br&gt;• session_epoch：改密码 / 禁用 / 改角色 / 全注销即递增&lt;br&gt;• 可选 OIDC (M4)：Code+PKCE，(issuer, subject) 绑定" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#6c8ebf;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="a-col-id">
           <mxGeometry x="15" y="48" width="430" height="145" as="geometry" />
         </mxCell>
 
@@ -282,7 +282,7 @@
         <mxCell id="r-lane4" value="PostgreSQL 16/17 (Authority)" style="swimlane;whiteSpace=wrap;html=1;startSize=36;fillColor=#cfe2f3;strokeColor=#3d85c6;fontSize=12;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="1045" y="70" width="330" height="1040" as="geometry" />
         </mxCell>
-        <mxCell id="r-lane5" value="qi-media-worker 常驻池 &amp;amp; /cache" style="swimlane;whiteSpace=wrap;html=1;startSize=36;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+        <mxCell id="r-lane5" value="nitold-media-worker 常驻池 &amp;amp; /cache" style="swimlane;whiteSpace=wrap;html=1;startSize=36;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="1385" y="70" width="330" height="1040" as="geometry" />
         </mxCell>
 
@@ -296,7 +296,7 @@
         <mxCell id="r-s3" value="&lt;b&gt;3. 进度继承与清个人 new (RLS)&lt;/b&gt;&lt;br&gt;SET LOCAL app.user_id + advisory 锁&lt;br&gt;按唯一 hash/前缀安全继承旧进度&lt;br&gt;更新 seen_revision_id（不影响全局 untag）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#3d85c6;fontSize=11;" vertex="1" parent="r-lane4">
           <mxGeometry x="20" y="55" width="290" height="78" as="geometry" />
         </mxCell>
-        <mxCell id="r-s4" value="&lt;b&gt;4. 读/填共享不可变 Manifest&lt;/b&gt;&lt;br&gt;qi:v3:manifest:&amp;lt;rid&amp;gt;:&amp;lt;sha&amp;gt;:c:&amp;lt;chunk&amp;gt;&lt;br&gt;(TTL 3600s，所有已授权用户共享)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;" vertex="1" parent="r-lane3">
+        <mxCell id="r-s4" value="&lt;b&gt;4. 读/填共享不可变 Manifest&lt;/b&gt;&lt;br&gt;nitold:v3:manifest:&amp;lt;rid&amp;gt;:&amp;lt;sha&amp;gt;:c:&amp;lt;chunk&amp;gt;&lt;br&gt;(TTL 3600s，所有已授权用户共享)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;" vertex="1" parent="r-lane3">
           <mxGeometry x="20" y="155" width="290" height="70" as="geometry" />
         </mxCell>
         <mxCell id="r-s5" value="&lt;b&gt;5. 渲染布局并请求当前页与预取&lt;/b&gt;&lt;br&gt;按宽高/tile 清单占位，请求当前页&lt;br&gt;并发预取前 2–4 页 / 后 1 页（不推进进度）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#6c8ebf;fontSize=11;" vertex="1" parent="r-lane1">
@@ -313,7 +313,7 @@
         <mxCell id="r-s8a" value="&lt;b&gt;8A. [原图路径] 纯 Go 零 IPC 直出&lt;/b&gt;&lt;br&gt;ZIP/RAR/7z/TAR/Folder(os.Root) 在 App 内并发直读&lt;br&gt;（solid 包已解压到 /scratch 缓存）&lt;br&gt;直接流式返回浏览器，无需经 media-worker" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f0fff4;strokeColor=#2f855a;strokeWidth=1.5;fontSize=11;" vertex="1" parent="r-lane2">
           <mxGeometry x="20" y="395" width="290" height="86" as="geometry" />
         </mxCell>
-        <mxCell id="r-s8b" value="&lt;b&gt;8B. [衍生图/缩略图/PDF] 查 Redis 索引&lt;/b&gt;&lt;br&gt;GET qi:v3:artifact:&amp;lt;node&amp;gt;:&amp;lt;recipe_hash&amp;gt;&lt;br&gt;命中 → App 直接读 /cache/blobs/ 返回&lt;br&gt;未命中 → Singleflight + SET fill: 锁 (5s)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;" vertex="1" parent="r-lane3">
+        <mxCell id="r-s8b" value="&lt;b&gt;8B. [衍生图/缩略图/PDF] 查 Redis 索引&lt;/b&gt;&lt;br&gt;GET nitold:v3:artifact:&amp;lt;node&amp;gt;:&amp;lt;recipe_hash&amp;gt;&lt;br&gt;命中 → App 直接读 /cache/blobs/ 返回&lt;br&gt;未命中 → Singleflight + SET fill: 锁 (5s)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;" vertex="1" parent="r-lane3">
           <mxGeometry x="20" y="395" width="290" height="86" as="geometry" />
         </mxCell>
 
@@ -410,7 +410,7 @@
         <mxCell id="e-lane4" value="Redis (共享缓存 &amp;amp; PubSub)" style="swimlane;whiteSpace=wrap;html=1;startSize=36;fillColor=#f8cecc;strokeColor=#b85450;fontSize=12;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="1045" y="70" width="330" height="1060" as="geometry" />
         </mxCell>
-        <mxCell id="e-lane5" value="qi-plugin-runner (Deno 2–4并发)" style="swimlane;whiteSpace=wrap;html=1;startSize=36;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+        <mxCell id="e-lane5" value="nitold-plugin-runner (Deno 2–4并发)" style="swimlane;whiteSpace=wrap;html=1;startSize=36;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="1385" y="70" width="330" height="1060" as="geometry" />
         </mxCell>
 
@@ -443,10 +443,10 @@
         <mxCell id="e-p2" value="&lt;b&gt;7. 校验 can_manage 并建 Batch Job&lt;/b&gt;&lt;br&gt;校验角色与库范围（不每本建独立 Job）&lt;br&gt;入队 PG jobs (SKIP LOCKED)，写 plugin_runs&lt;br&gt;（快照配置/凭据/元数据版本 + 幂等键）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#82b366;fontSize=11;" vertex="1" parent="e-lane2">
           <mxGeometry x="20" y="455" width="290" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="e-p3" value="&lt;b&gt;8. 并发启动零权限 Deno 子进程&lt;/b&gt;&lt;br&gt;Unix socket → Launcher (2–4 并发, 512MiB)&lt;br&gt;fresh deno run (零 --allow-*)；Dev 模式热重载&lt;br&gt;注入只读 quic SDK" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#d79b00;strokeWidth=1.5;fontSize=11;" vertex="1" parent="e-lane5">
+        <mxCell id="e-p3" value="&lt;b&gt;8. 并发启动零权限 Deno 子进程&lt;/b&gt;&lt;br&gt;Unix socket → Launcher (2–4 并发, 512MiB)&lt;br&gt;fresh deno run (零 --allow-*)；Dev 模式热重载&lt;br&gt;注入只读 nitold SDK" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#d79b00;strokeWidth=1.5;fontSize=11;" vertex="1" parent="e-lane5">
           <mxGeometry x="20" y="455" width="290" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="e-p4" value="&lt;b&gt;9. Framed JSON-RPC 抓取外站标签&lt;/b&gt;&lt;br&gt;quic.archive.getMeta / readCoverThumb(≤256KiB)&lt;br&gt;quic.http.fetch (GET/POST/multipart 以图搜图)&lt;br&gt;quic.html.parse (CSS 选择器提取标签)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#d79b00;fontSize=11;" vertex="1" parent="e-lane5">
+        <mxCell id="e-p4" value="&lt;b&gt;9. Framed JSON-RPC 抓取外站标签&lt;/b&gt;&lt;br&gt;nitold.archive.getMeta / readCoverThumb(≤256KiB)&lt;br&gt;nitold.http.fetch (GET/POST/multipart 以图搜图)&lt;br&gt;nitold.html.parse (CSS 选择器提取标签)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#d79b00;fontSize=11;" vertex="1" parent="e-lane5">
           <mxGeometry x="20" y="575" width="290" height="86" as="geometry" />
         </mxCell>
         <mxCell id="e-p5" value="&lt;b&gt;10. Go Broker 代理外发与安全防护&lt;/b&gt;&lt;br&gt;域名白名单 + SSRF(DNS/IP/重定向≤3) + 最多30请求&lt;br&gt;AES-256-GCM 解包 KEK/DEK 注入 Cookie/API Key&lt;br&gt;Redis 令牌桶 (rl:plugin-*) 限速" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#82b366;fontSize=11;" vertex="1" parent="e-lane2">

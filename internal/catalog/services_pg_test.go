@@ -14,13 +14,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
-	"quic-image/internal/catalog"
-	"quic-image/internal/media"
-	"quic-image/internal/personal"
-	"quic-image/internal/search"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/catalog"
+	"nitold/internal/media"
+	"nitold/internal/personal"
+	"nitold/internal/search"
+	"nitold/internal/storage/pg"
 )
 
 // One manifest page per input byte. A zero byte simulates an unreadable page.
@@ -61,8 +61,8 @@ func (s fixtureSource) ListPages(context.Context) ([]media.PageInfo, error) {
 
 // Opt-in, no developer credentials, sockets or externally managed containers.
 func TestCatalogReaderPostgres(t *testing.T) {
-	if os.Getenv("QI_M1_TEST_PG") != "1" {
-		t.Skip("set QI_M1_TEST_PG=1 to use local PostgreSQL binaries")
+	if os.Getenv("NITOLD_M1_TEST_PG") != "1" {
+		t.Skip("set NITOLD_M1_TEST_PG=1 to use local PostgreSQL binaries")
 	}
 	ctx := context.Background()
 	work := t.TempDir()

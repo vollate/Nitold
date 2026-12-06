@@ -1,4 +1,4 @@
-import { useId, useRef } from 'react'
+import { useId, useRef, type ReactNode } from 'react'
 import { useI18n } from '../i18n'
 import {
   defaultPriority,
@@ -8,16 +8,24 @@ import {
   pageNumbers,
   pageSizes,
   viewModes,
-  type ViewMode,
   type DisplaySettings,
 } from './display'
+
+const viewIcons = {
+  minimal: 'M2 4h12M2 8h12M2 12h12',
+  compact: 'M2 3h3v3H2zM7 4.5h7M2 10h3v3H2zM7 11.5h7',
+  extended: 'M2 3h5v10H2zM9 4h5M9 8h5M9 12h3',
+  thumbnail: 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z',
+}
 
 export function DisplayControls({
   settings,
   change,
   limit,
   resize,
+  children,
 }: {
+  children: ReactNode
   settings: DisplaySettings
   change: (patch: Partial<DisplaySettings>) => void
   limit: number
@@ -28,30 +36,49 @@ export function DisplayControls({
   const panel = useRef<HTMLDivElement>(null)
   const priority = useRef<HTMLTextAreaElement>(null)
   return (
-    <div className="display-controls">
-      <label>
-        {t('browser.perPage')}
-        <select value={limit} onChange={(e) => resize(Number(e.target.value))}>
-          {!pageSizes.includes(limit) && <option>{limit}</option>}
-          {pageSizes.map((n) => (
-            <option key={n}>{n}</option>
-          ))}
-        </select>
-      </label>
-      <label>
-        {t('gallery.view')}
-        <select
-          value={settings.viewMode}
-          onChange={(e) => change({ viewMode: e.target.value as ViewMode })}
-        >
+    <>
+      <select
+        aria-label={t('browser.perPage')}
+        title={t('browser.perPage')}
+        value={limit}
+        onChange={(e) => resize(Number(e.target.value))}
+      >
+        {!pageSizes.includes(limit) && <option>{limit}</option>}
+        {pageSizes.map((n) => (
+          <option key={n}>{n}</option>
+        ))}
+      </select>
+      <div className="view-actions">
+        <div className="segmented" role="group" aria-label={t('gallery.view')}>
           {viewModes.map((mode) => (
-            <option key={mode} value={mode}>
-              {t(`gallery.${mode}`)}
-            </option>
+            <button
+              key={mode}
+              type="button"
+              title={t(`gallery.${mode}`)}
+              aria-label={t(`gallery.${mode}`)}
+              aria-pressed={settings.viewMode === mode}
+              onClick={() => change({ viewMode: mode })}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 16 16"
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d={viewIcons[mode]} />
+              </svg>
+              <span>{t(`gallery.${mode}`)}</span>
+            </button>
           ))}
-        </select>
-      </label>
-      <button popoverTarget={id}>{t('browser.settings')}</button>
+        </div>
+        {children}
+        <button popoverTarget={id}>{t('browser.settings')}</button>
+      </div>
       <div ref={panel} popover="auto" id={id} className="display-panel panel">
         <form
           className="stack"
@@ -103,7 +130,7 @@ export function DisplayControls({
           </div>
         </form>
       </div>
-    </div>
+    </>
   )
 }
 
@@ -123,8 +150,32 @@ export function Pager({
   go: (n: number) => void
 }) {
   const { t } = useI18n()
+  if (position === 'top')
+    return (
+      <nav className="pager pager-top" aria-label={t('gallery.top')}>
+        <button
+          className="ghost"
+          aria-label={t('common.previous')}
+          disabled={page <= 1}
+          onClick={() => go(page - 1)}
+        >
+          ←
+        </button>
+        <span aria-current="page">
+          {page} / {end}
+        </span>
+        <button
+          className="ghost"
+          aria-label={t('common.next')}
+          disabled={page >= end}
+          onClick={() => go(page + 1)}
+        >
+          →
+        </button>
+      </nav>
+    )
   return (
-    <nav className={`pager pager-${position}`} aria-label={t(`gallery.${position}`)}>
+    <nav className="pager pager-bottom" aria-label={t(`gallery.${position}`)}>
       <button disabled={page <= 1} onClick={() => go(page - 1)}>
         ← {t('common.previous')}
       </button>

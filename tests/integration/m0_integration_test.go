@@ -1,6 +1,6 @@
-// Set QI_TEST_DATABASE_URL (offline admin) and QI_TEST_REDIS_URL to disposable
+// Set NITOLD_TEST_DATABASE_URL (offline admin) and NITOLD_TEST_REDIS_URL to disposable
 // services. Only generated database names are migrated/dropped. Optionally pass
-// QI_TEST_APP_DATABASE_URL; otherwise we provision a temporary qi_app member.
+// NITOLD_TEST_APP_DATABASE_URL; otherwise we provision a temporary qi_app member.
 package integration
 
 import (
@@ -22,10 +22,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/app"
-	"quic-image/internal/auth"
-	"quic-image/internal/config"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/app"
+	"nitold/internal/auth"
+	"nitold/internal/config"
+	"nitold/internal/storage/pg"
 )
 
 func check(t *testing.T, err error) {
@@ -36,9 +36,9 @@ func check(t *testing.T, err error) {
 }
 
 func TestM0(t *testing.T) {
-	admin, redis := os.Getenv("QI_TEST_DATABASE_URL"), os.Getenv("QI_TEST_REDIS_URL")
+	admin, redis := os.Getenv("NITOLD_TEST_DATABASE_URL"), os.Getenv("NITOLD_TEST_REDIS_URL")
 	if admin == "" || redis == "" {
-		t.Skip("set QI_TEST_DATABASE_URL and QI_TEST_REDIS_URL for live M0 verification")
+		t.Skip("set NITOLD_TEST_DATABASE_URL and NITOLD_TEST_REDIS_URL for live M0 verification")
 	}
 	t.Run("HTTP", func(t *testing.T) { cfg, _ := database(t, admin, redis); testHTTP(t, cfg) })
 	t.Run("Baseline_ACL_RLS", func(t *testing.T) {
@@ -71,7 +71,7 @@ func database(t *testing.T, admin, redis string) (config.Config, string) {
 	root, err := pg.NewPool(ctx, admin)
 	check(t, err)
 	t.Cleanup(root.Close)
-	name := "qi_m0_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	name := "nitold_m0_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	_, err = root.Exec(ctx, "CREATE DATABASE "+name+" TEMPLATE template0")
 	check(t, err)
 	cleanup := func(sql string) {
@@ -88,7 +88,7 @@ func database(t *testing.T, admin, redis string) (config.Config, string) {
 	u.Path = "/" + name
 	check(t, pg.RunMigrations(ctx, u.String()))
 	owner := u.String()
-	if raw := os.Getenv("QI_TEST_APP_DATABASE_URL"); raw != "" {
+	if raw := os.Getenv("NITOLD_TEST_APP_DATABASE_URL"); raw != "" {
 		u, err = url.Parse(raw)
 		check(t, err)
 		u.Path = "/" + name
@@ -157,7 +157,7 @@ func (h apiTest) post(path string, status int, in obj, s session) obj {
 func (h apiTest) login(login string) session {
 	h.t.Helper()
 	out, c := h.call("POST", "/api/v1/auth/login", 200, obj{"login": login, "password": "secret"}, session{}, h.origin)
-	if len(c) != 1 || c[0].Name != "__Host-qi_session" || !c[0].Secure || !c[0].HttpOnly || c[0].SameSite != http.SameSiteLaxMode || c[0].Domain != "" || c[0].Path != "/" {
+	if len(c) != 1 || c[0].Name != "__Host-nitold_session" || !c[0].Secure || !c[0].HttpOnly || c[0].SameSite != http.SameSiteLaxMode || c[0].Domain != "" || c[0].Path != "/" {
 		h.t.Fatal("session cookie attributes")
 	}
 	return session{c[0], out["csrf_token"].(string)}
@@ -182,6 +182,11 @@ func testHTTP(t *testing.T, c config.Config) {
 		t.Fatal("repeat bootstrap", err)
 	}
 	boss := h.login("admin")
+	system, _ := h.call("GET", "/api/v1/admin/system", 200, nil, boss, "")
+	if tls := system["tls"].(obj); len(tls) != 1 || tls["enabled"] != false {
+		t.Fatal(tls)
+	}
+	assertFields(t, h.post("admin/system/tls-reload", 400, nil, boss), obj{"code": "invalid_request"})
 	h.call("PATCH", "/api/v1/admin/users/"+admin.ID.String()+"/disable", 409, nil, boss, h.origin)
 	group := h.post("admin/groups", 201, obj{"name": "Readers"}, boss)["id"].(string)
 	lib := h.post("admin/libraries", 201, obj{"name": "A"}, boss)["id"].(string)

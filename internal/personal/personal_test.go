@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/authz"
+	"nitold/internal/authz"
 )
 
 func TestProgressValidation(t *testing.T) {

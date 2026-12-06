@@ -21,10 +21,10 @@
   - **普通 GET/HEAD 读操作与 `/media/v1` 看图**：命中 `sessionCache` + `policyCache` 即刻放行，**无需逐张图片查询 PostgreSQL**；未命中则查 PG 并回填缓存。
   - `last_seen_at` / `idle_expires_at` 延长最多每 5 分钟异步合并写一次 PG。
 - **即时失效机制**：
-  - 单用户注销：PG 写 `revoked_at` 提交后，同步 `sessionCache.Delete(tokenHash)`，并发布 `qi:pub:authz`。
-  - 改密码 / 禁用用户 / 变更角色 / 全设备注销：PG 提交后，同步清理该用户的 `sessionCache` 与 `policyCache`，并发布 `qi:pub:authz`。
-  - 修改 `group_members`、`library_grants`、`label_gates`、`label_rules`、`libraries.default_label_visible`：PG 提交后，同步清理受影响用户（或全量清空 `policyCache`，10–100 人重建成本极低）并发布 `qi:pub:authz`。
-  - 若未来横向扩展为多 Go 实例，各实例订阅 `qi:pub:authz` 即可收到即时失效通知（Pub/Sub 断连时 60s TTL 兜底；需要零窗口严格撤权时可切回 PG-only 模式）。
+  - 单用户注销：PG 写 `revoked_at` 提交后，同步 `sessionCache.Delete(tokenHash)`，并发布 `nitold:pub:authz`。
+  - 改密码 / 禁用用户 / 变更角色 / 全设备注销：PG 提交后，同步清理该用户的 `sessionCache` 与 `policyCache`，并发布 `nitold:pub:authz`。
+  - 修改 `group_members`、`library_grants`、`label_gates`、`label_rules`、`libraries.default_label_visible`：PG 提交后，同步清理受影响用户（或全量清空 `policyCache`，10–100 人重建成本极低）并发布 `nitold:pub:authz`。
+  - 若未来横向扩展为多 Go 实例，各实例订阅 `nitold:pub:authz` 即可收到即时失效通知（Pub/Sub 断连时 60s TTL 兜底；需要零窗口严格撤权时可切回 PG-only 模式）。
 
 ---
 
@@ -53,7 +53,7 @@ appendonly no
 
 ## 3. Redis Key 空间规范
 
-统一前缀：`P = qi:v3:<deployment_uuid>:`（UUID lowercase，hash 为 64 位 lowercase hex，JSON 含 `v: 3`）。
+统一前缀：`P = nitold:v3:<deployment_uuid>:`（UUID lowercase，hash 为 64 位 lowercase hex，JSON 含 `v: 3`）。
 
 | Key（省略前缀 `P`） | 用途与内容 | TTL | 共享范围 |
 |---|---|---:|---|

@@ -6,7 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
-	"quic-image/migrations"
+	"nitold/migrations"
 )
 
 // RunMigrations applies pending embedded migrations with an offline admin DSN.

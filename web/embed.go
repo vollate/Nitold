@@ -1,4 +1,4 @@
-// Package web serves the Quic-Image browser application and its bundled assets.
+// Package web serves the Nitold browser application and its bundled assets.
 package web
 
 import (

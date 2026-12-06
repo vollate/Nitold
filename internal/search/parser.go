@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"quic-image/internal/catalog"
+	"nitold/internal/catalog"
 )
 
 var ErrInvalidQuery = errors.New("invalid search query")

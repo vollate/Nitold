@@ -7,7 +7,7 @@ import (
 	"errors"
 	"io"
 
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 var ErrSourceChanged = errors.New("published source changed; rescan required")

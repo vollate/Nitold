@@ -8,11 +8,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
-	"quic-image/internal/cache"
-	"quic-image/internal/catalog"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/cache"
+	"nitold/internal/catalog"
+	"nitold/internal/storage/pg"
 )
 
 // Lock the admin row through commit, as in the auth and authz service mutations.

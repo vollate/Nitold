@@ -121,7 +121,7 @@ func testClient(t *testing.T, h commandHook) *RedisClient {
 }
 
 func TestKeysAndJSONBounds(t *testing.T) {
-	const prefix = "qi:v3:1423427a-e445-4103-b344-2068345f5432:"
+	const prefix = "nitold:v3:1423427a-e445-4103-b344-2068345f5432:"
 	calls := 0
 	var wire []byte
 	key := prefix + "labels:dict"

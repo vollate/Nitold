@@ -13,18 +13,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/authz"
-	"quic-image/internal/categories"
-	"quic-image/internal/personal"
-	"quic-image/internal/search"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/authz"
+	"nitold/internal/categories"
+	"nitold/internal/personal"
+	"nitold/internal/search"
+	"nitold/internal/storage/pg"
 )
 
 // Exercise the production role, FORCE RLS, and PostgreSQL's real collation,
 // keyset comparisons, alias joins and CAS. No network or developer database.
 func TestM2Postgres(t *testing.T) {
-	if os.Getenv("QI_M2_TEST_PG") != "1" {
-		t.Skip("set QI_M2_TEST_PG=1 for private Unix-socket PostgreSQL")
+	if os.Getenv("NITOLD_M2_TEST_PG") != "1" {
+		t.Skip("set NITOLD_M2_TEST_PG=1 for private Unix-socket PostgreSQL")
 	}
 	ctx := context.Background()
 	data := filepath.Join(t.TempDir(), "pg")

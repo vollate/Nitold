@@ -1,5 +1,18 @@
 import type {
   ArchiveList,
+  ConfigCreate,
+  ConfigUpdate,
+  InstalledPlugin,
+  PluginInstall,
+  PluginInventory,
+  PluginBatchInput,
+  PluginBatchJob,
+  PluginRun,
+  PluginConfig,
+  PluginSecretMeta,
+  RunnableConfig,
+  SystemStatus,
+  TLSStatus,
   JobDTO,
   JobStatus,
   CategoryDTO,
@@ -44,22 +57,44 @@ import type {
   User,
 } from './types'
 
-const key = 'qi.csrf_token'
+const key = 'nitold.csrf_token'
 let csrf = ''
-try {
-  csrf = sessionStorage.getItem(key) || ''
-} catch {
-  /* Storage may be disabled. */
+const stores = ['localStorage', 'sessionStorage'] as const
+let preferred = 0
+function withStorage(f: (store: Storage) => void) {
+  for (; preferred < stores.length; preferred++) {
+    try {
+      f(globalThis[stores[preferred]])
+      return
+    } catch {
+      // Access and writes can fail independently (privacy mode, quota, etc.).
+    }
+  }
+}
+function latest() {
+  withStorage((store) => {
+    csrf = store.getItem(key) || ''
+  })
+  return csrf
 }
 function save(value: string) {
   csrf = value
-  try {
-    if (value) sessionStorage.setItem(key, value)
-    else sessionStorage.removeItem(key)
-  } catch {
-    /* memory-only */
-  }
+  if (value) withStorage((store) => store.setItem(key, value))
+  else
+    for (const name of stores) {
+      try {
+        globalThis[name].removeItem(key)
+      } catch {
+        /* unavailable */
+      }
+    }
   return value
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    // clear() has a null key. Read the current value, not a queued event's old snapshot.
+    if (event.key === key || event.key === null) latest()
+  })
 }
 export class ApiError extends Error {
   readonly status: number
@@ -73,48 +108,68 @@ export class ApiError extends Error {
 }
 const exempt = new Set(['/auth/login', '/auth/register', '/auth/csrf'])
 let recovering: Promise<string> | undefined
-function recover() {
-  return (recovering ??= request<{ csrf_token: string }>('/auth/csrf', 'POST')
-    .then((r) => save(r.csrf_token))
-    .finally(() => {
+function recover(rejected = '') {
+  const rotate = async () => {
+    // Another tab may have finished recovery while we waited for the lock.
+    const token = latest()
+    if (token && token !== rejected) return token
+    save('')
+    return save((await request<{ csrf_token: string }>('/auth/csrf', 'POST')).csrf_token)
+  }
+  const locks = globalThis.navigator?.locks
+  return (recovering ??= Promise.resolve(locks ? locks.request(key, rotate) : rotate()).finally(
+    () => {
       recovering = undefined
-    }))
+    },
+  ))
 }
 async function request<T>(
   path: string,
   method = 'GET',
   body?: unknown,
   opts: Pick<RequestInit, 'signal' | 'keepalive'> = {},
-  retry = true,
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   const protectedWrite = method !== 'GET' && method !== 'HEAD' && !exempt.has(path)
-  if (protectedWrite) headers['X-CSRF-Token'] = csrf || (await recover())
+  if (protectedWrite) headers['X-CSRF-Token'] = latest() || (await recover())
   const multipart = body instanceof FormData
   if (!multipart && body !== undefined) headers['Content-Type'] = 'application/json'
   // Origin is a forbidden request header in JS; the browser supplies it for same-origin writes.
-  const r = await fetch('/api/v1' + path, {
-    method,
-    headers,
-    credentials: 'same-origin',
-    cache: 'no-store',
-    body: multipart ? body : JSON.stringify(body),
-    ...opts,
-  })
-  if (!r.ok) {
+  const send = () =>
+    fetch('/api/v1' + path, {
+      method,
+      headers,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: multipart || body instanceof Blob ? body : JSON.stringify(body),
+      ...opts,
+    })
+  let reused = false,
+    recovered = false
+  for (;;) {
+    const r = await send()
+    if (r.ok) return r.status === 204 ? (undefined as T) : r.json()
     const code: string = (await r.json().catch(() => ({}))).code || ''
     if (r.status === 401 && path !== '/auth/login' && path !== '/auth/register') {
       save('')
       if (location.pathname !== '/login') location.replace('/login')
     }
-    if (r.status === 403 && code === 'csrf_invalid' && protectedWrite && retry) {
-      // Another tab can rotate the token. Never replay an ordinary forbidden write.
-      if (csrf === headers['X-CSRF-Token']) save('')
-      return request(path, method, body, opts, false)
+    if (r.status === 403 && code === 'csrf_invalid' && protectedWrite) {
+      const sent = headers['X-CSRF-Token'],
+        token = latest()
+      if (!reused && token && token !== sent) {
+        headers['X-CSRF-Token'] = token
+        reused = true
+        continue
+      }
+      if (!recovered) {
+        headers['X-CSRF-Token'] = await recover(sent)
+        recovered = true
+        continue
+      }
     }
     throw new ApiError(r.status, code)
   }
-  return r.status === 204 ? (undefined as T) : r.json()
 }
 function query(params: object) {
   const q = new URLSearchParams()
@@ -128,7 +183,23 @@ const list = <T>(path: string, signal?: AbortSignal) =>
 const category = (id: string) => '/categories/' + enc(id)
 const job = (id: string) => '/jobs/' + enc(id)
 const lrr = '/admin/imports/lrr'
+const configPath = (id: string) => '/admin/plugin-configs/' + enc(id)
+const secretPath = (id: string, name: string) => configPath(id) + '/secrets/' + enc(name)
 export const api = {
+  pluginConfigs: (library_id?: string) =>
+    list<RunnableConfig>('/plugins/configs' + query({ library_id })),
+  listPluginRuns: (params: { archive_id?: string; config_id?: string; limit?: number } = {}) =>
+    list<PluginRun>('/plugins/runs' + query(params)),
+  runPlugin: (data: {
+    config_id: string
+    archive_id: string
+    dry_run?: boolean
+    input?: Record<string, unknown>
+  }) => request<PluginRun>('/plugins/runs', 'POST', data),
+  startPluginBatch: (data: PluginBatchInput) =>
+    request<{ job: PluginBatchJob }>('/plugins/batch', 'POST', data),
+  applyPluginRun: (id: string) => request<PluginRun>(`/plugins/runs/${enc(id)}/apply`, 'POST'),
+  rejectPluginRun: (id: string) => request<PluginRun>(`/plugins/runs/${enc(id)}/reject`, 'POST'),
   startScanJob: (id: string) => request<{ job: JobDTO }>(`/libraries/${enc(id)}/scan-jobs`, 'POST'),
   listJobs: (params: { library_id?: string; status?: JobStatus; limit?: number } = {}) =>
     list<JobDTO>('/jobs' + query(params)),
@@ -185,8 +256,8 @@ export const api = {
     request<NoteDTO>(archive(id) + '/note', 'PUT', data),
   deleteNote: (id: string) => request<void>(archive(id) + '/note', 'DELETE'),
   getPreferences: () => request<Preferences>('/me/preferences'),
-  savePreferences: (data: Partial<Preferences>, keepalive = false) =>
-    request<Preferences>('/me/preferences', 'PUT', data, { keepalive }),
+  savePreferences: (data: Partial<Preferences>, keepalive = false, signal?: AbortSignal) =>
+    request<Preferences>('/me/preferences', 'PUT', data, { keepalive, signal }),
   getArchiveReaderSettings: (id: string) =>
     request<ArchiveReaderSettings>(archive(id) + '/reader-settings'),
   saveArchiveReaderSettings: (
@@ -234,7 +305,8 @@ export const media = {
   ) =>
     `/media/v1${archive(id)}/revisions/${enc(rid)}/pages/${pageNo}/tiles/${tileIndex}` +
     query({ format, max_width }),
-  cover: (id: string) => '/media/v1' + archive(id) + '/cover?preset=thumb',
+  cover: (id: string, coverPage?: number) =>
+    '/media/v1' + archive(id) + '/cover' + query({ preset: 'thumb', v: coverPage }),
   page: (
     id: string,
     rid: string,
@@ -247,6 +319,35 @@ export const media = {
 const create = <T>(path: string, data: unknown) => request<T>('/admin/' + path, 'POST', data)
 const del = (path: string) => request<void>('/admin/' + path, 'DELETE')
 export const admin = {
+  plugins: () => request<PluginInventory>('/admin/plugins'),
+  installPlugin: async (data: PluginInstall | { manifestText: string; entry_source: string }) => {
+    if (!('manifestText' in data)) return create<InstalledPlugin>('plugins', data)
+    // Verify there is exactly one JSON value, but send the original manifest bytes.
+    // Re-serializing JSON.parse would hide duplicate keys from backend validation.
+    const manifest: unknown = JSON.parse(data.manifestText)
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest))
+      throw new SyntaxError()
+    const body = new Blob([
+      '{"manifest":',
+      data.manifestText,
+      ',"entry_source":',
+      JSON.stringify(data.entry_source),
+      '}',
+    ])
+    return create<InstalledPlugin>('plugins', body)
+  },
+  pluginConfigs: () => list<PluginConfig>('/admin/plugin-configs'),
+  createPluginConfig: (data: ConfigCreate) => create<PluginConfig>('plugin-configs', data),
+  updatePluginConfig: (id: string, data: ConfigUpdate) =>
+    request<PluginConfig>(configPath(id), 'PATCH', data),
+  deletePluginConfig: (id: string) => request<void>(configPath(id), 'DELETE'),
+  pluginSecrets: (configId: string) => list<PluginSecretMeta>(configPath(configId) + '/secrets'),
+  putPluginSecret: (configId: string, name: string, value: string) =>
+    request<void>(secretPath(configId, name), 'PUT', { value }),
+  deletePluginSecret: (configId: string, name: string) =>
+    request<void>(secretPath(configId, name), 'DELETE'),
+  system: () => request<SystemStatus>('/admin/system'),
+  reloadTLS: () => request<{ tls: TLSStatus }>('/admin/system/tls-reload', 'POST'),
   previewLRRImport: (
     library_id: string,
     backup: File | { backup_json: unknown },

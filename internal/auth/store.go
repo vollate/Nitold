@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"quic-image/internal/catalog"
+	"nitold/internal/catalog"
 )
 
 const userColumns = `id,login_key,display_name,role,status,session_epoch`

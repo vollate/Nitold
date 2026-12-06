@@ -16,22 +16,26 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
-	"quic-image/internal/cache"
-	"quic-image/internal/catalog"
-	"quic-image/internal/categories"
-	"quic-image/internal/config"
-	"quic-image/internal/importer/lrr"
-	"quic-image/internal/jobs"
-	"quic-image/internal/media"
-	mc "quic-image/internal/media/cache"
-	"quic-image/internal/personal"
-	"quic-image/internal/search"
-	"quic-image/web"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/cache"
+	"nitold/internal/catalog"
+	"nitold/internal/categories"
+	"nitold/internal/config"
+	"nitold/internal/importer/lrr"
+	"nitold/internal/jobs"
+	"nitold/internal/media"
+	mc "nitold/internal/media/cache"
+	"nitold/internal/personal"
+	"nitold/internal/plugins"
+	"nitold/internal/search"
+	"nitold/internal/tlsutil"
+	"nitold/web"
 )
 
 type API struct {
+	Plugins    *plugins.Service
+	TLS        *tlsutil.Reloader
 	locations  locationCache
 	Categories *categories.Service
 	Jobs       *jobs.Store
@@ -78,9 +82,9 @@ func failure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, auth.ErrSessionInvalid), errors.Is(err, auth.ErrInvalidCredentials), errors.Is(err, auth.ErrAccountDisabled):
 		problem(w, 401, "unauthorized")
-	case errors.Is(err, personal.ErrVersionConflict), errors.Is(err, categories.ErrVersionConflict):
+	case errors.Is(err, plugins.ErrConflict), errors.Is(err, personal.ErrVersionConflict), errors.Is(err, categories.ErrVersionConflict):
 		problem(w, 409, "conflict")
-	case errors.Is(err, catalog.ErrInvalidInput), errors.Is(err, catalog.ErrSystemLabelImmutable), errors.Is(err, personal.ErrInvalidInput), errors.Is(err, search.ErrInvalidQuery), errors.Is(err, search.ErrInvalidOptions), errors.Is(err, search.ErrInvalidCursor), errors.Is(err, categories.ErrInvalidInput), errors.Is(err, lrr.ErrInvalidBackup), errors.Is(err, lrr.ErrLimit):
+	case errors.Is(err, plugins.ErrInvalid), errors.Is(err, catalog.ErrInvalidInput), errors.Is(err, catalog.ErrSystemLabelImmutable), errors.Is(err, personal.ErrInvalidInput), errors.Is(err, search.ErrInvalidQuery), errors.Is(err, search.ErrInvalidOptions), errors.Is(err, search.ErrInvalidCursor), errors.Is(err, categories.ErrInvalidInput), errors.Is(err, lrr.ErrInvalidBackup), errors.Is(err, lrr.ErrLimit):
 		problem(w, 400, "invalid_request")
 	case errors.Is(err, auth.ErrLastAdmin):
 		problem(w, 409, "last_admin")
@@ -104,7 +108,10 @@ func failure(w http.ResponseWriter, err error) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dst any) error {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+	return decodeLimit(w, r, dst, 32<<10)
+}
+func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if d.Decode(dst) != nil || d.Decode(new(any)) != io.EOF {
 		return auth.ErrInvalidInput
@@ -160,10 +167,12 @@ func (a *API) Router() http.Handler {
 			r.Post("/auth/logout", handle(a.logout(false)))
 			r.Post("/auth/logout-all", handle(a.logout(true)))
 		})
+		r.Route("/plugins", a.pluginRoutes)
 		r.Route("/admin", func(r chi.Router) {
 			r.Group(func(r chi.Router) {
 				r.Use(a.authenticate(false), a.csrf, a.limit("api"), RequireAdmin)
 				a.adminRoutes(r)
+				a.pluginAdminRoutes(r)
 				r.Post("/imports/lrr/preview", handle(a.previewImport))
 				r.Post("/imports/lrr/{id}/apply", handle(a.applyImport))
 				r.Get("/imports/lrr/runs", handle(a.importRuns))

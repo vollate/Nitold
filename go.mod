@@ -1,4 +1,4 @@
-module quic-image
+module nitold
 
 go 1.24
 

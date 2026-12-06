@@ -9,7 +9,7 @@ import (
 	"io"
 	"os"
 
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 type zipSource struct {

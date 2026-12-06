@@ -18,7 +18,7 @@ import (
 	"github.com/bodgit/sevenzip"
 	"github.com/nwaples/rardecode/v2"
 
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 var _ media.FastScanner = Opener{}

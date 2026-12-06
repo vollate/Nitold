@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"quic-image/internal/catalog"
+	"nitold/internal/catalog"
 )
 
 // Version 1 wire format: {"op":"and","args":[...]}, {"op":"term","kind":...,"value":...}.

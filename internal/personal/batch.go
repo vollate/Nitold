@@ -5,8 +5,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"quic-image/internal/catalog/readmodel"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/catalog/readmodel"
+	"nitold/internal/storage/pg"
 )
 
 // updated counts authorized archives set to the requested state, including

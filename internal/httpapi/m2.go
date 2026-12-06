@@ -8,8 +8,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
 )
 
 // scoped resolves the policy once, using primary authorization for mutations.

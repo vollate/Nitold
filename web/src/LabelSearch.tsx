@@ -87,7 +87,16 @@ export default function LabelSearch({
     input.current?.focus()
     setOpen(false)
     requestAnimationFrame(() => {
-      input.current?.setSelectionRange(left.length, left.length)
+      const el = input.current
+      // A newer edit or native selection must win over the deferred caret restore.
+      if (
+        !el ||
+        el !== document.activeElement ||
+        el.value !== left + right ||
+        el.selectionStart !== el.selectionEnd
+      )
+        return
+      el.setSelectionRange(left.length, left.length)
       setCaret(left.length)
     })
   }

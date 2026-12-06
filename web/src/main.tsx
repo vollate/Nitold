@@ -18,15 +18,23 @@ import { Brand, ErrorBox, Loading } from './ui'
 import { I18nProvider, LocaleSwitcher, useI18n } from './i18n'
 import { useBrowserPreferences } from './browser/preferences'
 import { ReaderPreferences } from './reader/preferences'
+import { ThemeProvider, ThemeSwitcher } from './theme'
 import Auth from './Auth'
 import Browser from './Browser'
 import './styles.css'
 
 const Reader = lazy(() => import('./reader/Reader'))
+const Overview = lazy(() => import('./overview/Overview'))
 const Console = lazy(() => import('./console/Console'))
 const queries = new QueryClient({
-  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, gcTime: 0 } },
+  defaultOptions: {
+    queries: { retry: false, refetchOnWindowFocus: false, gcTime: 5 * 60_000, staleTime: 30_000 },
+  },
 })
+// A cached job list can reattach an obsolete monitor or miss a newly started scan.
+// Unlike catalog snapshots, live job state must be rediscovered on mount.
+for (const key of ['jobs', 'job']) queries.setQueryDefaults([key], { staleTime: 0, gcTime: 0 })
+
 function Header({ user }: { user: User }) {
   const { t } = useI18n()
   const { search, pathname } = useLocation(),
@@ -39,6 +47,7 @@ function Header({ user }: { user: User }) {
   const [err, setError] = useState<unknown>(),
     [busy, setBusy] = useState(false)
   const params = new URLSearchParams(search)
+  const name = user.name || user.login || t(`shell.role.${user.role}`)
   return (
     <>
       <header className="mast">
@@ -64,31 +73,70 @@ function Header({ user }: { user: User }) {
               ))}
             </select>
           )}
-          <div className="account flex-wrap">
-            <LocaleSwitcher />
-            <span className="user-name">{user.name}</span>
-            <span className="badge">{t(`shell.role.${user.role}`)}</span>
+          <div className="account">
             {user.role !== 'user' && (
-              <Link to="/admin" className="text-link">
+              <Link to="/admin" className="button ghost console-link">
                 {t('shell.console')}
               </Link>
             )}
             <button
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true)
-                try {
-                  await api.logout()
-                  queries.clear()
-                  location.replace('/login')
-                } catch (e) {
-                  setError(e)
-                  setBusy(false)
-                }
-              }}
+              className="account-trigger"
+              aria-label={t('shell.account')}
+              popoverTarget="account-menu"
             >
-              {t('shell.logout')}
+              <span className="avatar" aria-hidden>
+                {Array.from(name)[0].toLocaleUpperCase()}
+              </span>
+              <span className="user-name">{name}</span>
             </button>
+            <div
+              id="account-menu"
+              className="account-menu panel"
+              popover="auto"
+              role="group"
+              aria-label={t('shell.account')}
+            >
+              <div className="identity">
+                <strong>{name}</strong>
+                <span className="badge">{t(`shell.role.${user.role}`)}</span>
+              </div>
+              <hr />
+              <div className="pref-row">
+                <span>{t('theme.label')}</span>
+                <ThemeSwitcher />
+              </div>
+              <div className="pref-row">
+                <span>{t('locale.label')}</span>
+                <LocaleSwitcher />
+              </div>
+              {user.role !== 'user' && (
+                <Link
+                  to="/admin"
+                  className="button ghost"
+                  onClick={(e) => e.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()}
+                >
+                  {t('shell.console')}
+                </Link>
+              )}
+              <hr />
+              <button
+                className="ghost danger"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true)
+                  try {
+                    await api.logout()
+                    queries.clear()
+                    location.replace('/login')
+                  } catch (e) {
+                    setError(e)
+                    setBusy(false)
+                  }
+                }}
+              >
+                {t('shell.logout')}
+              </button>
+            </div>
           </div>
         </div>
       </header>
@@ -105,21 +153,32 @@ function ReaderRoute({ preferences }: { preferences: ReaderPreferences }) {
   return <Reader key={archiveId} id={archiveId} preferences={preferences} />
 }
 function Private() {
-  const me = useQuery({ queryKey: ['me'], queryFn: api.me })
+  const me = useQuery({
+    queryKey: ['me'],
+    queryFn: async () => {
+      const user = await api.me()
+      if (queries.getQueryData<User>(['me'])?.id !== user.id)
+        queries.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
+      return user
+    },
+  })
   return (
     <I18nProvider userId={me.data?.id}>
-      {me.error ? (
-        <ErrorBox error={me.error} retry={me.refetch} />
-      ) : me.data ? (
-        <PrivateRoutes key={me.data.id} user={me.data} />
-      ) : (
-        <Loading />
-      )}
+      <ThemeProvider userId={me.data?.id}>
+        {me.error ? (
+          <ErrorBox error={me.error} retry={me.refetch} />
+        ) : me.data ? (
+          <PrivateRoutes key={me.data.id} user={me.data} />
+        ) : (
+          <Loading />
+        )}
+      </ThemeProvider>
     </I18nProvider>
   )
 }
 function PrivateRoutes({ user }: { user: User }) {
   const display = useBrowserPreferences(user.id)
+  const [scrollPositions] = useState(() => new Map<string, number>())
   const [preferences] = useState(() => new ReaderPreferences(user.id))
   useEffect(() => {
     // Resume a save interrupted by a full navigation, even on the catalog route.
@@ -133,7 +192,7 @@ function PrivateRoutes({ user }: { user: User }) {
           element={
             <>
               <Header user={user} />
-              <Browser role={user.role} {...display} />
+              <Browser role={user.role} scrollPositions={scrollPositions} {...display} />
             </>
           }
         />
@@ -150,6 +209,15 @@ function PrivateRoutes({ user }: { user: User }) {
             )
           }
         />
+        <Route
+          path="/archives/:archiveId"
+          element={
+            <>
+              <Header user={user} />
+              <Overview />
+            </>
+          }
+        />
         <Route path="/read/:archiveId" element={<ReaderRoute preferences={preferences} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
@@ -158,12 +226,15 @@ function PrivateRoutes({ user }: { user: User }) {
 }
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={queries}>
-    <BrowserRouter>
+    {/* The catalog search input is URL-controlled: deferred location updates can reset its caret. */}
+    <BrowserRouter useTransitions={false}>
       <Routes>
         <Route
           element={
             <I18nProvider>
-              <Outlet />
+              <ThemeProvider>
+                <Outlet />
+              </ThemeProvider>
             </I18nProvider>
           }
         >

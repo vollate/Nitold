@@ -10,9 +10,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"quic-image/internal/authz"
-	"quic-image/internal/catalog/readmodel"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/authz"
+	"nitold/internal/catalog/readmodel"
+	"nitold/internal/storage/pg"
 )
 
 var ErrInvalidInput = errors.New("invalid personal input")

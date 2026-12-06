@@ -1,6 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { byLibrary, commonLabels, range, selectItems } from '../src/browser/selection.ts'
+import { parseCatalogParams } from '../src/reader/nextArchive.ts'
+import {
+  byLibrary,
+  commonLabels,
+  range,
+  selectItems,
+  selectionScope,
+} from '../src/browser/selection.ts'
+test('batch scope follows filters and pending search input, not ordering or pagination', () => {
+  const scope = (search: string, input = '') => selectionScope(parseCatalogParams(search), input)
+  const entireCatalog = scope('')
+  for (const filter of ['library_id=l', 'category=c', 'q=stars', 'newonly=1', 'untaggedonly=1'])
+    assert.notEqual(scope(filter), entireCatalog)
+  assert.notEqual(scope('', 'typing'), entireCatalog)
+  assert.equal(scope('offset=48&limit=12&order=asc&sort=title'), entireCatalog)
+})
+
 const rows = ['a', 'b', 'c', 'd'].map((id, i) => ({
   id,
   title: id,

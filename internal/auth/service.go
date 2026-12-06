@@ -14,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/config"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/config"
+	"nitold/internal/storage/pg"
 )
 
 type Service struct {

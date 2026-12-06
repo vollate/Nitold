@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { backdropClick } from './backdrop'
 import { Link } from 'react-router-dom'
 import { formatApiError, useI18n } from './i18n'
 
@@ -25,6 +26,9 @@ export function Dialog({
       ref={dialog}
       className="form-dialog panel"
       aria-labelledby={heading}
+      onClick={(e) => {
+        if (!busy && backdropClick(e)) close()
+      }}
       onCancel={(e) => {
         if (busy) e.preventDefault()
         else close()
@@ -40,9 +44,9 @@ export function Brand() {
   return (
     <Link className="brand" to="/" aria-label={t('shell.home')}>
       <span className="brand-mark" aria-hidden>
-        Q
+        N
       </span>{' '}
-      Quic-Image
+      Nitold
     </Link>
   )
 }

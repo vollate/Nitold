@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"quic-image/internal/app"
-	"quic-image/internal/media"
+	"nitold/internal/app"
+	"nitold/internal/media"
 
 	"github.com/google/uuid"
 )
@@ -52,10 +52,10 @@ func comics(t *testing.T, root string) (pages map[string][]byte, cbz []byte) {
 
 func startWorker(t *testing.T) (string, func()) {
 	t.Helper()
-	bin := os.Getenv("QI_TEST_MEDIA_WORKER")
+	bin := os.Getenv("NITOLD_TEST_MEDIA_WORKER")
 	if bin == "" {
-		bin = filepath.Join(t.TempDir(), "qi-media-worker")
-		cmd := exec.CommandContext(t.Context(), "go", "build", "-race", "-o", bin, "../../cmd/qi-media-worker")
+		bin = filepath.Join(t.TempDir(), "nitold-media-worker")
+		cmd := exec.CommandContext(t.Context(), "go", "build", "-race", "-o", bin, "../../cmd/nitold-media-worker")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("build worker: %v: %s", err, out)
 		}
@@ -143,7 +143,7 @@ func firstLabel(t *testing.T, v obj, key string) obj {
 }
 
 func TestM1E2E(t *testing.T) {
-	owner, redis := os.Getenv("QI_TEST_DATABASE_URL"), os.Getenv("QI_TEST_REDIS_URL")
+	owner, redis := os.Getenv("NITOLD_TEST_DATABASE_URL"), os.Getenv("NITOLD_TEST_REDIS_URL")
 	if owner == "" || redis == "" {
 		t.Skip("run tests/integration/verify-docker.sh for live M1 verification")
 	}
@@ -267,7 +267,16 @@ func TestM1E2E(t *testing.T) {
 	assertFields(t, labels[0].(obj), obj{"normalized_key": "artist:demo", "archive_count": 1.})
 	h.fetch(folderPage, boss, 200, "")
 	h.fetch(cover, reader, 304, tag)
-	if os.Getenv("QI_TEST_BROWSER") == "1" {
+	t.Run("overview cover selection", func(t *testing.T) {
+		patch(bookID, 403, reader, obj{"cover_page_no": 2})
+		patch(bookID, 400, mgr, obj{"cover_page_no": 4})
+		assertFields(t, patch(bookID, 200, mgr, obj{"cover_page_no": 2}), obj{"cover_page_no": 2.})
+		assertFields(t, h.get(detail, reader), obj{"cover_page_no": 2.})
+		header, _ := h.fetch(cover+"?preset=thumb&v=2", reader, 200, "")
+		h.fetch(page+"2?preset=thumb", reader, 304, header.Get("ETag"))
+		patch(bookID, 200, mgr, obj{"cover_page_no": 1})
+	})
+	if os.Getenv("NITOLD_TEST_BROWSER") == "1" {
 		t.Run("LiveBrowser", func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "node", "../../web/tests/live-reader.mjs", ts.URL)
 			if out, err := cmd.CombinedOutput(); err != nil {

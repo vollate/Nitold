@@ -23,10 +23,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
-	"quic-image/internal/catalog"
-	"quic-image/internal/jobs/jobstest"
-	"quic-image/internal/media/source"
-	"quic-image/internal/search"
+	"nitold/internal/catalog"
+	"nitold/internal/jobs/jobstest"
+	"nitold/internal/media/source"
+	"nitold/internal/search"
 )
 
 func check(t *testing.T, err error) {
@@ -289,8 +289,8 @@ func TestPreviewApply(t *testing.T) {
 }
 
 func TestRedisWhitelist(t *testing.T) {
-	if os.Getenv("QI_LRR_TEST_REDIS") != "1" {
-		t.Skip("set QI_LRR_TEST_REDIS=1 for disposable Redis ACL test")
+	if os.Getenv("NITOLD_LRR_TEST_REDIS") != "1" {
+		t.Skip("set NITOLD_LRR_TEST_REDIS=1 for disposable Redis ACL test")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -302,7 +302,7 @@ func TestRedisWhitelist(t *testing.T) {
 		}
 		return strings.TrimSpace(string(o))
 	}
-	name := "qi-lrr-test-" + uuid.NewString()
+	name := "nitold-lrr-test-" + uuid.NewString()
 	docker("run", "-d", "--rm", "--name", name, "--pull=never", "-p", "127.0.0.1::6379", "docker.io/library/redis:latest")
 	defer func() {
 		o, err := exec.Command("docker", "rm", "-f", name).CombinedOutput()

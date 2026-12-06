@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
 import type { ArchiveDetail, ArchivePatch } from '../api/types'
 import { LocaleSwitcher, useI18n } from '../i18n'
+import { backdropClick } from '../backdrop'
 import { ErrorBox, useRequiredFieldMessages } from '../ui'
 
 import { AddToCategory } from '../browser/MembershipPicker'
@@ -16,12 +17,14 @@ export default function Drawer({
   page,
   jump,
   update,
+  openOverview,
   close,
 }: {
   a: ArchiveDetail
   page: number
   jump: (n: number) => void
   update: (a: ArchiveDetail) => void
+  openOverview: () => void
   close: () => void
 }) {
   const { t } = useI18n()
@@ -67,7 +70,15 @@ export default function Drawer({
     void patch({ add_labels: [tag] })
   }
   return (
-    <dialog ref={dialog} className="drawer" onCancel={close} aria-labelledby="info-title">
+    <dialog
+      ref={dialog}
+      className="drawer"
+      onClick={(e) => {
+        if (backdropClick(e)) close()
+      }}
+      onCancel={close}
+      aria-labelledby="info-title"
+    >
       <div className="section-line">
         <div className="eyebrow">{t('drawer.kicker')}</div>
         <LocaleSwitcher />
@@ -76,12 +87,17 @@ export default function Drawer({
         </button>
       </div>
       <h2 id="info-title">{a.title}</h2>
-      <Favorite
-        id={a.id}
-        value={a.is_favorite}
-        update={(value) => update({ ...a, is_favorite: value })}
-      />
-      <AddToCategory archiveId={a.id} libraryId={a.library_id}/>
+      <div className="actions">
+        <Favorite
+          id={a.id}
+          value={a.is_favorite}
+          update={(value) => update({ ...a, is_favorite: value })}
+        />
+        <AddToCategory archiveId={a.id} libraryId={a.library_id} />
+        <button type="button" title={t('reader.overviewTitle')} onClick={openOverview}>
+          <span aria-hidden="true">⊞</span> {t('overview.pages')}
+        </button>
+      </div>
       <nav className="tabs" aria-label={t('drawer.tabs')}>
         {tabs.map((key) => (
           <button key={key} aria-pressed={key === tab} onClick={() => setTab(key)}>

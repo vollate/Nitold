@@ -15,15 +15,15 @@ COPY migrations ./migrations
 COPY internal ./internal
 COPY web/embed.go ./web/
 COPY --from=web-builder /src/web/dist ./web/dist
-COPY cmd/quic-image ./cmd/quic-image
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /out/quic-image ./cmd/quic-image
+COPY cmd/nitold ./cmd/nitold
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /out/nitold ./cmd/nitold
 # Pre-own the mount points copied into fresh named volumes by the runtime.
-RUN install -d -o 10001 -g 10001 /rootfs/cache /rootfs/scratch /rootfs/run/qi-media /rootfs/run/qi-plugin
+RUN install -d -o 10001 -g 10001 /rootfs/cache /rootfs/scratch /rootfs/run/nitold-media /rootfs/run/nitold-plugin
 
 FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /rootfs/ /
-COPY --from=builder /out/quic-image /usr/local/bin/quic-image
+COPY --from=builder /out/nitold /usr/local/bin/nitold
 USER 10001:10001
-ENTRYPOINT ["/usr/local/bin/quic-image"]
+ENTRYPOINT ["/usr/local/bin/nitold"]
 CMD ["serve"]

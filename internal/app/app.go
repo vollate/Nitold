@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -14,27 +15,30 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
-	"quic-image/internal/cache"
-	"quic-image/internal/catalog"
-	"quic-image/internal/categories"
-	"quic-image/internal/config"
-	"quic-image/internal/httpapi"
-	"quic-image/internal/importer/lrr"
-	"quic-image/internal/jobs"
-	"quic-image/internal/media"
-	mediacache "quic-image/internal/media/cache"
-	"quic-image/internal/media/render"
-	"quic-image/internal/media/scratch"
-	"quic-image/internal/media/source"
-	"quic-image/internal/media/worker"
-	"quic-image/internal/personal"
-	"quic-image/internal/search"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/cache"
+	"nitold/internal/catalog"
+	"nitold/internal/categories"
+	"nitold/internal/config"
+	"nitold/internal/httpapi"
+	"nitold/internal/importer/lrr"
+	"nitold/internal/jobs"
+	"nitold/internal/media"
+	mediacache "nitold/internal/media/cache"
+	"nitold/internal/media/render"
+	"nitold/internal/media/scratch"
+	"nitold/internal/media/source"
+	"nitold/internal/media/worker"
+	"nitold/internal/personal"
+	"nitold/internal/plugins"
+	"nitold/internal/search"
+	"nitold/internal/storage/pg"
+	"nitold/internal/tlsutil"
 )
 
 type App struct {
+	TLS     *tlsutil.Reloader
 	Pool    *pgxpool.Pool
 	Redis   *cache.RedisClient
 	Auth    *auth.Service
@@ -99,6 +103,15 @@ func RecoverAdmin(ctx context.Context, c config.Config, login, password string) 
 }
 
 func New(ctx context.Context, c config.Config) (*App, error) {
+	var certificates *tlsutil.Reloader
+	var err error
+	// Validate certificates before acquiring connections or starting background work.
+	if c.TLSCertFile != "" || c.TLSKeyFile != "" {
+		certificates, err = tlsutil.NewReloader(c.TLSCertFile, c.TLSKeyFile)
+		if err != nil {
+			return nil, err
+		}
+	}
 	pool, err := runtimePool(ctx, c)
 	if err != nil {
 		return nil, err
@@ -144,6 +157,7 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	searcher := search.NewServiceWithCursorKey(pool, c.CursorKey)
 	queue := jobs.NewStore(pool, redis)
 	api := httpapi.API{
+		TLS:        certificates,
 		Catalog:    catalog.NewService(pool, loader, auth.ErrForbidden),
 		Scanner:    catalog.NewScanner(pool, opener, c.LibraryRoot),
 		Jobs:       queue,
@@ -155,6 +169,10 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 		Config: c, Pool: pool, Redis: redis, Cache: local, Auth: svc, ACL: loader,
 		Limiter: cache.NewRateLimiter(redis, c.RateLimitKey),
 	}
+	api.Plugins = plugins.NewService(pool, loader, api.Catalog, c, queue)
+	api.Plugins.Sources = opener
+	api.Plugins.Renderer = renderer
+	api.Plugins.AfterApply = func() { local.InvalidateAllPolicies(); _ = redis.Delete(context.Background(), redis.LabelsDictKey()) }
 	api.Catalog.SetSharedCache(redis)
 	api.Catalog.SetDimensionProber(opener, c.LibraryRoot)
 	api.Scanner.AfterPublish = func() {
@@ -164,9 +182,10 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 		_ = redis.Delete(context.WithoutCancel(ctx), redis.LabelsDictKey())
 	}
 	sub, stop := context.WithCancel(ctx)
-	a := &App{Pool: pool, Redis: redis, Auth: svc, Handler: api.Router(), stop: stop}
+	a := &App{TLS: certificates, Pool: pool, Redis: redis, Auth: svc, Handler: api.Router(), stop: stop}
 	runner := jobs.NewRunner(queue, c.JobWorkers)
 	runner.RegisterLibraryScan(api.Scanner)
+	runner.Register(jobs.KindPluginBatch, api.Plugins.HandleBatch)
 	a.done.Add(2)
 	go func() { defer a.done.Done(); runner.Run(sub) }()
 	go func() {
@@ -189,8 +208,8 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 func (a *App) Close() { a.stop(); a.done.Wait(); _ = a.Redis.Close(); a.Pool.Close() }
 
 func Serve(ctx context.Context, c config.Config) error {
-	if c.PublicBaseURL == "" {
-		return errors.New("PUBLIC_BASE_URL required to validate Origin")
+	if c.PublicBaseURL == "" && len(c.AllowedOrigins) == 0 {
+		return errors.New("PUBLIC_BASE_URL or ALLOWED_ORIGINS required to validate Origin")
 	}
 	a, err := New(ctx, c)
 	if err != nil {
@@ -199,7 +218,13 @@ func Serve(ctx context.Context, c config.Config) error {
 	defer a.Close()
 	srv := &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, Addr: c.HTTPAddr, Handler: a.Handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Minute, IdleTimeout: time.Minute}
 	done := make(chan error, 1)
-	go func() { done <- srv.ListenAndServe() }()
+	if a.TLS != nil {
+		srv.TLSConfig = a.TLS.TLSConfig()
+		slog.Info("HTTPS enabled", "addr", srv.Addr)
+		go func() { done <- srv.ListenAndServeTLS("", "") }()
+	} else {
+		go func() { done <- srv.ListenAndServe() }()
+	}
 	select {
 	case err := <-done:
 		return err

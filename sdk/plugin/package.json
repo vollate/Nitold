@@ -1,0 +1,7 @@
+{
+  "name": "@nitold/plugin-sdk",
+  "version": "1.0.0",
+  "description": "Type declarations for the Nitold sandbox runtime",
+  "types": "./index.d.ts",
+  "files": ["index.d.ts"]
+}

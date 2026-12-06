@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/jobs"
+	"nitold/internal/auth"
+	"nitold/internal/jobs"
 )
 
 // Select explicit public fields. Queue payloads, leases and scanner paths are internal.

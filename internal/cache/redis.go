@@ -41,7 +41,7 @@ func NewRedisClient(rawURL string, deploymentID uuid.UUID, timeout time.Duration
 	if timeout <= 0 || timeout > maxTimeout {
 		timeout = maxTimeout
 	}
-	r := &RedisClient{prefix: "qi:v3:" + deploymentID.String() + ":", timeout: timeout}
+	r := &RedisClient{prefix: "nitold:v3:" + deploymentID.String() + ":", timeout: timeout}
 	if rawURL != "" {
 		opts, err := redis.ParseURL(rawURL)
 		if err != nil {

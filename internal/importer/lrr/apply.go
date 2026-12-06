@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/catalog"
-	"quic-image/internal/search"
+	"nitold/internal/catalog"
+	"nitold/internal/search"
 )
 
 // Revalidate each decision under a row lock: a new active revision requires

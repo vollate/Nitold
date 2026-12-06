@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/importer/lrr"
+	"nitold/internal/auth"
+	"nitold/internal/importer/lrr"
 )
 
 func (a *API) previewImport(w http.ResponseWriter, r *http.Request) error {

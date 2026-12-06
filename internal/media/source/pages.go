@@ -16,7 +16,7 @@ import (
 
 	_ "golang.org/x/image/webp"
 
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 const maxExpanded = media.MaxArchiveExpandedBytes

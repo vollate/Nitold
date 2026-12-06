@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/scratch"
+	"nitold/internal/media"
+	"nitold/internal/media/scratch"
 )
 
 // Opener owns no resources. Each Open pins one archive or directory until Close.

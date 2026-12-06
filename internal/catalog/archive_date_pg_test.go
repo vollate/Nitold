@@ -11,11 +11,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
-	"quic-image/internal/catalog"
-	"quic-image/internal/jobs/jobstest"
-	"quic-image/internal/media/source"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/catalog"
+	"nitold/internal/jobs/jobstest"
+	"nitold/internal/media/source"
 )
 
 func TestArchiveDate(t *testing.T) {

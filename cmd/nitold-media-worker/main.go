@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"syscall"
 
-	"quic-image/internal/media/render"
-	"quic-image/internal/media/worker"
+	"nitold/internal/media/render"
+	"nitold/internal/media/worker"
 )
 
 func envInt(key string) (int, error) {
@@ -31,16 +31,16 @@ func run() error {
 		case "child":
 			return worker.RunChild(os.Stdin, os.Stdout, render.PureGo{})
 		case "supervise":
-			pool, err := envInt("QI_WORKER_POOL_SIZE")
+			pool, err := envInt("NITOLD_WORKER_POOL_SIZE")
 			if err != nil {
 				return err
 			}
-			jobs, err := envInt("QI_WORKER_MAX_JOBS_PER_PROC")
+			jobs, err := envInt("NITOLD_WORKER_MAX_JOBS_PER_PROC")
 			if err != nil {
 				return err
 			}
 			f := flag.NewFlagSet("supervise", flag.ContinueOnError)
-			path := f.String("socket", "/run/qi-media/media.sock", "Unix socket path")
+			path := f.String("socket", "/run/nitold-media/media.sock", "Unix socket path")
 			f.IntVar(&pool, "pool-size", pool, "child processes (default min(CPUs,4))")
 			f.IntVar(&jobs, "max-jobs", jobs, "recycle after this many jobs (default 500)")
 			if err = f.Parse(os.Args[2:]); err != nil {
@@ -51,7 +51,7 @@ func run() error {
 			return (worker.Supervisor{SocketPath: *path, PoolSize: pool, MaxJobs: jobs}).Serve(ctx)
 		}
 	}
-	return errors.New("usage: qi-media-worker {supervise|child}")
+	return errors.New("usage: nitold-media-worker {supervise|child}")
 }
 
 func main() {

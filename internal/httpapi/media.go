@@ -18,11 +18,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
-	"quic-image/internal/cache"
-	"quic-image/internal/media"
-	"quic-image/internal/media/source"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/cache"
+	"nitold/internal/media"
+	"nitold/internal/media/source"
 )
 
 // Scope authorized locations to the precise immutable policy snapshot. A

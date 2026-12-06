@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './api/client'
 import type { CategoryDTO, CategoryInput, Role, Visibility } from './api/types'
@@ -212,23 +212,39 @@ export default function CategoriesSidebar({
   select: (id: string) => void
 }) {
   const { t } = useI18n()
-  const [open, setOpen] = useState(!!active),
+  const panelId = useId()
+  const [desktop] = useState(() => window.matchMedia('(min-width: 801px)'))
+  const [open, setOpen] = useState(() => !!active || desktop.matches),
     [creating, setCreating] = useState(false),
     [editing, setEditing] = useState<CategoryDTO>()
+  useEffect(() => {
+    const resize = () => setOpen(desktop.matches || !!active)
+    desktop.addEventListener('change', resize)
+    return () => desktop.removeEventListener('change', resize)
+  }, [desktop, active])
   const libs = useQuery({
     queryKey: ['libraries'],
     queryFn: api.libraries,
-    enabled: open && !libraryId,
+    enabled: open,
   })
   const cats = useCategories(libraryId, open),
     client = useQueryClient()
   return (
     <aside className="category-side">
-      <button aria-expanded={open} onClick={() => setOpen(!open)}>
-        {t(active ? 'categories.filtered' : 'categories.title')} {open ? '▾' : '▸'}
-      </button>
-      {open && (
-        <div className="panel stack">
+      <div className="category-head">
+        <button aria-controls={panelId} aria-expanded={open} onClick={() => setOpen(!open)}>
+          {t(active ? 'categories.filtered' : 'categories.title')} {open ? '▾' : '▸'}
+        </button>
+        <button
+          aria-label={t('categories.new')}
+          title={t('categories.new')}
+          onClick={() => setCreating(true)}
+        >
+          ＋
+        </button>
+      </div>
+      <div className="category-fold" id={panelId} inert={!open}>
+        <div className="stack category-groups">
           <button aria-pressed={!active} onClick={() => select('')}>
             {t('categories.all')}
           </button>
@@ -237,43 +253,50 @@ export default function CategoriesSidebar({
           ) : cats.isPending ? (
             <Loading />
           ) : (
-            groups.map((key) => (
-              <section className="stack" key={key}>
-                <h3>{t(`categories.${key}`)}</h3>
-                {cats.data.items
-                  .filter((c) => c.visibility === key)
-                  .map((c) => (
-                    <div className="category-row" key={c.id}>
-                      <button
-                        disabled={!c.enabled}
-                        aria-pressed={active === c.id}
-                        onClick={() => select(c.id)}
-                      >
-                        {c.name} <small>{c.archive_count}</small>
-                        {!libraryId && (
-                          <small className="category-source">
-                            {t(`categories.${c.kind}`)} ·{' '}
-                            {libs.data?.items.find((l) => l.id === c.library_id)?.name ??
-                              c.library_id}
-                          </small>
-                        )}
-                      </button>
-                      {c.can_edit && (
-                        <button
-                          aria-label={t('categories.edit', { name: c.name })}
-                          onClick={() => setEditing(c)}
-                        >
-                          {t('common.edit')}
-                        </button>
-                      )}
-                    </div>
-                  ))}
-              </section>
-            ))
+            groups.map((key) => {
+              const categories = cats.data.items.filter((c) => c.visibility === key)
+              return (
+                categories.length > 0 && (
+                  <section className="stack" key={key}>
+                    <h3>{t(`categories.${key}`)}</h3>
+                    {categories.map((c) => {
+                      const source =
+                        libs.data?.items.find((l) => l.id === c.library_id)?.name ?? c.library_id
+                      return (
+                        <div className="category-row" key={c.id}>
+                          <button
+                            title={`${c.name} · ${t(`categories.${c.kind}`)} · ${source}`}
+                            disabled={!c.enabled}
+                            aria-pressed={active === c.id}
+                            onClick={() => select(c.id)}
+                          >
+                            {c.kind === 'dynamic' && (
+                              <small aria-label={t('categories.dynamic')}>✧</small>
+                            )}
+                            <span className="category-name">{c.name}</span>
+                            {!libraryId && (libs.data?.items.length ?? 0) > 1 && (
+                              <small className="category-source">{source}</small>
+                            )}
+                            <small className="category-count">{c.archive_count}</small>
+                          </button>
+                          {c.can_edit && (
+                            <button
+                              aria-label={t('categories.edit', { name: c.name })}
+                              onClick={() => setEditing(c)}
+                            >
+                              ✎
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </section>
+                )
+              )
+            })
           )}
-          <button onClick={() => setCreating(true)}>＋ {t('categories.new')}</button>
         </div>
-      )}
+      </div>
       {editing && (
         <EditCategory
           c={editing}

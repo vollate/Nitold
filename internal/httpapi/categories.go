@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/categories"
+	"nitold/internal/categories"
 )
 
 func (a *API) listCategories(s scope, w http.ResponseWriter, r *http.Request) error {

@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/authz"
-	"quic-image/internal/cache"
+	"nitold/internal/authz"
+	"nitold/internal/cache"
 )
 
 type Store struct {
@@ -107,6 +107,12 @@ func readEvent(row pgx.Row) (JobEvent, error) {
 func (s *Store) AppendEvent(ctx context.Context, jobID uuid.UUID, eventType string, payload map[string]any) (JobEvent, error) {
 	return s.append(ctx, jobID, eventType, payload, nil)
 }
+
+// AppendOwnedEvent refuses events from cancelled jobs or stale workers.
+func (s *Store) AppendOwnedEvent(ctx context.Context, j Job, kind string, p map[string]any) error {
+	_, err := s.append(ctx, j.ID, kind, p, &j)
+	return err
+}
 func (s *Store) append(ctx context.Context, id uuid.UUID, kind string, p map[string]any, owned *Job) (JobEvent, error) {
 	snapshot := ""
 	where := ` WHERE id=$1`
@@ -115,6 +121,9 @@ func (s *Store) append(ctx context.Context, id uuid.UUID, kind string, p map[str
 		if kind == "scan.progress" {
 			// Commit the public snapshot and its private event under the same fence.
 			snapshot = `,result=($3::jsonb - 'rel_path')`
+		}
+		if kind == "plugin.progress" {
+			snapshot = `,progress=($3::jsonb->>'done')::float8 / nullif(($3::jsonb->>'total')::float8,0)`
 		}
 		where += ` AND status='running' AND lease_owner=$4 AND lease_token=$5 AND lease_until>clock_timestamp() AND NOT cancel_requested`
 		args = append(args, owned.LeaseOwner, owned.LeaseToken)

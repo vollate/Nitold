@@ -14,9 +14,9 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/term"
 
-	"quic-image/internal/app"
-	"quic-image/internal/config"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/app"
+	"nitold/internal/config"
+	"nitold/internal/storage/pg"
 )
 
 func promptConfirmedPassword() (string, error) {
@@ -49,7 +49,7 @@ func promptConfirmedPassword() (string, error) {
 }
 
 func run(ctx context.Context, args []string) error {
-	usage := errors.New("usage: quic-image serve | migrate | import-labels --library UUID --backup FILE [--apply] [--import-categories] [--login ADMIN] | admin bootstrap --login KEY --name NAME [--password PASSWORD] | admin recover --login KEY [--password PASSWORD]")
+	usage := errors.New("usage: nitold serve | migrate | import-labels --library UUID --backup FILE [--apply] [--import-categories] [--login ADMIN] | admin bootstrap --login KEY --name NAME [--password PASSWORD] | admin recover --login KEY [--password PASSWORD]")
 	if len(args) == 0 {
 		return usage
 	}

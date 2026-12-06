@@ -49,7 +49,7 @@ function cached(key: string): { settings: DisplaySettings; pending: Patch } {
 // Mounted once per signed-in session. Cache both the usable offline snapshot
 // and which fields still need merging (not a stale copy of all preferences).
 export function useBrowserPreferences(userId: string) {
-  const key = `qi.browser.${userId}`
+  const key = `nitold.browser.${userId}`
   const [initial] = useState(() => cached(key))
   const [settings, setSettings] = useState(initial.settings)
   const pending = useRef(initial.pending)

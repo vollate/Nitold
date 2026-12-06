@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/storage/pg"
+	"nitold/internal/storage/pg"
 )
 
 // Pool migrates a private cluster, then switches to the unprivileged qi_app.
@@ -24,7 +24,7 @@ func Pool(t *testing.T) *pgxpool.Pool {
 			t.Skipf("%s unavailable", bin)
 		}
 	}
-	dir, err := os.MkdirTemp("", "qi-pg-")
+	dir, err := os.MkdirTemp("", "nitold-pg-")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/scratch"
+	"nitold/internal/media"
+	"nitold/internal/media/scratch"
 )
 
 type pdfSource struct {
@@ -148,7 +148,7 @@ func (p *pdfSource) windowKey(n int) [32]byte {
 	return sha256.Sum256([]byte(fmt.Sprintf("pdf/png/150/v1:%x:%d", p.key, n)))
 }
 func (p *pdfSource) renderWindow(ctx context.Context, w *scratch.Writer, start int) error {
-	dir, err := os.MkdirTemp("", "qi-poppler-")
+	dir, err := os.MkdirTemp("", "nitold-poppler-")
 	if err != nil {
 		return err
 	}

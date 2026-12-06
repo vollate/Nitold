@@ -79,7 +79,7 @@ export async function saveCloudLocale(
   }
 }
 
-const storageKey = 'qi.locale'
+const storageKey = 'nitold.locale'
 function stored(): LocalePreference {
   try {
     return normalizeLocalePreference(localStorage.getItem(storageKey))

@@ -21,7 +21,7 @@ import (
 	"golang.org/x/image/vp8l"
 	_ "golang.org/x/image/webp"
 
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 // PureGo decodes JPEG, PNG, first-frame GIF and WebP and emits JPEG, PNG or lossless WebP.

@@ -13,11 +13,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/authz"
-	"quic-image/internal/catalog"
-	"quic-image/internal/catalog/readmodel"
-	"quic-image/internal/search"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/authz"
+	"nitold/internal/catalog"
+	"nitold/internal/catalog/readmodel"
+	"nitold/internal/search"
+	"nitold/internal/storage/pg"
 )
 
 type Service struct {

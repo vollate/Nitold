@@ -1,4 +1,4 @@
-# Quic-Image web
+# Nitold web
 
 Dark-first Chinese comic library, reader, and management console. React Router owns the browser URLs; TanStack Query loads server-filtered lists. The catalog's library, DSL, order, sort, and page live in the URL, so returning from the reader preserves a search. Admin queries are never used to populate catalog suggestions or the manager workspace.
 

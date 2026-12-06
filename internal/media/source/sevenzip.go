@@ -9,8 +9,8 @@ import (
 
 	"github.com/bodgit/sevenzip"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/scratch"
+	"nitold/internal/media"
+	"nitold/internal/media/scratch"
 )
 
 // File.Open may seek through a solid stream before returning a member reader.

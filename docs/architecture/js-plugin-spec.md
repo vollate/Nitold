@@ -11,13 +11,13 @@
 
 ## 1. 运行时与隔离架构（Deno Sidecar）
 
-插件运行在标准 Docker Compose 可选容器 **`qi-plugin-runner`**（`--profile plugins`）中，不进入 Go Web 进程，无需嵌套 OCI daemon 或 Docker socket：
+插件运行在标准 Docker Compose 可选容器 **`nitold-plugin-runner`**（`--profile plugins`）中，不进入 Go Web 进程，无需嵌套 OCI daemon 或 Docker socket：
 
 ```text
 Go App / Coordinator / Broker
    │  Unix Socket (plugin.sock)
    ▼
-qi-plugin-runner (network_mode: none, read_only, cap_drop: ALL, 512 MiB, 128 PID)
+nitold-plugin-runner (network_mode: none, read_only, cap_drop: ALL, 512 MiB, 128 PID)
    └── Trusted Launcher (默认并发 2–4 个独立 Deno 子进程)
           ├── Fresh Deno Subprocess #1 (--no-remote --no-npm --cached-only, 零 --allow-*)
           └── Fresh Deno Subprocess #2 ...
@@ -25,10 +25,10 @@ qi-plugin-runner (network_mode: none, read_only, cap_drop: ALL, 512 MiB, 128 PID
 ```
 
 - **并发与批量能力**：
-  - 单个 `qi-plugin-runner`（512 MiB）默认支持 **2–4 个并发**，配合 Go Coordinator 的 **批量任务（1 个 Batch `job` 调度一批作品，如按 `untag` 筛出的新书列表）**，不再每本单独建一条 job 或全站单线程排队。
+  - 单个 `nitold-plugin-runner`（512 MiB）默认支持 **2–4 个并发**，配合 Go Coordinator 的 **批量任务（1 个 Batch `job` 调度一批作品，如按 `untag` 筛出的新书列表）**，不再每本单独建一条 job 或全站单线程排队。
   - 每次调用均为独立零权限 Deno 子进程（不传任何 `--allow-*` 标志、`--v8-flags=--max-old-space-size=128`），结束后杀进程组并清理临时目录，不跨插件/跨任务共享全局状态。
 - **本地开发热重载模式（Dev Mode）**：
-  - 当管理员显式设置 `QI_PLUGINS_DEV_DIR`（仅限本地/开发部署）时，允许直接从挂载目录加载未打包的 `plugin.json` + `index.js` 调试并即时生效，无需每次改代码递增 SemVer 重新上传。生产环境默认关闭。
+  - 当管理员显式设置 `NITOLD_PLUGINS_DEV_DIR`（仅限本地/开发部署）时，允许直接从挂载目录加载未打包的 `plugin.json` + `index.js` 调试并即时生效，无需每次改代码递增 SemVer 重新上传。生产环境默认关闭。
 
 ---
 
@@ -126,12 +126,12 @@ qi-plugin-runner (network_mode: none, read_only, cap_drop: ALL, 512 MiB, 128 PID
 
 ---
 
-## 4. TypeScript SDK (`@quic-image/plugin-sdk`)
+## 4. TypeScript SDK (`@nitold/plugin-sdk`)
 
 ```ts
 export {};
 declare global {
-  namespace Quic {
+  namespace Nitold {
     type PluginType = "metadata" | "tagger" | "hook" | "script";
     type Format = "zip" | "rar" | "seven_zip" | "tar" | "pdf" | "folder";
 
@@ -236,7 +236,7 @@ declare global {
     type MetadataHandler<C = Record<string, unknown>> =
       (ctx: InvocationContext<C>) => MetadataPatch | Promise<MetadataPatch>;
   }
-  const quic: Quic.SDK;
+  const nitold: Nitold.SDK;
 }
 ```
 
@@ -263,15 +263,15 @@ declare global {
 // @ts-check
 /**
  * 示例：按标题或封面缩略图调用外部图库 API 抓取标签与来源 URL
- * @param {Quic.InvocationContext<{ useCoverFallback?: boolean }>} ctx
- * @returns {Promise<Quic.MetadataPatch>}
+ * @param {Nitold.InvocationContext<{ useCoverFallback?: boolean }>} ctx
+ * @returns {Promise<Nitold.MetadataPatch>}
  */
 export default async function run(ctx) {
-  const meta = await quic.archive.getMeta();
+  const meta = await nitold.archive.getMeta();
   const q = encodeURIComponent(meta.title);
 
   // 1. 优先按标题搜索外部站点 API（凭据由 Go Broker 自动注入）
-  let res = await quic.http.fetch(`https://api.example-gallery.org/v1/search?q=${q}`, {
+  let res = await nitold.http.fetch(`https://api.example-gallery.org/v1/search?q=${q}`, {
     method: "GET",
     credentials: "plugin-bound",
   });
@@ -279,8 +279,8 @@ export default async function run(ctx) {
 
   // 2. 标题未命中且允许封面回退时，上传封面缩略图以图搜图
   if ((!data.items || data.items.length === 0) && ctx.config.useCoverFallback) {
-    const thumb = await quic.archive.readCoverThumb({ maxWidth: 480, maxBytes: 256 * 1024 });
-    res = await quic.http.fetch("https://api.example-gallery.org/v1/search/image", {
+    const thumb = await nitold.archive.readCoverThumb({ maxWidth: 480, maxBytes: 256 * 1024 });
+    res = await nitold.http.fetch("https://api.example-gallery.org/v1/search/image", {
       method: "POST",
       credentials: "plugin-bound",
       multipart: [{ name: "file", value: thumb.bytes, filename: "cover.webp", contentType: thumb.mime }],
@@ -290,11 +290,11 @@ export default async function run(ctx) {
 
   const hit = data.items?.[0];
   if (!hit) {
-    quic.log.info("No external match found", { archiveId: meta.id });
+    nitold.log.info("No external match found", { archiveId: meta.id });
     return {};
   }
 
-  /** @type {Quic.Label[]} */
+  /** @type {Nitold.Label[]} */
   const addLabels = (hit.tags ?? []).map((t) => ({
     namespace: String(t.namespace ?? "").trim(),
     value: String(t.name ?? "").trim(),

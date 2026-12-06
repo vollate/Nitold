@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useImperativeHandle, type CSSProperties, type Ref } from 'react'
+import { useLayoutEffect, useRef, useState, useImperativeHandle, type CSSProperties, type Ref } from 'react'
+import { Link } from 'react-router-dom'
 import { media } from '../api/client'
 import type { ArchiveDetail } from '../api/types'
 
@@ -6,6 +7,21 @@ import { useI18n } from '../i18n'
 
 export interface StripHandle {
   jump(page: number): void
+  scrollStep(direction: 1 | -1): void
+}
+
+function StripImage({ url, alt, style }: { url: string; alt: string; style?: CSSProperties }) {
+  const { t } = useI18n()
+  const img = useRef<HTMLImageElement>(null)
+  const [failed, setFailed] = useState(false)
+  return <>
+    <img ref={img} alt={alt} decoding="async" data-url={url} style={style}
+      onLoad={() => setFailed(false)} onError={() => setFailed(true)} />
+    {failed && <div className="strip-error" style={style}><button onClick={() => {
+      setFailed(false)
+      img.current!.src = url
+    }}>{alt} · {t('reader.imageError')} · {t('common.retry')}</button></div>}
+  </>
 }
 export default function Webtoon({
   archive,
@@ -14,6 +30,9 @@ export default function Webtoon({
   initialPage,
   onPage,
   handle,
+  nextState,
+  maxWidth,
+  back = '/',
 }: {
   archive: ArchiveDetail
   preset: 'original' | 'desktop'
@@ -21,25 +40,35 @@ export default function Webtoon({
   initialPage: number
   onPage: (page: number) => void
   handle: Ref<StripHandle>
+  nextState: 'loading' | 'none' | { title: string; open: () => void; busy?: boolean }
+  maxWidth?: string
+  back?: string
 }) {
   const { t } = useI18n()
   const root = useRef<HTMLDivElement>(null),
     currentPageRef = useRef(initialPage),
-    programmed = useRef(-1)
-  const jump = (n: number) => {
+    ratio = useRef(0),
+    programmed = useRef(-1),
+    pageNodes = useRef<NodeListOf<HTMLElement> | null>(null)
+  const jump = (n: number, fraction = 0) => {
     const r = root.current,
       p = r?.querySelector<HTMLElement>(`[data-page="${n}"]`)
     if (r && p) {
       currentPageRef.current = n
-      r.scrollTop = p.offsetTop
+      ratio.current = fraction
+      r.scrollTop = p.offsetTop + fraction * p.offsetHeight
       programmed.current = r.scrollTop
     }
   }
-  useImperativeHandle(handle, () => ({ jump }), [])
+  useImperativeHandle(handle, () => ({ jump, scrollStep(direction) {
+    const r = root.current
+    if (r) r.scrollBy({ top: direction * r.clientHeight * .85, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  } }), [])
   useLayoutEffect(() => {
-    jump(currentPageRef.current)
-  }, [fit])
+    jump(currentPageRef.current, ratio.current)
+  }, [fit, maxWidth])
   useLayoutEffect(() => {
+    pageNodes.current = root.current!.querySelectorAll('[data-page]')
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries)
@@ -58,12 +87,14 @@ export default function Webtoon({
     <div
       className={`stage webtoon gap-0 fit-${fit}`}
       ref={root}
+      style={{ '--webtoon-max-w': maxWidth === 'auto' ? undefined : maxWidth } as CSSProperties}
       onScroll={(e) => {
         const r = e.currentTarget
         if (r.scrollTop === programmed.current) return
         programmed.current = -1
         // Track by vertical position: horizontal panning can leave a narrow page offscreen.
-        const pages = r.children as HTMLCollectionOf<HTMLElement>
+        const pages = pageNodes.current
+        if (!pages) return
         let lo = 0,
           hi = pages.length - 1
         if (hi < 0) return
@@ -73,10 +104,11 @@ export default function Webtoon({
           else hi = mid - 1
         }
         currentPageRef.current = Number(pages[lo].dataset.page)
+        ratio.current = Math.min(1, Math.max(0, (r.scrollTop - pages[lo].offsetTop) / (pages[lo].offsetHeight || 1)))
         onPage(currentPageRef.current)
       }}
     >
-      {archive.pages.map((p) => {
+      {archive.pages.map((p, i) => {
         const probed = p.width > 0 && p.height > 0
         const tiles = probed ? p.tiles : undefined
         const tileURL = (i: number) =>
@@ -88,7 +120,7 @@ export default function Webtoon({
             'auto',
             preset === 'desktop' ? 1600 : undefined,
           )
-        return (
+        const frame = (
           <div
             key={p.page_no}
             data-page={p.page_no}
@@ -108,11 +140,10 @@ export default function Webtoon({
           >
             {tiles?.length ? (
               tiles.map((tile) => (
-                <img
-                  key={tile.index}
+                <StripImage
+                  key={tileURL(tile.index)}
                   alt={t('reader.tile', { page: p.page_no, tile: tile.index + 1 })}
-                  decoding="async"
-                  data-url={tileURL(tile.index)}
+                  url={tileURL(tile.index)}
                   style={{
                     left: `${(100 * tile.x) / p.width}%`,
                     top: `${(100 * tile.y) / p.height}%`,
@@ -122,12 +153,31 @@ export default function Webtoon({
                 />
               ))
             ) : (
-              <img
+              <StripImage
+                key={preset}
                 alt={t('reader.page', { page: p.page_no })}
-                decoding="async"
-                data-url={media.page(archive.id, archive.active_revision_id, p.page_no, preset)}
+                url={media.page(archive.id, archive.active_revision_id, p.page_no, preset)}
               />
             )}
+          </div>
+        )
+        if (i < archive.pages.length - 1) return frame
+        return (
+          <div key={p.page_no} className="webtoon-tail">
+            {frame}
+            <footer className="webtoon-end">
+              <strong>{t('reader.endOfWork')}</strong>
+              {typeof nextState === 'object' ? (
+                <button className="primary" onClick={nextState.open} disabled={nextState.busy}>
+                  {t('reader.nextArchiveTitle', { title: nextState.title })}
+                </button>
+              ) : (
+                <small>{t(nextState === 'loading' ? 'common.loading' : 'reader.endOfList')}</small>
+              )}
+              <Link to={back} replace>
+                ← {t('reader.library')}
+              </Link>
+            </footer>
           </div>
         )
       })}

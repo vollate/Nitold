@@ -17,9 +17,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/catalog"
-	"quic-image/internal/jobs/jobstest"
-	"quic-image/internal/media"
+	"nitold/internal/catalog"
+	"nitold/internal/jobs/jobstest"
+	"nitold/internal/media"
 )
 
 func TestQueue(t *testing.T) {

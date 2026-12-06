@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/argon2"
-	"quic-image/internal/config"
+	"nitold/internal/config"
 )
 
 const defaultMemory = 64 * 1024

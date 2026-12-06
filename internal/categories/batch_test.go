@@ -3,7 +3,7 @@ package categories
 import (
 	"errors"
 	"github.com/google/uuid"
-	"quic-image/internal/catalog/readmodel"
+	"nitold/internal/catalog/readmodel"
 	"testing"
 )
 

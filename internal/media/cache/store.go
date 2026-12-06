@@ -19,8 +19,8 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	coord "quic-image/internal/cache"
-	"quic-image/internal/media"
+	coord "nitold/internal/cache"
+	"nitold/internal/media"
 )
 
 // LoadSourceFunc supplies the encoded page and MIME type on a cache miss.

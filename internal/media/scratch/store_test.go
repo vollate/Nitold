@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 func testStore(t *testing.T, quota int64) *Store {

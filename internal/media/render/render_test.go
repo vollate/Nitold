@@ -13,8 +13,8 @@ import (
 	"math"
 	"testing"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/render"
+	"nitold/internal/media"
+	"nitold/internal/media/render"
 )
 
 func fixture(t *testing.T, w, h int) []byte {

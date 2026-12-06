@@ -12,6 +12,7 @@ import (
 )
 
 const KindLibraryScan = "library.scan"
+const KindPluginBatch = "plugin.batch"
 
 var ErrLeaseLost = errors.New("job lease lost")
 

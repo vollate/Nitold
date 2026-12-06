@@ -10,9 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"quic-image/internal/authz"
-	"quic-image/internal/media"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/authz"
+	"nitold/internal/media"
+	"nitold/internal/storage/pg"
 )
 
 // Enrichment is best effort. Never hold a database transaction during file I/O,

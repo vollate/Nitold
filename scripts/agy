@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Run against the current directory, not the image build context.
+set -euo pipefail
+engine=${CONTAINER_ENGINE:-docker}
+image=localhost/quic-image-agy:dev
+build_dir=$(cd "$(dirname "$0")/../build/agy" && pwd -P)
+uid=$(id -u) gid=$(id -g)
+user_args=(--user "$uid:$gid")
+if [[ $("$engine" version) == *'Podman Engine'* ]]; then
+    user_args+=(--userns=keep-id)
+    # Podman forwards proxy variables, but container loopback isn't the host.
+    for key in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; do
+        value=${!key:-}
+        if [[ $value =~ ^(https?://)(127\.0\.0\.1|localhost)(:|/) ]]; then
+            export "$key=${BASH_REMATCH[1]}host.containers.internal${value#*"${BASH_REMATCH[2]}"}"
+        fi
+    done
+elif [[ $("$engine" info --format '{{json .SecurityOptions}}') == *rootless* ]]; then
+    # In rootless Docker, container UID 0 maps to the invoking host user.
+    user_args=(--user 0:0)
+fi
+
+if [[ ${1:-} == --rebuild ]]; then
+    exec "$engine" build -t "$image" "$build_dir"
+elif ! "$engine" image inspect "$image" >/dev/null 2>&1; then
+    "$engine" build -t "$image" "$build_dir" >&2
+fi
+
+state=$HOME/.gemini/antigravity-cli
+scope=${XDG_CONFIG_HOME:-$HOME/.config}/antigravity/credential-user-scope
+for file in "$state/antigravity-oauth-token" "$scope"; do
+    if [[ ! -s $file || ! -r $file ]]; then
+        printf 'Missing or unreadable %s; sign in with agy on the host first.\n' "$file" >&2
+        exit 1
+    fi
+done
+home=${XDG_STATE_HOME:-$HOME/.local/state}/quic-image/agy-home
+(umask 077; mkdir -p "$home/.gemini/antigravity-cli" "$home/.config/antigravity" "$home/.pi/agent")
+args=(--rm -i "${user_args[@]}" --cap-drop=ALL --security-opt=no-new-privileges
+    --mount "type=bind,src=$(pwd -P),dst=/workspace" --workdir /workspace
+    --mount "type=bind,src=$home,dst=/home/agent"
+    --mount "type=bind,src=$state/antigravity-oauth-token,dst=/run/agy/host-token,readonly"
+    --mount "type=bind,src=$scope,dst=/home/agent/.config/antigravity/credential-user-scope,readonly"
+    -e HOME=/home/agent -e XDG_CONFIG_HOME=/home/agent/.config -e TERM)
+# Nix's nvim is a wrapper with absolute store references. Mount only its
+# runtime closure, not the entire host store. Otherwise use the image's nvim.
+nvim_bin=$(command -v nvim || :)
+if [[ -n $nvim_bin ]]; then
+    nvim_bin=$(realpath "$nvim_bin")
+    if [[ $nvim_bin == /nix/store/*/bin/nvim ]]; then
+        closure=$(nix-store --query --requisites "${nvim_bin%/bin/nvim}")
+        while IFS= read -r pkg; do
+            args+=(--mount "type=bind,src=$pkg,dst=$pkg,readonly")
+        done <<< "$closure"
+        args+=(--mount "type=bind,src=$nvim_bin,dst=/usr/local/bin/nvim,readonly")
+    fi
+fi
+# Resolve Home Manager's out-of-store symlinks. Don't share backups or undo history.
+profile=${NVIM_APPNAME:-nvim}
+config=${XDG_CONFIG_HOME:-$HOME/.config}/$profile
+data=${XDG_DATA_HOME:-$HOME/.local/share}/$profile
+args+=(-e "NVIM_APPNAME=$profile")
+(umask 077; mkdir -p "$home/.config/$profile" "$home/.local/share/$profile")
+# Leave the config parent writable for plugin-generated files (e.g. after/syntax).
+for item in "$config"/*; do
+    [[ -e $item ]] || continue
+    args+=(--mount "type=bind,src=$(realpath "$item"),dst=/home/agent/.config/$profile/${item##*/},readonly")
+done
+for item in lazy site; do
+    [[ -d $data/$item ]] || continue
+    args+=(--mount "type=bind,src=$(realpath "$data/$item"),dst=/home/agent/.local/share/$profile/$item,readonly")
+done
+
+# Share Pi configuration and installed packages, not host sessions, helpers or trust.
+pi_dir=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}
+for item in settings.json models.json keybindings.json mcp.json AGENTS.override.md AGENTS.md AGENTS.MD CLAUDE.md CLAUDE.MD SYSTEM.md APPEND_SYSTEM.md extensions skills prompts themes npm git; do
+    [[ -e $pi_dir/$item ]] || continue
+    args+=(--mount "type=bind,src=$pi_dir/$item,dst=/home/agent/.pi/agent/$item,readonly")
+done
+# These files must be replaceable for token refresh and model discovery.
+for item in auth.json models-store.json; do
+    [[ -s $pi_dir/$item ]] || continue
+    args+=(--mount "type=bind,src=$pi_dir/$item,dst=/run/agy/pi-$item,readonly")
+done
+[[ ! -t 0 || ! -t 1 ]] || args+=(-t)
+exec "$engine" run "${args[@]}" "$image" "$@"

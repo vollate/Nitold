@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/catalog"
-	"quic-image/internal/jobs/jobstest"
-	"quic-image/internal/media"
-	"quic-image/internal/media/source"
+	"nitold/internal/catalog"
+	"nitold/internal/jobs/jobstest"
+	"nitold/internal/media"
+	"nitold/internal/media/source"
 )
 
 // Use real discovery and filesystem metadata, but count (or block) decoder opens.

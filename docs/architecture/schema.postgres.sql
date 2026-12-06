@@ -1,4 +1,4 @@
--- Quic-Image canonical PostgreSQL 16/17+ baseline schema.
+-- Nitold canonical PostgreSQL 16/17+ baseline schema.
 -- Run ONCE in an empty database: psql -v ON_ERROR_STOP=1 -f schema.postgres.sql
 --
 -- Roles:

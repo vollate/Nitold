@@ -141,7 +141,7 @@ export function JobMonitor({
   if (detail.error) return <ErrorBox error={detail.error} retry={detail.refetch} />
   const { done, total, current } = counts
   return (
-    <div className="scan-report">
+    <div className="scan-report" data-status={job.status}>
       <b>
         {jobKind(job.kind, t)} · {t(`jobs.status.${job.status}`)}
       </b>

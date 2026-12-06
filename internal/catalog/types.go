@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 var ErrInvalidInput = errors.New("invalid catalog input")

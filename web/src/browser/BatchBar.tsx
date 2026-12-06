@@ -4,6 +4,7 @@ import { api, media } from '../api/client'
 import type { CategoryDTO } from '../api/types'
 import { useI18n } from '../i18n'
 import { Dialog, ErrorBox } from '../ui'
+import { RunPluginButton } from '../plugins/RunPlugin'
 import LabelSearch from '../LabelSearch'
 import { MembershipPicker } from './MembershipPicker'
 import { commonLabels, type Selection, type Selected } from './selection'
@@ -96,6 +97,7 @@ function EditLabels({
 }
 export function BatchBar({
   selected,
+  visibleIds,
   clear,
   remove,
   category,
@@ -103,6 +105,7 @@ export function BatchBar({
   invert,
 }: {
   selected: Selection
+  visibleIds: Set<string>
   clear: () => void
   remove: (id: string) => void
   category?: CategoryDTO
@@ -117,6 +120,7 @@ export function BatchBar({
   const libs = useQuery({ queryKey: ['libraries'], queryFn: api.libraries }),
     items = [...selected.values()],
     ids = items.map((a) => a.id),
+    other = ids.filter((id) => !visibleIds.has(id)).length,
     manageable = items.filter((a) => a.can_manage),
     local = items.filter((a) => a.library_id === category?.library_id)
   const saved = () => {
@@ -129,7 +133,7 @@ export function BatchBar({
     <aside className="batch-bar panel">
       <fieldset disabled={action.isPending} className="actions">
         <button popoverTarget={id} aria-expanded={tray}>
-          {t('gallery.selected', { n: ids.length })} ▴
+          {t(other ? 'gallery.selectedOffPage' : 'gallery.selected', { n: ids.length, other })} ▴
         </button>
         <div
           id={id}
@@ -160,6 +164,7 @@ export function BatchBar({
         <button onClick={invert}>{t('gallery.invert')}</button>
         <button onClick={clear}>{t('gallery.clear')}</button>
         <MembershipPicker items={items} batch />
+        {manageable.length > 0 && <RunPluginButton batch={manageable} />}
         {category && local.length > 0 && (
           <button
             onClick={() =>

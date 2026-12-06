@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/cache"
+	"nitold/internal/cache"
 )
 
 func testRedis(t *testing.T, url string) {

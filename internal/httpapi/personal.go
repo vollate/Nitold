@@ -6,8 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/personal"
-	"quic-image/internal/search"
+	"nitold/internal/personal"
+	"nitold/internal/search"
 )
 
 func (a *API) favorite(s scope, w http.ResponseWriter, r *http.Request) error {

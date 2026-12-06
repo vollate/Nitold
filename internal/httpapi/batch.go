@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"quic-image/internal/auth"
+	"nitold/internal/auth"
 )
 
 type selection struct {

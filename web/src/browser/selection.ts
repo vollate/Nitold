@@ -1,4 +1,15 @@
 import type { Archive } from '../api/types'
+import type { parseCatalogParams } from '../reader/nextArchive'
+
+export function selectionScope(
+  catalog: ReturnType<typeof parseCatalogParams>,
+  requestedQuery: string,
+) {
+  const { library_id, active, q, newOnly, untagged } = catalog
+  // Rows may still belong to the debounced query while the search box is changing.
+  return JSON.stringify([library_id, active, q, requestedQuery, newOnly, untagged])
+}
+
 export type Selected = Pick<Archive, 'id' | 'library_id' | 'can_manage' | 'labels' | 'title'>
 export type Selection = Map<string, Selected>
 export function selectItems(previous: Selection, items: Selected[], toggle = false): Selection {

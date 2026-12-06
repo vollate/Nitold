@@ -22,7 +22,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 type Store struct {
@@ -77,7 +77,7 @@ func NewStore(dir string, quota int64) (*Store, error) {
 	}
 	for _, e := range es {
 		p := filepath.Join(dir, e.Name())
-		if e.IsDir() && strings.HasPrefix(e.Name(), ".qi-extract-") {
+		if e.IsDir() && strings.HasPrefix(e.Name(), ".nitold-extract-") {
 			if err = os.RemoveAll(p); err != nil {
 				return nil, err
 			}
@@ -340,7 +340,7 @@ func (s *Store) Get(ctx context.Context, key [32]byte, fill func(*Writer) error)
 	}
 }
 func (s *Store) fill(ctx context.Context, k string, fill func(*Writer) error) (err error) {
-	tmp, err := os.MkdirTemp(s.dir, ".qi-extract-")
+	tmp, err := os.MkdirTemp(s.dir, ".nitold-extract-")
 	if err != nil {
 		return err
 	}

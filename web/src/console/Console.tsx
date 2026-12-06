@@ -1,5 +1,4 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import type { User } from '../api/types'
 import { useI18n } from '../i18n'
 import { Heading } from '../ui'
@@ -8,13 +7,17 @@ import People from './People'
 import Policies from './Policies'
 import Jobs from './Jobs'
 import Importer from './Importer'
+import Plugins from './Plugins'
+import System from './System'
 export default function Console({ user }: { user: User }) {
   const { t } = useI18n()
-  const [tab, setTab] = useState(0),
-    isAdmin = user.role === 'admin'
-  const tabs = ['libraries', 'jobs', 'people', 'policies', 'importer'] as const
+  const [params, setParams] = useSearchParams()
+  const isAdmin = user.role === 'admin'
+  const tabs = ['libraries', 'jobs', 'people', 'policies', 'importer', 'plugins', 'system'] as const
+  const visible = isAdmin ? tabs : tabs.slice(0, 2)
+  const tab = visible.find((v) => v === params.get('tab')) ?? 'libraries'
   return (
-    <main className="shell">
+    <main className="shell console-shell">
       <Link className="text-link" to="/">
         ← {t('console.back')}
       </Link>
@@ -26,27 +29,31 @@ export default function Console({ user }: { user: User }) {
       </Heading>
       <>
         <nav className="tabs" aria-label={t('console.panel')}>
-          {(isAdmin ? tabs : tabs.slice(0, 2)).map((v, i) => (
-            <button key={v} aria-pressed={i === tab} onClick={() => setTab(i)}>
+          {visible.map((v) => (
+            <button key={v} aria-pressed={v === tab} onClick={() => setParams({ tab: v })}>
               {t(`console.tab.${v}`)}
             </button>
           ))}
         </nav>
-        {tab === 0 ? (
+        {tab === 'libraries' ? (
           isAdmin ? (
             <AdminLibraries />
           ) : (
             <ManagerLibraries />
           )
-        ) : tab === 1 ? (
+        ) : tab === 'jobs' ? (
           <Jobs />
         ) : isAdmin ? (
-          tab === 2 ? (
+          tab === 'people' ? (
             <People />
-          ) : tab === 3 ? (
+          ) : tab === 'policies' ? (
             <Policies />
-          ) : (
+          ) : tab === 'importer' ? (
             <Importer />
+          ) : tab === 'plugins' ? (
+            <Plugins />
+          ) : (
+            <System />
           )
         ) : null}
       </>

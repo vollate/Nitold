@@ -9,7 +9,7 @@ import (
 	"os"
 	"path"
 
-	"quic-image/internal/media"
+	"nitold/internal/media"
 )
 
 type folder struct {

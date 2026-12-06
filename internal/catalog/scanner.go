@@ -19,9 +19,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/source"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/media"
+	"nitold/internal/media/source"
+	"nitold/internal/storage/pg"
 )
 
 type Scanner struct {

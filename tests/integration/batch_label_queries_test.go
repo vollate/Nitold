@@ -12,10 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
-	"quic-image/internal/catalog"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/catalog"
+	"nitold/internal/storage/pg"
 )
 
 // Count client statements, not wall-clock time or server-side trigger work.
@@ -38,7 +38,7 @@ func (c *labelQueryCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pg
 func (*labelQueryCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestBatchLabelsSetBased(t *testing.T) {
-	owner := os.Getenv("QI_TEST_DATABASE_URL")
+	owner := os.Getenv("NITOLD_TEST_DATABASE_URL")
 	if owner == "" {
 		t.Skip("requires integration PostgreSQL")
 	}

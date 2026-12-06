@@ -15,11 +15,11 @@ import (
 // applyLabelChanges runs after authorization and archive locking. Resolve both
 // lists before changing any associations; an ID in both lists ends up attached.
 func applyLabelChanges(ctx context.Context, tx pgx.Tx, actor *uuid.UUID, archives []uuid.UUID, add, remove []string, source string) error {
-	old, err := resolveLabelIDs(ctx, tx, remove, false)
+	old, err := resolveLabelIDs(ctx, tx, remove, false, source == "plugin")
 	if err != nil {
 		return err
 	}
-	newIDs, err := resolveLabelIDs(ctx, tx, add, true)
+	newIDs, err := resolveLabelIDs(ctx, tx, add, true, source == "plugin")
 	if err != nil {
 		return err
 	}
@@ -39,7 +39,7 @@ func applyLabelChanges(ctx context.Context, tx pgx.Tx, actor *uuid.UUID, archive
 // Resolve a list with one dictionary lookup, irrespective of archive count.
 // Keep the first requested display spelling, but deduplicate normalized keys
 // before upserting, and deduplicate IDs again after alias resolution.
-func resolveLabelIDs(ctx context.Context, tx pgx.Tx, raw []string, create bool) ([]int64, error) {
+func resolveLabelIDs(ctx context.Context, tx pgx.Tx, raw []string, create, restrictNamespace bool) ([]int64, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
@@ -79,7 +79,7 @@ func resolveLabelIDs(ctx context.Context, tx pgx.Tx, raw []string, create bool) 
 		return err
 	}
 	if err := collect(`SELECT normalized_key,id,is_system FROM qi.labels WHERE normalized_key=ANY($1::text[])
-  UNION ALL SELECT x.normalized_key,l.id,l.is_system FROM qi.label_aliases x JOIN qi.labels l ON l.id=x.label_id WHERE x.normalized_key=ANY($1::text[])`, keys); err != nil {
+  UNION ALL SELECT x.normalized_key,l.id,l.is_system OR ($2 AND x.namespace_key<>l.namespace_key) FROM qi.label_aliases x JOIN qi.labels l ON l.id=x.label_id WHERE x.normalized_key=ANY($1::text[])`, keys, restrictNamespace); err != nil {
 		return nil, err
 	}
 	if create && len(resolved) < len(keys) {

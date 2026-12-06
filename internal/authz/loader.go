@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/storage/pg"
 )
 
 // Loader uses a runtime (qi_app) pool connected to the primary. After any

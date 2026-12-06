@@ -6,8 +6,8 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
-	"net/url"
-	"strings"
+
+	trustedorigin "nitold/internal/origin"
 
 	"github.com/google/uuid"
 )
@@ -68,30 +68,21 @@ func VerifyCSRF(session Session, raw string) error {
 // URL, never Host or forwarded headers. The HTTP layer must reject duplicate
 // Origin headers and check CSRF separately for authenticated mutations.
 func CheckOrigin(origin, publicBaseURL string) error {
-	if strings.ContainsAny(origin, "?#,\\ \t\r\n%") || strings.IndexFunc(origin, func(r rune) bool { return r > 127 }) >= 0 {
-		return ErrCSRFInvalid
+	if trustedorigin.Matches(origin, publicBaseURL) {
+		return nil
 	}
-	o, err := url.Parse(origin)
-	if err != nil || o.Path != "" {
-		return ErrCSRFInvalid
+	return ErrCSRFInvalid
+}
+
+// CheckAllowedOrigins accepts the public URL and any explicitly trusted origin.
+func CheckAllowedOrigins(origin, publicBaseURL string, allowedOrigins []string) error {
+	if publicBaseURL != "" && CheckOrigin(origin, publicBaseURL) == nil {
+		return nil
 	}
-	base, err := url.Parse(publicBaseURL)
-	if err != nil {
-		return ErrCSRFInvalid
-	}
-	for _, u := range []*url.URL{o, base} {
-		if (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || strings.HasSuffix(u.Host, ":") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			return ErrCSRFInvalid
+	for _, allowed := range allowedOrigins {
+		if CheckOrigin(origin, allowed) == nil {
+			return nil
 		}
 	}
-	authority := func(u *url.URL) string {
-		if u.Scheme == "https" {
-			return strings.TrimSuffix(u.Host, ":443")
-		}
-		return strings.TrimSuffix(u.Host, ":80")
-	}
-	if o.Scheme != base.Scheme || !strings.EqualFold(authority(o), authority(base)) {
-		return ErrCSRFInvalid
-	}
-	return nil
+	return ErrCSRFInvalid
 }

@@ -36,7 +36,7 @@ The following `go doc -all` excerpts include M1 API retained for compatibility.
 ### `internal/search`
 
 ```text
-package search // import "quic-image/internal/search"
+package search // import "nitold/internal/search"
 
 Package search implements the bounded Boolean archive search DSL.
 
@@ -146,7 +146,7 @@ type TermExpr struct {
 ### `internal/categories`
 
 ```text
-package categories // import "quic-image/internal/categories"
+package categories // import "nitold/internal/categories"
 
 Package categories manages library-scoped static and dynamic collections.
 
@@ -219,7 +219,7 @@ type UpdateInput struct {
 ### `internal/personal`
 
 ```text
-package personal // import "quic-image/internal/personal"
+package personal // import "nitold/internal/personal"
 
 Package personal owns user-scoped reader state. Policy loading belongs to authz;
 no personal query runs outside a transaction with app.user_id set.

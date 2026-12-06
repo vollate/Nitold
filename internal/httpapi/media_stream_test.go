@@ -10,9 +10,9 @@ import (
 	"os"
 	"testing"
 
-	"quic-image/internal/config"
-	"quic-image/internal/media"
-	"quic-image/internal/media/source"
+	"nitold/internal/config"
+	"nitold/internal/media"
+	"nitold/internal/media/source"
 )
 
 // Yield two chunks, refusing to supply the second until the first is in the

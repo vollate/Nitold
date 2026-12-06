@@ -10,11 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/authz"
-	"quic-image/internal/catalog"
-	"quic-image/internal/catalog/readmodel"
-	"quic-image/internal/storage/pg"
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/catalog"
+	"nitold/internal/catalog/readmodel"
+	"nitold/internal/storage/pg"
 )
 
 var ErrInvalidOptions = errors.New("invalid search options")

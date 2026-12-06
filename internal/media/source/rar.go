@@ -7,7 +7,7 @@ import (
 
 	"github.com/nwaples/rardecode/v2"
 
-	"quic-image/internal/media/scratch"
+	"nitold/internal/media/scratch"
 )
 
 func (a *archive) extractRAR(ctx context.Context, w *scratch.Writer) error {

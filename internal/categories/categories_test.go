@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/authz"
+	"nitold/internal/authz"
 )
 
 func TestCategoryValidation(t *testing.T) {

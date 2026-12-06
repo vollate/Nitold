@@ -1,21 +1,34 @@
 import { api, ApiError } from '../api/client'
-import type { Settings } from '../api/types'
+import type { ArchiveReaderSettings, Settings } from '../api/types'
+import { readerSettings, type ReaderSettings } from './settings'
 
-export type ReaderSettings = {
-  mode: 'single' | 'double' | 'webtoon'
-  direction: 'rtl' | 'ltr'
-  fit: 'height' | 'width' | 'original'
-  preset: 'original' | 'desktop'
-  cover_offset: boolean
-}
+// Serialize edits and rebase only the changed keys on a fresh snapshot after a CAS miss.
+export class ArchivePreferences {
+  private tail = Promise.resolve()
+  private pending: Settings = {}
+  private clearing = false
+  constructor(private id: string, private base: ArchiveReaderSettings) {}
 
-export function readerSettings(defaults: Settings = {}): ReaderSettings {
-  return {
-    mode: defaults.mode === 'double' || defaults.mode === 'webtoon' ? defaults.mode : 'single',
-    direction: defaults.direction === 'ltr' ? 'ltr' : 'rtl',
-    fit: defaults.fit === 'width' || defaults.fit === 'original' ? defaults.fit : 'height',
-    preset: defaults.preset === 'desktop' ? 'desktop' : 'original',
-    cover_offset: defaults.cover_offset !== false,
+  save(change: Settings | null) {
+    const write = async () => {
+      if (change === null) { this.clearing = true; this.pending = {} }
+      else Object.assign(this.pending, change)
+      for (let attempt = 0; ; attempt++) {
+        const settings = { ...(!this.clearing && this.base.settings), ...this.pending }
+        try {
+          this.base = await api.saveArchiveReaderSettings(this.id, { settings, row_version: this.base.row_version ?? 0 })
+          this.pending = {}
+          this.clearing = false
+          return this.base.settings
+        } catch (e) {
+          if (attempt || !(e instanceof ApiError && e.status === 409)) throw e
+          this.base = await api.getArchiveReaderSettings(this.id)
+        }
+      }
+    }
+    const result = this.tail.then(write)
+    this.tail = result.then(() => {}, () => {})
+    return result
   }
 }
 
@@ -46,7 +59,7 @@ export class ReaderPreferences {
   private latest?: ReaderSettings
 
   constructor(userId: string) {
-    this.key = `qi.reader.pending.${userId}`
+    this.key = `nitold.reader.pending.${userId}`
     try {
       const item = localStorage.getItem(this.key)
       if (item) this.latest = readerSettings(JSON.parse(item))

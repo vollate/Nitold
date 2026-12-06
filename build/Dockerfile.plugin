@@ -1,0 +1,17 @@
+FROM docker.io/library/golang:1.24.13-bookworm AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY migrations ./migrations
+COPY internal ./internal
+COPY cmd/nitold-plugin-runner ./cmd/nitold-plugin-runner
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /launcher ./cmd/nitold-plugin-runner
+
+FROM docker.io/denoland/deno:2.9.8
+USER root
+RUN mkdir -p /run/nitold-plugin /run/invocation && chown 10001:10001 /run/nitold-plugin /run/invocation
+ENV TMPDIR=/run/invocation
+COPY --from=builder /launcher /usr/local/bin/nitold-plugin-runner
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/nitold-plugin-runner"]
+CMD ["serve"]

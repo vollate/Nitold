@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"quic-image/internal/authz"
+	"nitold/internal/authz"
 )
 
 func TestCompileRejectsInvalidOptions(t *testing.T) {

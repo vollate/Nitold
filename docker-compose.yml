@@ -1,12 +1,12 @@
-# Put TLS at the reverse proxy; only the app's loopback listener is published.
+# TLS may terminate at a reverse proxy or the app; only loopback is published.
 # Before serving: provision the files below, run offline migrations, and set
 # pg_app_url to a non-owner runtime login (internal/storage/pg/migrate.go).
 # Secret files must be readable by their container users. The Redis ACL must
 # disable the default user and match the credentials in redis_app_url.
-name: quic-image
+name: nitold
 services:
   app:
-    image: quic-image/app:${QI_VERSION:-local}
+    image: nitold/app:${NITOLD_VERSION:-local}
     build:
       context: .
       dockerfile: build/Dockerfile.app
@@ -17,13 +17,16 @@ services:
       REDIS_URL_FILE: /run/secrets/redis_app_url
       VAULT_KEK_FILE: /run/secrets/vault_kek
       RATE_LIMIT_KEY_FILE: /run/secrets/rate_limit_key
-      PUBLIC_BASE_URL: ${QI_PUBLIC_BASE_URL:-https://localhost}
-      QI_LIBRARY_ROOT: /library
-      QI_CACHE_DIR: /cache
-      QI_SCRATCH_DIR: /scratch
-      MEDIA_ENDPOINT: unix:///run/qi-media/media.sock
-      PLUGIN_ENDPOINT: unix:///run/qi-plugin/plugin.sock
-      PLUGINS_ENABLED: ${QI_PLUGINS_ENABLED:-false}
+      TLS_CERT_FILE: ${NITOLD_TLS_CERT_FILE:-}
+      TLS_KEY_FILE: ${NITOLD_TLS_KEY_FILE:-}
+      PUBLIC_BASE_URL: ${NITOLD_PUBLIC_BASE_URL:-https://localhost}
+      ALLOWED_ORIGINS: ${NITOLD_ALLOWED_ORIGINS:-}
+      NITOLD_LIBRARY_ROOT: /library
+      NITOLD_CACHE_DIR: /cache
+      NITOLD_SCRATCH_DIR: /scratch
+      MEDIA_ENDPOINT: unix:///run/nitold-media/media.sock
+      PLUGIN_ENDPOINT: unix:///run/nitold-plugin/plugin.sock
+      PLUGINS_ENABLED: ${NITOLD_PLUGINS_ENABLED:-false}
     secrets: [pg_app_url, redis_app_url, vault_kek, rate_limit_key]
     depends_on:
       postgres:
@@ -31,11 +34,12 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
-      - ${QI_LIBRARY_ROOT:-./library}:/library:ro
+      # Optional native HTTPS: - ./certs:/certs:ro
+      - ${NITOLD_LIBRARY_ROOT:-./library}:/library:ro
       - derivatives:/cache
       - scratch:/scratch
-      - media-ipc:/run/qi-media
-      - plugin-ipc:/run/qi-plugin
+      - media-ipc:/run/nitold-media
+      - plugin-ipc:/run/nitold-plugin
     read_only: true
     tmpfs: ["/tmp:size=64m,uid=10001,gid=10001,mode=0700"]
     cap_drop: [ALL]
@@ -46,13 +50,13 @@ services:
   postgres:
     image: docker.io/library/postgres:17
     environment:
-      POSTGRES_DB: quic_image
+      POSTGRES_DB: nitold
       POSTGRES_PASSWORD_FILE: /run/secrets/pg_bootstrap_password
     secrets: [pg_bootstrap_password]
     volumes: [pgdata:/var/lib/postgresql/data]
     mem_limit: 2g
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "quic_image"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "nitold"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -71,8 +75,8 @@ services:
     mem_limit: 384m
     pids_limit: 64
 
-  qi-media-worker:
-    image: quic-image/media:${QI_VERSION:-local}
+  nitold-media-worker:
+    image: nitold/media:${NITOLD_VERSION:-local}
     build:
       context: .
       dockerfile: build/Dockerfile.media
@@ -87,19 +91,22 @@ services:
     pids_limit: 256
     cpus: 2.0
     environment:
-      QI_WORKER_POOL_SIZE: "2"
-      QI_WORKER_MAX_JOBS_PER_PROC: "500"
+      NITOLD_WORKER_POOL_SIZE: "2"
+      NITOLD_WORKER_MAX_JOBS_PER_PROC: "500"
       VIPS_CONCURRENCY: "1"
     tmpfs: ["/tmp:size=64m,uid=10001,gid=10001,mode=0700"]
     volumes:
-      - media-ipc:/run/qi-media
-      - ${QI_LIBRARY_ROOT:-./library}:/library:ro
+      - media-ipc:/run/nitold-media
+      - ${NITOLD_LIBRARY_ROOT:-./library}:/library:ro
       - derivatives:/cache
       - scratch:/scratch
 
-  qi-plugin-runner:
+  nitold-plugin-runner:
     profiles: [plugins]
-    image: quic-image/plugin-runner:${QI_VERSION:-local}
+    image: nitold/plugin-runner:${NITOLD_VERSION:-local}
+    build:
+      context: .
+      dockerfile: build/Dockerfile.plugin
     command: [serve]
     user: "10001:10001"
     network_mode: none
@@ -111,9 +118,9 @@ services:
     pids_limit: 128
     cpus: 1.0
     environment:
-      QI_PLUGIN_CONCURRENCY: "2"
+      NITOLD_PLUGIN_CONCURRENCY: "2"
     tmpfs: ["/run/invocation:size=32m,uid=10001,gid=10001,mode=0700"]
-    volumes: [plugin-ipc:/run/qi-plugin]
+    volumes: [plugin-ipc:/run/nitold-plugin]
 
 volumes:
   pgdata:

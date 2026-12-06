@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
-	"quic-image/internal/media"
-	"quic-image/internal/media/source"
+	"nitold/internal/media"
+	"nitold/internal/media/source"
 )
 
 func must(t *testing.T, err error) {

@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"quic-image/internal/authz"
+	"nitold/internal/authz"
 )
 
 // ValidBatchIDs rejects duplicates instead of silently changing request counts.

@@ -12,9 +12,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"quic-image/internal/auth"
-	"quic-image/internal/cache"
-	"quic-image/internal/jobs/jobstest"
+	"nitold/internal/auth"
+	"nitold/internal/cache"
+	"nitold/internal/jobs/jobstest"
 )
 
 func adminRequest(t *testing.T, router http.Handler, admin uuid.UUID, method, path, body string, status int) string {

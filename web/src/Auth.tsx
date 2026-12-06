@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from './api/client'
+import { ThemeSwitcher } from './theme'
 import { LocaleSwitcher, useI18n } from './i18n'
 import { Brand, ErrorBox, useRequiredFieldMessages } from './ui'
 
@@ -46,9 +47,12 @@ export default function Auth({ register = false }: { register?: boolean }) {
       <div className="auth-card">
         <div className="actions justify-between">
           <Brand />
-          <LocaleSwitcher />
+          <div className="actions">
+            <ThemeSwitcher />
+            <LocaleSwitcher />
+          </div>
         </div>
-        <div className="eyebrow mt-10">{t('auth.kicker')}</div>
+        <div className="eyebrow mt-6">{t('auth.kicker')}</div>
         <h1>{t(register ? 'auth.registerTitle' : 'auth.loginTitle')}</h1>
         <p>{t(register ? 'auth.registerHint' : 'auth.loginHint')}</p>
         {loc.state?.created && <div className="notice">{t('auth.created')}</div>}

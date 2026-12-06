@@ -8,16 +8,16 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"quic-image/internal/storage/pg"
-	"quic-image/migrations"
+	"nitold/internal/storage/pg"
+	"nitold/migrations"
 )
 
 // Upgrade actual v4 rows, including two cases not produced by a normal scan:
 // timestamp-only metadata with no :untag, and an archive with no date source.
 func TestArchiveDateMigration(t *testing.T) {
-	owner := os.Getenv("QI_TEST_DATABASE_URL")
+	owner := os.Getenv("NITOLD_TEST_DATABASE_URL")
 	if owner == "" {
-		t.Skip("set QI_TEST_DATABASE_URL for migration upgrade test")
+		t.Skip("set NITOLD_TEST_DATABASE_URL for migration upgrade test")
 	}
 	ctx := t.Context()
 	cfg, admin := database(t, owner, "") // disposable DB; no Redis needed
