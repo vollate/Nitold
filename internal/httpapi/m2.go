@@ -70,6 +70,7 @@ func (a *API) catalogChanged(ctx context.Context) {
 	_ = a.Redis.Delete(context.WithoutCancel(ctx), a.Redis.LabelsDictKey())
 }
 func (a *API) m2Reads(r chi.Router) {
+	r.Get("/cache/stats", a.scoped(a.cacheStats))
 	r.Get("/jobs", a.scoped(a.listJobs))
 	r.Get("/jobs/{id}", a.scoped(a.oneJob))
 	r.Get("/jobs/{id}/events", a.scoped(a.events))
@@ -90,6 +91,8 @@ func (a *API) m2Writes(r chi.Router) {
 	r.Put("/archives/batch-favorite", handle(a.batchFavorite))
 	r.Put("/archives/batch-read-status", handle(a.batchReadStatus))
 	r.Post("/libraries/{id}/scan-jobs", a.scoped(a.enqueueScan))
+	r.Post("/jobs/covers", a.scoped(a.enqueueCovers))
+	r.Post("/cache/clear", a.scoped(a.clearCache))
 	r.Post("/jobs/{id}/cancel", a.scoped(a.oneJob))
 	r.Post("/categories", a.scoped(a.createCategory))
 	r.Patch("/categories/{id}", a.scoped(a.updateCategory))

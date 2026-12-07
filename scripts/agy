@@ -36,7 +36,7 @@ for file in "$state/antigravity-oauth-token" "$scope"; do
 done
 home=${XDG_STATE_HOME:-$HOME/.local/state}/quic-image/agy-home
 (umask 077; mkdir -p "$home/.gemini/antigravity-cli" "$home/.config/antigravity" "$home/.pi/agent")
-args=(--rm -i "${user_args[@]}" --cap-drop=ALL --security-opt=no-new-privileges
+args=(--rm --init -i "${user_args[@]}" --cap-drop=ALL --security-opt=no-new-privileges
     --mount "type=bind,src=$(pwd -P),dst=/workspace" --workdir /workspace
     --mount "type=bind,src=$home,dst=/home/agent"
     --mount "type=bind,src=$state/antigravity-oauth-token,dst=/run/agy/host-token,readonly"

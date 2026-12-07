@@ -162,6 +162,16 @@ type RenderSpec struct {
 	CropX, CropY, CropW, CropH int `json:",omitempty"`
 }
 
+// CoverSpec is shared by HTTP image requests and cache maintenance.
+func CoverSpec(revision uuid.UUID, page int, format string) RenderSpec {
+	return RenderSpec{RevisionID: revision, PageNo: page, Preset: PresetThumb, MaxWidth: PresetThumbWidth, Format: format, Quality: 85}
+}
+
+// CoverSpecs lists the HTTP cover variants, default JPEG first.
+func CoverSpecs(revision uuid.UUID, page int) []RenderSpec {
+	return []RenderSpec{CoverSpec(revision, page, "jpeg"), CoverSpec(revision, page, "webp"), CoverSpec(revision, page, "png")}
+}
+
 // RecipeHash returns a lowercase SHA-256 cache key for an immutable page and
 // its render parameters. Bump the version when rendering semantics change.
 func RecipeHash(spec RenderSpec) string {

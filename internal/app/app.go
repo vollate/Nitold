@@ -185,6 +185,7 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	a := &App{TLS: certificates, Pool: pool, Redis: redis, Auth: svc, Handler: api.Router(), stop: stop}
 	runner := jobs.NewRunner(queue, c.JobWorkers)
 	runner.RegisterLibraryScan(api.Scanner)
+	runner.RegisterCoversGenerate(c.LibraryRoot, opener, artifacts, renderer)
 	runner.Register(jobs.KindPluginBatch, api.Plugins.HandleBatch)
 	a.done.Add(2)
 	go func() { defer a.done.Done(); runner.Run(sub) }()

@@ -9,7 +9,9 @@ import { ErrorBox, Loading } from '../ui'
 export const terminal = (j: JobDTO) => !['queued', 'running'].includes(j.status)
 const fields = ['discovered', 'created', 'updated', 'skipped', 'failed'] as const
 const jobKind = (kind: string, t: Translate) =>
-  kind === 'library.scan' || kind === 'plugin.batch' ? t(`jobs.kind.${kind}`) : kind
+  kind === 'library.scan' || kind === 'plugin.batch' || kind === 'covers.generate'
+    ? t(`jobs.kind.${kind}`)
+    : kind
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
 function refreshCatalog(client: QueryClient) {
@@ -22,6 +24,22 @@ function refreshCatalog(client: QueryClient) {
   ]) {
     void client.invalidateQueries({ queryKey })
   }
+}
+// A collapsed row observes transitions through the list poll instead of the monitor.
+function useTerminalRefresh({ kind, status }: JobDTO, enabled = true) {
+  const client = useQueryClient()
+  const previous = useRef(status)
+  useEffect(() => {
+    if (enabled && status !== previous.current) {
+      if (kind === 'library.scan' && status === 'succeeded') refreshCatalog(client)
+      if (kind === 'covers.generate' && status !== 'queued' && status !== 'running') {
+        void client.invalidateQueries({ queryKey: ['cache-stats'] })
+        void client.invalidateQueries({ queryKey: ['jobs'] })
+        if (status === 'succeeded') void client.invalidateQueries({ queryKey: ['archives'] })
+      }
+    }
+    previous.current = status
+  }, [client, kind, status, enabled])
 }
 function progressOf(job: JobDTO, counts = job.result, fallback = job.progress) {
   const { done, total } = counts ?? {}
@@ -82,7 +100,12 @@ export function JobMonitor({
         ...object(p.result),
         ...object(p.report),
       }))
-      if (!['progress', 'scan.progress'].includes(String(data.event_type ?? event.type))) refresh()
+      if (
+        !['progress', 'scan.progress', 'covers.progress'].includes(
+          String(data.event_type ?? event.type),
+        )
+      )
+        refresh()
     }
     // Native EventSource retains Last-Event-ID across reconnects. Snapshots also
     // cover missed terminal events and servers that only send wake-up signals.
@@ -94,6 +117,8 @@ export function JobMonitor({
       'job.progress',
       'job_event',
       'scan.completed',
+      'covers.progress',
+      'covers.completed',
       'status',
       'running',
       'succeeded',
@@ -112,17 +137,7 @@ export function JobMonitor({
     }
     return () => source.close()
   }, [id, stop, client])
-  const previousStatus = useRef(initial.status)
-  useEffect(() => {
-    if (
-      job.kind === 'library.scan' &&
-      job.status === 'succeeded' &&
-      previousStatus.current !== 'succeeded'
-    ) {
-      refreshCatalog(client)
-    }
-    previousStatus.current = job.status
-  }, [client, job.kind, job.status])
+  useTerminalRefresh(job)
 
   // If the stream disconnects, polling can eventually overtake the last event.
   const snapshotAhead =
@@ -140,7 +155,8 @@ export function JobMonitor({
     onUpdate?.({ ...job, progress })
   }, [job, progress, onUpdate])
   if (detail.error) return <ErrorBox error={detail.error} retry={detail.refetch} />
-  const { done, total, current } = counts
+  const { done, total, current, errors } = counts
+  const covers = job.kind === 'covers.generate'
   return (
     <div className="scan-report" data-status={job.status}>
       <b>
@@ -151,7 +167,11 @@ export function JobMonitor({
           attempt: job.attempt,
           max: job.max_attempts,
         })}{' '}
-        · {typeof done === 'number' && typeof total === 'number' && `${done} / ${total} · `}
+        ·{' '}
+        {(!covers || !terminal(job)) &&
+          typeof done === 'number' &&
+          typeof total === 'number' &&
+          `${done} / ${total} · `}
         {percent(progress)}
       </p>
       <progress aria-label={t('jobs.progress')} value={progress} max={1} />
@@ -165,9 +185,33 @@ export function JobMonitor({
             .join(' · ')}
         </p>
       )}
+      {covers && (
+        <p>
+          {(['total', 'generated', 'skipped', 'failed'] as const)
+            .map(
+              (k) =>
+                `${t(k === 'total' || k === 'generated' ? `jobs.covers.${k}` : `jobs.${k}`)} ${typeof counts[k] === 'number' ? counts[k] : '—'}`,
+            )
+            .join(' · ')}
+        </p>
+      )}
+      {covers &&
+        typeof counts.failed === 'number' &&
+        counts.failed > 0 &&
+        Array.isArray(errors) &&
+        errors.length > 0 && (
+          <ul>
+            {errors
+              .filter((e): e is string => typeof e === 'string')
+              .slice(0, 10)
+              .map((e, i) => (
+                <li key={i}>{e}</li>
+              ))}
+          </ul>
+        )}
       {!terminal(job) && typeof current === 'string' && current.length > 0 && (
         <p className="scan-current" title={current}>
-          {t('jobs.scanCurrent', { current })}
+          {t(covers ? 'jobs.covers.current' : 'jobs.scanCurrent', { current })}
         </p>
       )}
       {job.error_code && (
@@ -192,7 +236,6 @@ export function JobMonitor({
 }
 function JobRow({ job, library, focused }: { job: JobDTO; library?: string; focused: boolean }) {
   const { t, locale } = useI18n()
-  const client = useQueryClient()
   const [toggled, setToggled] = useState<boolean>()
   const toggle = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -205,19 +248,7 @@ function JobRow({ job, library, focused }: { job: JobDTO; library?: string; focu
   // A mounted monitor has supplied a snapshot: keep it visible through completion.
   const open = toggled ?? (!terminal(job) || monitored !== undefined)
   const live = open && !terminal(job) ? monitored : undefined
-  const previousStatus = useRef(job.status)
-  useEffect(() => {
-    // Without a mounted detail monitor, the list poll detects completion instead.
-    if (
-      !open &&
-      job.kind === 'library.scan' &&
-      job.status === 'succeeded' &&
-      previousStatus.current !== 'succeeded'
-    ) {
-      refreshCatalog(client)
-    }
-    previousStatus.current = job.status
-  }, [client, job.kind, job.status, open])
+  useTerminalRefresh(job, !open)
   return (
     <li className="job-item">
       <div className="job-header">
@@ -265,7 +296,7 @@ export default function Jobs() {
   const rows = missing && linked.data ? [linked.data, ...recent] : recent
   return (
     <section className="panel">
-      <h2>{t('console.tab.jobs')}</h2>
+      <h2>{t('settings.tab.jobs')}</h2>
       {list.error && <ErrorBox error={list.error} retry={list.refetch} />}
       {(list.isPending || (missing && linked.isPending)) && <Loading />}
       {missing && linked.error && !linked.data && (

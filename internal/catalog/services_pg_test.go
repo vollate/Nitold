@@ -164,6 +164,20 @@ func TestCatalogReaderPostgres(t *testing.T) {
 	}
 	label := d.Labels[0].ID
 	sql(`INSERT INTO qi.label_aliases(label_id,namespace_key,name_key) VALUES($1,'artist','a')`, label)
+	sql(`INSERT INTO qi.label_aliases(label_id,namespace_key,name_key) VALUES($1,'female','big breasts')`, label)
+	for _, q := range []string{"tis lic", "fema big", "ema rea"} { // canonical and alias fragments
+		labels, err := cs.SuggestLabels(ctx, rp, &lib, q, 10)
+		ok(err)
+		if len(labels) != 1 || labels[0].NormalizedKey != "artist:alice" || labels[0].ArchiveCount != 1 {
+			t.Fatalf("SuggestLabels(%q) = %+v", q, labels)
+		}
+	}
+	// Tokens from different keys of the same label do not constitute a match.
+	mixed, err := cs.SuggestLabels(ctx, rp, &lib, "tis rea", 10)
+	ok(err)
+	if len(mixed) != 0 {
+		t.Fatalf("mixed label/alias fragments matched: %+v", mixed)
+	}
 	ok(patch(catalog.UpdateArchiveInput{RemoveLabels: []string{"artist:a"}}))
 	if r := find(rp, "untag", 0); r.Total != 1 {
 		t.Fatal(r)

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 )
 
+const KindCoversGenerate = "covers.generate"
 const KindLibraryScan = "library.scan"
 const KindPluginBatch = "plugin.batch"
 

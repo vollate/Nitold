@@ -31,6 +31,7 @@ type record struct {
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
 	MIME   string `json:"mime"`
+	Preset string `json:"preset,omitempty"`
 }
 
 type blob struct {
@@ -264,6 +265,100 @@ func (s *Store) hit(file string) (media.RenderedArtifact, bool) {
 	return a, true
 }
 
+type Stats struct {
+	UsedBytes        int64 `json:"used_bytes"`
+	QuotaBytes       int64 `json:"quota_bytes"`
+	RecipeCount      int   `json:"recipe_count"`
+	BlobCount        int   `json:"blob_count"`
+	ThumbRecipeCount int   `json:"thumb_recipe_count"`
+}
+
+func (s *Store) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := Stats{UsedBytes: s.used, QuotaBytes: s.quota, RecipeCount: len(s.recipes), BlobCount: len(s.blobs)}
+	for _, r := range s.recipes {
+		if r.meta.Preset == media.PresetThumb {
+			v.ThumbRecipeCount++
+		}
+	}
+	return v
+}
+
+func (s *Store) Has(spec media.RenderSpec) bool {
+	_, ok := s.hit(media.RecipeHash(spec) + ".json")
+	return ok
+}
+
+type ClearStats struct {
+	RemovedRecipes int   `json:"removed_recipes"`
+	RemovedBlobs   int   `json:"removed_blobs"`
+	FreedBytes     int64 `json:"freed_bytes"`
+}
+
+func (s *Store) artifactKey(file string) string {
+	raw, _ := hex.DecodeString(strings.TrimSuffix(file, ".json")) // managed recipe hash
+	return s.redis.ArtifactKey(s.node, [32]byte(raw))
+}
+
+func (s *Store) DeleteSpecs(ctx context.Context, specs []media.RenderSpec) (ClearStats, error) {
+	return s.remove(ctx, specs, nil)
+}
+
+func (s *Store) Clear(ctx context.Context, preset string, extraSpecs []media.RenderSpec) (ClearStats, error) {
+	return s.remove(ctx, extraSpecs, &preset)
+}
+
+func (s *Store) remove(ctx context.Context, specs []media.RenderSpec, preset *string) (ClearStats, error) {
+	files := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		if err := ctx.Err(); err != nil {
+			return ClearStats{}, err
+		}
+		files[media.RecipeHash(spec)+".json"] = true
+	}
+	s.mu.Lock()
+	if preset != nil {
+		for file, r := range s.recipes {
+			if *preset == "" || r.meta.Preset == *preset {
+				files[file] = true
+			}
+		}
+	}
+	recipes, blobs, used := len(s.recipes), len(s.blobs), s.used
+	err := ctx.Err()
+	for file := range files {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		if r := s.recipes[file]; r != nil {
+			if err = s.dropRecipe(r); err != nil {
+				break
+			}
+		}
+	}
+	if err == nil && preset != nil && *preset == "" {
+		// Retry orphan cleanup after an earlier filesystem failure.
+		for file := range s.blobs {
+			if err = s.dropBlob(file); err != nil {
+				break
+			}
+		}
+	}
+	removed := ClearStats{RemovedRecipes: recipes - len(s.recipes), RemovedBlobs: blobs - len(s.blobs), FreedBytes: used - s.used}
+	s.mu.Unlock()
+	// Redis is best effort. Do not hold the disk mutex during network I/O.
+	if s.redis != nil {
+		for file := range files {
+			if ctx.Err() != nil {
+				break
+			}
+			_ = s.redis.Delete(ctx, s.artifactKey(file))
+		}
+	}
+	return removed, err
+}
+
 func (s *Store) atomic(path string, data []byte) error {
 	f, err := os.CreateTemp(s.path("tmp", ""), "write-")
 	if err != nil {
@@ -282,9 +377,6 @@ func (s *Store) atomic(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-var errNoLocalBlob = errors.New("artifact blob unavailable")
-
-// With nil data, install a validated metadata hint only if its blob exists.
 func (s *Store) publish(file string, r record, data []byte) (media.RenderedArtifact, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -304,9 +396,6 @@ func (s *Store) publish(file string, r record, data []byte) (media.RenderedArtif
 	b := s.blobs[name]
 	st, err := os.Lstat(a.BlobPath)
 	if err != nil || !st.Mode().IsRegular() || st.Size() != r.Bytes {
-		if data == nil {
-			return zero, errNoLocalBlob
-		}
 		if err = s.atomic(a.BlobPath, data); err != nil {
 			return zero, err
 		}
@@ -349,12 +438,11 @@ func (s *Store) GetOrRender(ctx context.Context, spec media.RenderSpec, load Loa
 	}
 	key := media.RecipeHash(spec)
 	file := key + ".json"
-	raw, _ := hex.DecodeString(key)
-	redisKey := s.redis.ArtifactKey(s.node, [32]byte(raw))
+	redisKey := s.artifactKey(file)
 	if a, ok := s.hit(file); ok {
 		// The local index and blob are authoritative; refresh a stale shared hint.
 		if redisKey != "" {
-			r := record{a.SHA256, a.Bytes, a.Width, a.Height, a.MIME}
+			r := record{SHA256: a.SHA256, Bytes: a.Bytes, Width: a.Width, Height: a.Height, MIME: a.MIME, Preset: spec.Preset}
 			var hint record
 			if s.redis.GetJSON(ctx, redisKey, &hint) != nil || hint != r {
 				_ = s.redis.SetJSON(ctx, redisKey, r, coord.ArtifactTTL)
@@ -366,16 +454,8 @@ func (s *Store) GetOrRender(ctx context.Context, spec media.RenderSpec, load Loa
 		if a, ok := s.hit(file); ok {
 			return a, nil
 		}
-		if redisKey != "" {
-			var hint record
-			if s.redis.GetJSON(ctx, redisKey, &hint) == nil && hint.name() != "" {
-				if a, e := s.publish(file, hint, nil); e == nil {
-					return a, nil
-				} else if !errors.Is(e, errNoLocalBlob) {
-					return nil, e
-				}
-			}
-		}
+		// A cleared recipe may still have a shared blob and a stale Redis hint
+		// (e.g. after an outage). Never resurrect it from the hint alone.
 		if load == nil || renderer == nil {
 			return nil, errors.New("cache miss requires source and renderer")
 		}
@@ -391,7 +471,7 @@ func (s *Store) GetOrRender(ctx context.Context, spec media.RenderSpec, load Loa
 			return nil, err
 		}
 		digest := sha256.Sum256(out)
-		r := record{hex.EncodeToString(digest[:]), int64(len(out)), w, h, mt}
+		r := record{SHA256: hex.EncodeToString(digest[:]), Bytes: int64(len(out)), Width: w, Height: h, MIME: mt, Preset: spec.Preset}
 		a, err := s.publish(file, r, out)
 		if err == nil && redisKey != "" {
 			_ = s.redis.SetJSON(ctx, redisKey, r, coord.ArtifactTTL)

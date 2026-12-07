@@ -25,8 +25,22 @@ test('spreads partition a manifest, including isolated covers and trailing singl
           Array.from({ length: total }, (_, i) => i + 1),
         )
       }
+})
+test('lookahead bounds forward pages and only includes a previous page when enabled', () => {
   assert.deepEqual(lookahead(4, 5, 12), [6, 7, 8, 3])
+  assert.deepEqual(lookahead(4, 5, 12, 0), [])
+  assert.deepEqual(lookahead(4, 5, 12, 1), [6, 3])
+  assert.deepEqual(lookahead(4, 5, 12, 3), [6, 7, 8, 3])
+  assert.deepEqual(lookahead(4, 5, 12, 5), [6, 7, 8, 9, 10, 3])
+  assert.deepEqual(lookahead(4, 5, 12, -1), [])
+  assert.deepEqual(lookahead(4, 5, 12, 1.5), [6, 7, 8, 3])
+  assert.deepEqual(
+    lookahead(1, 1, 100, 21),
+    Array.from({ length: 20 }, (_, i) => i + 2),
+  )
   assert.deepEqual(lookahead(1, 1, 1), [])
+  assert.deepEqual(lookahead(3, 4, 5, 5), [5, 2])
+  assert.deepEqual(lookahead(4, 5, 5, 5), [3])
 })
 test('progress is coalesced and serialized; leaving flush uses latest CAS version', async () => {
   const sent = []

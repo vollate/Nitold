@@ -11,8 +11,8 @@ export function useDirectory() {
     groups = useQuery({ queryKey: ['admin', 'groups'], queryFn: admin.groups })
   return { users, groups }
 }
-export function useLibraries() {
-  return useQuery({ queryKey: ['admin', 'libraries'], queryFn: admin.libraries })
+export function useLibraries(enabled = true) {
+  return useQuery({ queryKey: ['admin', 'libraries'], queryFn: admin.libraries, enabled })
 }
 const ToastTarget = createContext<HTMLDivElement | null>(null)
 export function ToastRegion({ children }: { children: ReactNode }) {

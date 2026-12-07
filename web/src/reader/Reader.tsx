@@ -12,6 +12,11 @@ import { catalogQueue, inQueueNext, resolveNextArchive, type NextTarget } from '
 import { ProgressWriter } from './sync'
 import { ArchivePreferences, type ReaderPreferences } from './preferences'
 import { readerSettings, settingChange, validOverrides, type ReaderSettings } from './settings'
+import {
+  clearDeviceReaderSettings,
+  readDeviceReaderSettings,
+  writeDeviceReaderSettings,
+} from './deviceSettings'
 import SettingsPanel from './SettingsPanel'
 import Drawer from './Drawer'
 import OverviewDialog from '../overview/OverviewDialog'
@@ -130,13 +135,16 @@ function Viewport({
   const [defaults, setDefaults] = useState(
     () => preferences.pending ?? readerSettings(initial.prefs?.reader_settings),
   )
+  const [deviceDefaults, setDeviceDefaults] = useState(() => readDeviceReaderSettings())
   const [overrides, setOverrides] = useState(initial.archivePrefs.settings ?? {})
   const [archivePrefs] = useState(() => new ArchivePreferences(a.id, initial.archivePrefs))
-  const settings = { ...defaults, ...validOverrides(overrides) }
+  const baseSettings = { ...defaults, ...validOverrides(deviceDefaults) }
+  const settings = { ...baseSettings, ...validOverrides(overrides) }
   const saveVersion = useRef(0)
   const { mode, fit, preset, cover_offset: offset } = settings
   const rtl = settings.direction === 'rtl'
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle'),
+  const navRtl = mode !== 'webtoon' && rtl
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'deviceSaved'>('idle'),
     [settingsOpen, setSettingsOpen] = useState(false),
     settingsButton = useRef<HTMLButtonElement>(null),
     [archiveError, setArchiveError] = useState<unknown>(),
@@ -338,13 +346,7 @@ function Viewport({
           e.target.closest('input,textarea,select,[contenteditable=true]'))
       )
         return
-      if (dialog === 'info') {
-        if (e.key.toLowerCase() === 'i') {
-          e.preventDefault()
-          setDialog(null)
-        }
-        return
-      }
+      if (dialog === 'info') return
       if (e.key.toLowerCase() === 'o') {
         e.preventDefault()
         if (!e.repeat) setDialog((open) => (open === 'overview' ? null : 'overview'))
@@ -352,6 +354,12 @@ function Viewport({
       }
       if (dialog === 'overview') return
       switch (e.key.toLowerCase()) {
+        case 'home':
+          turn(1)
+          break
+        case 'end':
+          turn(total)
+          break
         case 'arrowleft':
         case 'a':
           move(rtl)
@@ -369,7 +377,7 @@ function Viewport({
           void fullscreen()
           break
         case 'i':
-          setDialog('info')
+          if (!e.repeat) setDialog('info')
           break
         case 'escape':
           if (!chromeHidden) return
@@ -395,6 +403,15 @@ function Viewport({
     } catch (e) {
       if (mounted.current && version === saveVersion.current) setArchiveError(e)
     }
+  }
+  function saveDevice() {
+    setDeviceDefaults(writeDeviceReaderSettings(settings))
+    setSaveState('deviceSaved')
+  }
+  function clearDevice() {
+    clearDeviceReaderSettings()
+    setDeviceDefaults({})
+    setSaveState('idle')
   }
   async function saveDefaults() {
     const version = saveVersion.current
@@ -472,6 +489,10 @@ function Viewport({
             change={changeArchive}
             reset={() => changeArchive(null)}
             hasOverrides={!!Object.keys(overrides).length}
+            hasDeviceDefaults={Object.keys(validOverrides(deviceDefaults)).length > 0}
+            saveDevice={saveDevice}
+            clearDevice={clearDevice}
+            deviceSaved={saveState === 'deviceSaved'}
             save={saveDefaults}
             saving={saveState === 'saving'}
             saved={saveState === 'saved'}
@@ -502,6 +523,7 @@ function Viewport({
           <Webtoon
             archive={a}
             preset={preset}
+            preload={settings.preload_pages}
             handle={strip}
             initialPage={page}
             back={back}
@@ -525,6 +547,7 @@ function Viewport({
             rtl={rtl}
             fit={fit}
             preset={preset}
+            preload={settings.preload_pages}
             previous={!busy && !navigating && first > 1}
             next={!busy && !navigating && (last < total || nextTarget !== null)}
             move={move}
@@ -534,12 +557,23 @@ function Viewport({
       <footer className="reader-foot" inert={chromeHidden}>
         {error ? <ErrorBox error={error} /> : null}
         {archiveError ? <ErrorBox error={archiveError} retry={() => changeArchive({})} /> : null}
-        <div className="reader-nav">
-          <button disabled={busy || first === 1} onClick={() => move(false)}>
+        <div className="reader-nav" dir={navRtl ? 'rtl' : 'ltr'}>
+          <button
+            aria-label={t('reader.firstPage')}
+            title={t('reader.firstPageTitle')}
+            disabled={busy || navigating || first === 1}
+            onClick={() => turn(1)}
+          >
+            <span aria-hidden="true" dir="ltr">
+              {navRtl ? '»' : '«'}
+            </span>
+          </button>
+          <button disabled={busy || navigating || first === 1} onClick={() => move(false)}>
             {t('common.previous')}
           </button>
           <input
             type="range"
+            dir={navRtl ? 'rtl' : 'ltr'}
             aria-label={t('reader.jump')}
             min={1}
             max={total}
@@ -558,6 +592,7 @@ function Viewport({
           {jumpInput === null ? (
             <button
               className="page-readout"
+              dir="ltr"
               title={t('reader.jump')}
               onClick={() => setJumpInput(String(page))}
             >
@@ -566,6 +601,7 @@ function Viewport({
             </button>
           ) : (
             <form
+              dir="ltr"
               onSubmit={(e) => {
                 e.preventDefault()
                 turn(Number(jumpInput))
@@ -597,7 +633,23 @@ function Viewport({
             aria-label={nextTitle}
             onClick={() => move(true)}
           >
-            {nextTitle ? t('reader.nextArchive') + ' →' : t('common.next')}
+            {nextTitle ? (
+              <bdi dir="ltr">
+                {navRtl ? '← ' + t('reader.nextArchive') : t('reader.nextArchive') + ' →'}
+              </bdi>
+            ) : (
+              t('common.next')
+            )}
+          </button>
+          <button
+            aria-label={t('reader.lastPage')}
+            title={t('reader.lastPageTitle')}
+            disabled={busy || navigating || last === total}
+            onClick={() => turn(total)}
+          >
+            <span aria-hidden="true" dir="ltr">
+              {navRtl ? '«' : '»'}
+            </span>
           </button>
         </div>
         <div role="status" className="sync">

@@ -4,6 +4,7 @@ import type { ArchiveDetail } from '../api/types'
 import ArchiveEditor, { SourceLink, type MetadataDraft } from '../archive/ArchiveEditor'
 import { LocaleSwitcher, useI18n } from '../i18n'
 import { backdropClick } from '../backdrop'
+import { Dialog } from '../ui'
 import { AddToCategory } from '../browser/MembershipPicker'
 import Favorite from '../Favorite'
 import { Bookmarks, PersonalNote } from './PersonalTabs'
@@ -31,31 +32,58 @@ export default function Drawer({
 }) {
   const { t } = useI18n()
   const dialog = useRef<HTMLDialogElement>(null),
-    closeButton = useRef<HTMLButtonElement>(null),
+    [confirmClose, setConfirmClose] = useState(false),
     [tab, setTab] = useState<(typeof tabs)[number]>('drawer.work'),
     [visitedNote, setVisitedNote] = useState(false)
   useEffect(() => {
     const d = dialog.current!
     d.showModal()
-    closeButton.current?.focus()
+    d.focus()
     return () => d.close()
   }, [])
+  function requestClose() {
+    if (
+      (draft.title !== undefined && draft.title !== a.title) ||
+      (draft.description !== undefined && draft.description !== (a.description || ''))
+    ) {
+      setConfirmClose(true)
+    } else close()
+  }
   return (
     <dialog
       ref={dialog}
       className="drawer"
+      tabIndex={-1}
       onClick={(e) => {
-        if (backdropClick(e)) close()
+        if (backdropClick(e)) requestClose()
       }}
-      onCancel={close}
+      onCancel={(e) => {
+        if (e.target !== e.currentTarget) return
+        e.preventDefault()
+        requestClose()
+      }}
+      onKeyDown={(e) => {
+        if (
+          e.key.toLowerCase() === 'i' &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          !e.metaKey &&
+          !confirmClose &&
+          !(
+            e.target instanceof HTMLElement &&
+            e.target.closest('input,textarea,select,[contenteditable=true]')
+          )
+        ) {
+          e.preventDefault()
+          e.stopPropagation()
+          if (!e.repeat) requestClose()
+        }
+      }}
       aria-labelledby="info-title"
     >
       <div className="section-line">
         <div className="eyebrow">{t('drawer.kicker')}</div>
         <LocaleSwitcher />
-        <button ref={closeButton} onClick={close}>
-          {t('common.close')} ×
-        </button>
       </div>
       <h2 id="info-title">{a.title}</h2>
       <div className="actions">
@@ -114,6 +142,24 @@ export default function Drawer({
           </a>
           <ArchiveEditor a={a} update={update} draft={draft} setDraft={setDraft} />
         </>
+      )}
+      {confirmClose && (
+        <Dialog title={t('drawer.discardChanges')} close={() => setConfirmClose(false)}>
+          <div className="actions">
+            <button autoFocus onClick={() => setConfirmClose(false)}>
+              {t('common.cancel')}
+            </button>
+            <button onClick={close}>{t('drawer.keepDraft')}</button>
+            <button
+              onClick={() => {
+                setDraft({})
+                close()
+              }}
+            >
+              {t('personal.discardDraft')}
+            </button>
+          </div>
+        </Dialog>
       )}
     </dialog>
   )

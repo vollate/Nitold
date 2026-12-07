@@ -29,7 +29,7 @@ test('login accepts a local deep link without changing its search or fragment', 
     assert.equal(safeNext(invalid), '/')
 })
 
-test('console links round-trip opaque tokens and job IDs as single query values', () => {
+test('settings links round-trip opaque tokens and job IDs as single query values', () => {
   const origin = 'https://nitold.example',
     id = 'a/?tab=people &b=+#%'
   const invite = new URL(inviteLink(origin, id))
@@ -37,7 +37,7 @@ test('console links round-trip opaque tokens and job IDs as single query values'
   assert.equal(invite.origin, origin)
   assert.deepEqual([...invite.searchParams], [['token', id]])
   const job = new URL(jobLink(id), origin)
-  assert.equal(job.pathname, '/admin')
+  assert.equal(job.pathname, '/settings')
   assert.deepEqual(
     [...job.searchParams],
     [

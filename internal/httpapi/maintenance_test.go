@@ -1,0 +1,158 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"nitold/internal/auth"
+	"nitold/internal/authz"
+	"nitold/internal/cache"
+	"nitold/internal/config"
+	"nitold/internal/jobs"
+	"nitold/internal/jobs/jobstest"
+	"nitold/internal/media"
+	mc "nitold/internal/media/cache"
+)
+
+type cacheBytes struct{}
+
+func (cacheBytes) Render(_ context.Context, b []byte, _ string, _ media.RenderSpec) ([]byte, int, int, string, error) {
+	return b, 1, 1, "image/jpeg", nil
+}
+
+func TestMaintenanceRoutes(t *testing.T) {
+	ctx := t.Context()
+	pool := jobstest.Pool(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Config{PublicBaseURL: "https://test.invalid", RateLimitKey: []byte("test"), SessionIdleTTL: time.Hour, SessionAbsoluteTTL: time.Hour, Argon2: config.Argon2Params{MemoryKiB: 32, Iterations: 1}}
+	svc, err := auth.NewService(pool, cfg, nil)
+	check(err)
+	art, err := mc.NewStore(t.TempDir(), 1<<20, "test", nil)
+	check(err)
+	a := API{Config: cfg, Pool: pool, ACL: authz.NewLoader(pool), Cache: cache.NewAuthCache(time.Minute, nil), Limiter: cache.NewRateLimiter(nil, cfg.RateLimitKey), Auth: svc, Artifacts: art, Jobs: jobs.NewStore(pool, nil)}
+	router := a.Router()
+	exec := func(sql string, args ...any) { t.Helper(); _, err := pool.Exec(ctx, sql, args...); check(err) }
+	type login struct {
+		id          uuid.UUID
+		token, csrf string
+	}
+	user := func(role, name string) login {
+		t.Helper()
+		id, sid := uuid.New(), uuid.New()
+		token, hash, err := auth.GenerateToken()
+		check(err)
+		csrf, ch, err := auth.GenerateCSRF(sid)
+		check(err)
+		exec(`INSERT INTO qi.users(id,login_key,display_name,role) VALUES($1,$2,$2,$3)`, id, name, role)
+		exec(`INSERT INTO qi.sessions(id,user_id,token_hash,csrf_hash,session_epoch,expires_at,idle_expires_at) VALUES($1,$2,$3,$4,1,now()+interval '1 hour',now()+interval '1 hour')`, sid, id, hash[:], ch[:])
+		return login{id, token, csrf}
+	}
+	admin, manager, reader := user("admin", "admin"), user("manager", "manager"), user("user", "reader")
+	lib, readonly := uuid.New(), uuid.New()
+	exec(`INSERT INTO qi.libraries(id,name) VALUES($1,'Managed'),($2,'Other')`, lib, readonly)
+	exec(`INSERT INTO qi.library_grants(library_id,user_id,can_manage) VALUES($1,$2,true),($1,$3,true),($4,$2,false)`, lib, manager.id, reader.id, readonly)
+	call := func(u login, method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
+		if u.token != "" {
+			r.AddCookie(&http.Cookie{Name: a.cookieName(), Value: u.token})
+			r.Header.Set("Origin", cfg.PublicBaseURL)
+			r.Header.Set("X-CSRF-Token", u.csrf)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s %s: got %d %s, want %d", method, path, body, w.Code, w.Body, status)
+		}
+		return w
+	}
+	for _, p := range []string{"/cache/stats", "/admin/backup/stats", "/admin/backup/export"} {
+		call(login{}, "GET", p, "", 401)
+		call(reader, "GET", p, "", 403)
+	}
+	for _, p := range []string{"/cache/clear", "/jobs/covers"} {
+		call(login{}, "POST", p, "{}", 401)
+		bad := admin
+		bad.csrf = ""
+		call(bad, "POST", p, "{}", 403)
+	}
+	call(manager, "GET", "/admin/backup/export", "", 403)
+	call(manager, "GET", "/admin/backup/stats", "", 403)
+	call(manager, "GET", "/cache/stats", "", 200)
+	call(admin, "GET", "/cache/stats", "", 200)
+	noGrant := user("manager", "no-grant")
+	call(noGrant, "GET", "/cache/stats", "", 403)
+	for _, tc := range []struct{ path, fields string }{{"/cache/clear", `"scope":"thumbs"`}, {"/jobs/covers", `"force":false`}} {
+		body := func(id uuid.UUID) string { return `{` + tc.fields + `,"library_id":"` + id.String() + `"}` }
+		call(manager, "POST", tc.path, `{`+tc.fields+`}`, 403)
+		call(manager, "POST", tc.path, body(uuid.New()), 404)
+		call(manager, "POST", tc.path, body(readonly), 403)
+		call(reader, "POST", tc.path, body(lib), 403)
+	}
+	call(manager, "POST", "/cache/clear", `{"scope":"all","library_id":"`+lib.String()+`"}`, 403)
+	body := `{"library_id":"` + lib.String() + `"}`
+	v := call(manager, "POST", "/jobs/covers", body, 202)
+	again := call(manager, "POST", "/jobs/covers", body, 202)
+	if v.Body.String() != again.Body.String() {
+		t.Fatal("not deduped")
+	}
+	call(manager, "POST", "/jobs/covers", `{"library_id":"`+lib.String()+`","force":true}`, 202)
+	call(admin, "POST", "/jobs/covers", `{}`, 202)
+	seed := func(id uuid.UUID) media.RenderSpec {
+		t.Helper()
+		aid, rev := uuid.New(), uuid.New()
+		exec(`INSERT INTO qi.archives(id,library_id,title,title_sort) VALUES($1,$2,'A','a')`, aid, id)
+		exec(`INSERT INTO qi.archive_revisions(id,archive_id,revision_no,format,status,source_bytes,page_count,manifest_sha256,published_at,budget_checked) VALUES($1,$2,1,'zip','ready',1,1,decode(repeat('ab',32),'hex'),now(),true)`, rev, aid)
+		exec(`UPDATE qi.archives SET active_revision_id=$1,status='ready' WHERE id=$2`, rev, aid)
+		spec := media.CoverSpecs(rev, 1)[2]
+		_, err := art.GetOrRender(ctx, spec, func(context.Context) ([]byte, string, error) { return []byte("shared"), "image/jpeg", nil }, cacheBytes{})
+		check(err)
+		return spec
+	}
+	one, two := seed(lib), seed(readonly)
+	call(manager, "POST", "/cache/clear", `{"scope":"thumbs","library_id":"`+lib.String()+`"}`, 200)
+	if art.Has(one) || !art.Has(two) {
+		t.Fatal("wrong library cleared")
+	}
+	call(admin, "POST", "/cache/clear", `{"scope":"thumbs"}`, 200)
+	if art.Has(two) {
+		t.Fatal("cover survived clear")
+	}
+	call(admin, "POST", "/cache/clear", `{"scope":"bad"}`, 400)
+	call(admin, "POST", "/cache/clear", `{"scope":"all"}`, 200)
+	stats := call(admin, "GET", "/admin/backup/stats", "", 200)
+	var counts map[string]int
+	check(json.Unmarshal(stats.Body.Bytes(), &counts))
+	if counts["libraries"] != 2 || counts["archives"] != 2 || counts["users"] != 4 {
+		t.Fatal(counts)
+	}
+	for _, format := range []string{"nitold", "lrr"} {
+		w := call(admin, "GET", "/admin/backup/export?format="+format+"&library_id="+lib.String(), "", 200)
+		h := w.Header()
+		if h.Get("Content-Type") != "application/json; charset=utf-8" || !strings.HasPrefix(h.Get("Content-Disposition"), `attachment; filename="`+format+`-backup-`) || h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatal(h)
+		}
+		var out struct {
+			Archives []any           `json:"archives"`
+			Personal json.RawMessage `json:"personal"`
+		}
+		check(json.Unmarshal(w.Body.Bytes(), &out))
+		if len(out.Archives) != 1 || out.Personal != nil {
+			t.Fatal(w.Body)
+		}
+	}
+	call(admin, "GET", "/admin/backup/export?format=xml", "", 400)
+	call(admin, "GET", "/admin/backup/export?library_id=oops", "", 400)
+}

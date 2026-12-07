@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"nitold/internal/auth"
+	"nitold/internal/authz"
 	"nitold/internal/jobs"
 )
 
@@ -170,12 +171,17 @@ func (a *API) events(s scope, w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 		for _, ev := range evs {
-			if ev.EventType == "scan.progress" || ev.EventType == "scan.completed" {
+			if ev.EventType == "scan.progress" || ev.EventType == "scan.completed" || ev.EventType == "covers.progress" || ev.EventType == "covers.completed" {
 				var m map[string]json.RawMessage
 				if json.Unmarshal(ev.Payload, &m) != nil {
 					return nil
 				}
 				delete(m, "rel_path")
+				// Library jobs can include archives hidden by label ACLs. Their
+				// titles and per-archive errors are not public job metadata.
+				if ev.EventType == "covers.progress" && s.policy.Role != authz.RoleAdmin {
+					delete(m, "current")
+				}
 				if raw := m["report"]; raw != nil {
 					m["report"] = publicResult(raw)
 				}

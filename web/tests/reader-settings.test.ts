@@ -1,8 +1,52 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readerSettings, settingChange, validOverrides } from '../src/reader/settings.ts'
+import {
+  formatDeviceReaderCookie,
+  parseDeviceReaderSettings,
+} from '../src/reader/deviceSettings.ts'
 import { ArchivePreferences } from '../src/reader/preferences.ts'
 import { api, ApiError } from '../src/api/client.ts'
+
+test('device cookies round-trip valid overrides and use matching attributes for deletion', () => {
+  const settings = { fit: 'original', cover_offset: false, preload_pages: 0 } as const
+  const cookie = formatDeviceReaderCookie(settings)
+  const pair = `nitold_reader_device=${encodeURIComponent(JSON.stringify(settings))}`
+  assert.equal(cookie, `${pair}; Path=/; Max-Age=31536000; SameSite=Lax`)
+  assert.equal(formatDeviceReaderCookie(settings, true), `${cookie}; Secure`)
+  assert.deepEqual(parseDeviceReaderSettings(`other=one; ${pair}; third=3`), settings)
+  const cleared = 'nitold_reader_device=; Path=/; Max-Age=0; SameSite=Lax'
+  assert.equal(formatDeviceReaderCookie({}), cleared)
+  assert.equal(formatDeviceReaderCookie(null, true), `${cleared}; Secure`)
+})
+
+test('missing, malformed and unrelated device cookie values are ignored', () => {
+  for (const cookie of [
+    '',
+    'other_nitold_reader_device=%7B%22fit%22%3A%22width%22%7D',
+    ...['', '%zz', '%7B', 'null', '[]', '42'].map((v) => `nitold_reader_device=${v}`),
+  ])
+    assert.deepEqual(parseDeviceReaderSettings(cookie), {})
+  const raw = { mode: 'double', cover_offset: 'false', other: true, preload_pages: 21 }
+  assert.deepEqual(
+    parseDeviceReaderSettings(`nitold_reader_device=${encodeURIComponent(JSON.stringify(raw))}`),
+    { mode: 'double' },
+  )
+})
+
+test('archive overrides device, device overrides global, and unset keys retain built-ins', () => {
+  const global = readerSettings({ mode: 'webtoon', fit: 'original', direction: 'ltr' })
+  const device = parseDeviceReaderSettings(
+    formatDeviceReaderCookie({ mode: 'double', fit: 'width' }),
+  )
+  const effective = { ...global, ...device, ...validOverrides({ mode: 'single' }) }
+  assert.deepEqual(effective, {
+    ...readerSettings(),
+    mode: 'single',
+    fit: 'width',
+    direction: 'ltr',
+  })
+})
 
 test('archive validation accepts false and ignores invalid values rather than masking defaults', () => {
   const global = readerSettings({ direction: 'ltr', fit: 'original', preset: 'desktop' })
@@ -22,6 +66,18 @@ test('archive validation accepts false and ignores invalid values rather than ma
   )
   for (const width of ['640px', '800px', '960px', '100%'])
     assert.deepEqual(validOverrides({ webtoon_width: width }), { webtoon_width: width })
+})
+
+test('preload pages defaults to three and only valid integers override it', () => {
+  assert.equal(readerSettings().preload_pages, 3)
+  for (const preload_pages of [0, 4, 20]) {
+    assert.deepEqual(validOverrides({ preload_pages }), { preload_pages })
+    assert.equal(readerSettings({ preload_pages }).preload_pages, preload_pages)
+  }
+  for (const preload_pages of [-1, 1.5, 21, '3', NaN, null]) {
+    assert.deepEqual(validOverrides({ preload_pages }), {})
+    assert.equal(readerSettings({ preload_pages }).preload_pages, 3)
+  }
 })
 
 test('entering a strip preserves explicit strip fit but defaults height to width', () => {

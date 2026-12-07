@@ -142,18 +142,11 @@ func (p *manifestPage) dest() []any {
 	return []any{&p.Number, &p.Key, &p.MIME, &p.Size, &p.SHA, &p.Width, &p.Height}
 }
 
+func (p manifestPage) member() source.Member {
+	return source.Member{Key: p.Key, MIME: p.MIME, Size: p.Size, Digest: p.SHA}
+}
 func (p manifestPage) openMember(ctx context.Context, s media.MediaSource, fast bool) (io.ReadCloser, string, int64, error) {
-	r, mt, n, err := s.OpenPage(ctx, p.Key)
-	if err != nil {
-		return nil, "", 0, err
-	}
-	// A fast PDF manifest describes virtual pages; PNG lengths are only known after rendering.
-	virtual := fast && s.Format() == media.FormatPDF && p.Size == 0
-	if n <= 0 || n > media.MaxPageBytes || (n != p.Size && !virtual) || (!fast && mt != p.MIME) {
-		r.Close()
-		return nil, "", 0, source.ErrSourceChanged
-	}
-	return r, mt, n, nil
+	return p.member().Open(ctx, s, fast)
 }
 
 // SetJSON skips unusually large chunks that exceed the Redis value limit.
@@ -291,20 +284,20 @@ func (a *API) page(cover bool) endpoint {
 		if preset == media.PresetOriginal {
 			return a.originalPage(w, r, l, p)
 		}
-		width := media.PresetThumbWidth
+		spec := media.CoverSpec(l.revision, p.Number, format)
+		spec.Preset = preset
 		switch preset {
 		case media.PresetDesktop:
-			width = media.PresetDesktopWidth
+			spec.MaxWidth = media.PresetDesktopWidth
 		case "tile":
 			if tile == "" {
 				return auth.ErrInvalidInput
 			}
-			width = 0
+			spec.MaxWidth = 0
 		case media.PresetThumb:
 		default:
 			return auth.ErrInvalidInput
 		}
-		spec := media.RenderSpec{RevisionID: l.revision, PageNo: p.Number, Preset: preset, MaxWidth: width, Format: format, Quality: 85}
 		if tile != "" {
 			idx, e := strconv.Atoi(tile)
 			rects := media.ComputeTiles(p.Width, p.Height)
@@ -327,20 +320,7 @@ func (a *API) page(cover bool) endpoint {
 				return nil, "", err
 			}
 			defer close()
-			raw, mt, n, err := p.openMember(ctx, s, l.fast)
-			if err != nil {
-				return nil, "", err
-			}
-			defer raw.Close()
-			data, err := io.ReadAll(io.LimitReader(raw, n+1))
-			if err != nil {
-				return nil, "", err
-			}
-			if int64(len(data)) != n {
-				return nil, "", source.ErrSourceChanged
-			}
-
-			return data, mt, nil
+			return p.member().Read(ctx, s, l.fast)
 		}, a.Renderer)
 		if err != nil {
 			return err

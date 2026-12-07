@@ -350,7 +350,7 @@ export function AdminLibraries() {
     <>
       {!creating && feedback}
       <div className="library-head">
-        <h2>{t('console.tab.libraries')}</h2>
+        <h2>{t('settings.tab.libraries')}</h2>
         <button className="primary" onClick={() => setCreating(true)}>
           + {t('libraries.create')}
         </button>

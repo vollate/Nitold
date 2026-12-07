@@ -35,6 +35,13 @@ test('classic paging has bounded size, both endpoints and no single-page gaps', 
     assert.equal(jumpPage(text, 5), expected)
 })
 
+test('grid columns default to Auto and accept only integers from 0 through 8', () => {
+  assert.equal(displaySettings({}).columns, 0)
+  for (let columns = 0; columns <= 8; columns++)
+    assert.equal(displaySettings({ columns }).columns, columns)
+  for (const columns of [-1, 9, 2.5, '4']) assert.equal(displaySettings({ columns }).columns, 0)
+})
+
 test('display settings normalize both local and remote values', () => {
   for (const viewMode of viewModes) assert.equal(displaySettings({ viewMode }).viewMode, viewMode)
   assert.equal(displaySettings({ viewMode: 'unknown' }).viewMode, 'thumbnail')

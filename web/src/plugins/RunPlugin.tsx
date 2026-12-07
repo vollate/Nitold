@@ -127,7 +127,7 @@ function RunPluginDialog({
           <div className="notice" role="status">
             {t('plugin.queued')} ·{' '}
             <Link className="text-link" to={jobLink(job)} state={{ back: '/' + location.search }}>
-              {t('console.tab.jobs')} →
+              {t('settings.tab.jobs')} →
             </Link>
           </div>
         ) : (

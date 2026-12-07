@@ -18,6 +18,7 @@ export default function PagedStage({
   total,
   fit,
   preset,
+  preload,
   rtl,
   previous,
   next,
@@ -29,6 +30,7 @@ export default function PagedStage({
   total: number
   fit: ReaderSettings['fit']
   preset: ReaderSettings['preset']
+  preload: number
   rtl: boolean
   previous: boolean
   next: boolean
@@ -52,14 +54,15 @@ export default function PagedStage({
     alignPage()
   }, [alignPage, first, last])
   useEffect(() => {
-    const imgs = lookahead(first, last, total).map((n) => {
+    const imgs = lookahead(first, last, total, preload).map((n) => {
       const img = new Image()
       img.decoding = 'async'
+      if ('fetchPriority' in img) img.fetchPriority = 'low'
       img.src = media.page(id, rid, n, preset)
       return img
     })
     return () => imgs.forEach((img) => img.removeAttribute('src'))
-  }, [first, last, total, id, rid, preset])
+  }, [first, last, total, id, rid, preset, preload])
   return (
     <>
       {/* A fresh scroller also stops momentum from a pan on the previous spread. */}

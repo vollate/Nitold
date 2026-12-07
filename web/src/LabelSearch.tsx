@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { type SyntheticEvent, useEffect, useId, useRef, useState } from 'react'
 import { api } from './api/client'
 import type { Label } from './api/types'
 import { useI18n } from './i18n'
@@ -74,6 +74,11 @@ export default function LabelSearch({
   useEffect(() => {
     if (highlighted) document.getElementById(highlighted)?.scrollIntoView({ block: 'nearest' })
   }, [highlighted])
+  function openAtCaret(e: SyntheticEvent<HTMLInputElement>) {
+    const { selectionStart, value } = e.currentTarget
+    setCaret(selectionStart ?? value.length)
+    setOpen(!!value.trim())
+  }
   function insert(l: Label) {
     if (acceptLabel) {
       acceptLabel(l)
@@ -122,13 +127,12 @@ export default function LabelSearch({
         role="combobox"
         aria-expanded={open}
         aria-activedescendant={highlighted}
-        onFocus={() => setOpen(!!q.trim())}
-        onClick={() => setOpen(!!q.trim())}
-        onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? q.length)}
+        onFocus={openAtCaret}
+        onClick={openAtCaret}
+        onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
         onChange={(e) => {
-          setCaret(e.target.selectionStart ?? e.target.value.length)
-          setOpen(!!e.target.value.trim())
-          update(e.target.value, true)
+          openAtCaret(e)
+          update(e.currentTarget.value, true)
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return

@@ -1,5 +1,8 @@
 import type {
   ArchiveList,
+  CacheStats,
+  ClearCacheResult,
+  BackupStats,
   ConfigCreate,
   ConfigUpdate,
   InstalledPlugin,
@@ -125,6 +128,13 @@ function recover(rejected = '') {
     },
   ))
 }
+function redirectToLogin() {
+  save('')
+  if (location.pathname !== '/login') {
+    const next = safeNext(location.pathname + location.search + location.hash)
+    location.replace('/login?' + new URLSearchParams({ next }))
+  }
+}
 async function request<T>(
   path: string,
   method = 'GET',
@@ -153,11 +163,7 @@ async function request<T>(
     if (r.ok) return r.status === 204 ? (undefined as T) : r.json()
     const code: string = (await r.json().catch(() => ({}))).code || ''
     if (r.status === 401 && path !== '/auth/login' && path !== '/auth/register') {
-      save('')
-      if (location.pathname !== '/login') {
-        const next = safeNext(location.pathname + location.search + location.hash)
-        location.replace('/login?' + new URLSearchParams({ next }))
-      }
+      redirectToLogin()
     }
     if (r.status === 403 && code === 'csrf_invalid' && protectedWrite) {
       const sent = headers['X-CSRF-Token'],
@@ -191,6 +197,11 @@ const lrr = '/admin/imports/lrr'
 const configPath = (id: string) => '/admin/plugin-configs/' + enc(id)
 const secretPath = (id: string, name: string) => configPath(id) + '/secrets/' + enc(name)
 export const api = {
+  cacheStats: () => request<CacheStats>('/cache/stats', 'GET'),
+  clearCache: (data: { scope: 'thumbs' | 'all'; library_id?: string }) =>
+    request<ClearCacheResult>('/cache/clear', 'POST', data),
+  startCoverJob: (data: { library_id?: string; force: boolean }) =>
+    request<{ job: JobDTO }>('/jobs/covers', 'POST', data),
   pluginConfigs: (library_id?: string) =>
     list<RunnableConfig>('/plugins/configs' + query({ library_id })),
   listPluginRuns: (params: { archive_id?: string; config_id?: string; limit?: number } = {}) =>
@@ -323,7 +334,34 @@ export const media = {
 }
 const create = <T>(path: string, data: unknown) => request<T>('/admin/' + path, 'POST', data)
 const del = (path: string) => request<void>('/admin/' + path, 'DELETE')
+interface BackupParams {
+  format: 'nitold' | 'lrr'
+  include_personal?: boolean
+  library_id?: string
+}
+function backupExportUrl({ format, include_personal, library_id }: BackupParams) {
+  return (
+    '/api/v1/admin/backup/export' +
+    query({ format, include_personal: include_personal ? 1 : undefined, library_id })
+  )
+}
 export const admin = {
+  backupStats: () => request<BackupStats>('/admin/backup/stats', 'GET'),
+  backupExportUrl,
+  downloadBackup: async (params: BackupParams) => {
+    const r = await fetch(backupExportUrl(params), {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+    if (!r.ok) {
+      if (r.status === 401) redirectToLogin()
+      throw new ApiError(r.status, (await r.json().catch(() => ({}))).code || '')
+    }
+    const disposition = r.headers.get('Content-Disposition') ?? ''
+    const match = /;\s*filename\s*=\s*(?:"([^"]*)"|([^;\s]+))/i.exec(disposition)
+    const filename = match?.[1] || match?.[2] || `${params.format}-backup.json`
+    return { blob: await r.blob(), filename }
+  },
   plugins: () => request<PluginInventory>('/admin/plugins'),
   installPlugin: async (data: PluginInstall | { manifestText: string; entry_source: string }) => {
     if (!('manifestText' in data)) return create<InstalledPlugin>('plugins', data)

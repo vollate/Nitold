@@ -317,6 +317,26 @@ export interface TileRect {
 export type ArchiveList = Items<Archive> & { total: number; next_cursor?: string }
 export type Pagination = { limit?: number; offset?: number }
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+export interface CacheStats {
+  used_bytes: number
+  quota_bytes: number
+  recipe_count: number
+  blob_count: number
+  thumb_recipe_count: number
+}
+export interface ClearCacheResult {
+  removed_recipes: number
+  removed_blobs: number
+  freed_bytes: number
+}
+export interface BackupStats {
+  libraries: number
+  archives: number
+  labels: number
+  categories: number
+  users: number
+  groups: number
+}
 export interface JobDTO {
   id: string
   library_id?: string

@@ -26,7 +26,7 @@ import './styles.css'
 
 const Reader = lazy(() => import('./reader/Reader'))
 const Overview = lazy(() => import('./overview/Overview'))
-const Console = lazy(() => import('./console/Console'))
+const Settings = lazy(() => import('./settings/Settings'))
 const queries = new QueryClient({
   defaultOptions: {
     queries: { retry: false, refetchOnWindowFocus: false, gcTime: 5 * 60_000, staleTime: 30_000 },
@@ -39,7 +39,7 @@ for (const key of ['jobs', 'job']) queries.setQueryDefaults([key], { staleTime: 
 function Header({ user }: { user: User }) {
   const { t } = useI18n()
   const { search, pathname, state } = useLocation(),
-    consoleState = pathname === '/' ? { back: '/' + search } : state,
+    settingsState = pathname === '/' ? { back: '/' + search } : state,
     navigate = useNavigate()
   const libraries = useQuery({
     queryKey: ['libraries'],
@@ -77,11 +77,6 @@ function Header({ user }: { user: User }) {
             </select>
           )}
           <div className="account">
-            {user.role !== 'user' && (
-              <Link to="/admin" state={consoleState} className="button ghost console-link">
-                {t('shell.console')}
-              </Link>
-            )}
             <button
               className="account-trigger"
               aria-label={t('shell.account')}
@@ -112,16 +107,14 @@ function Header({ user }: { user: User }) {
                 <span>{t('locale.label')}</span>
                 <LocaleSwitcher />
               </div>
-              {user.role !== 'user' && (
-                <Link
-                  to="/admin"
-                  state={consoleState}
-                  className="button ghost"
-                  onClick={(e) => e.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()}
-                >
-                  {t('shell.console')}
-                </Link>
-              )}
+              <Link
+                to="/settings"
+                state={settingsState}
+                className="button ghost"
+                onClick={(e) => e.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()}
+              >
+                {t('shell.settings')}
+              </Link>
               <hr />
               <button
                 onClick={(e) => {
@@ -189,6 +182,16 @@ function Private() {
     </I18nProvider>
   )
 }
+function AdminRedirect() {
+  const loc = useLocation()
+  return (
+    <Navigate
+      to={{ pathname: '/settings', search: loc.search, hash: loc.hash }}
+      state={loc.state}
+      replace
+    />
+  )
+}
 function PrivateRoutes({ user }: { user: User }) {
   const display = useBrowserPreferences(user.id)
   const [scrollPositions] = useState(() => new Map<string, number>())
@@ -209,17 +212,14 @@ function PrivateRoutes({ user }: { user: User }) {
             </>
           }
         />
+        <Route path="/admin" element={<AdminRedirect />} />
         <Route
-          path="/admin"
+          path="/settings"
           element={
-            user.role === 'user' ? (
-              <Navigate to="/" replace />
-            ) : (
-              <>
-                <Header user={user} />
-                <Console user={user} />
-              </>
-            )
+            <>
+              <Header user={user} />
+              <Settings user={user} display={display} preferences={preferences} />
+            </>
           }
         />
         <Route

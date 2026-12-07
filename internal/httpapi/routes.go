@@ -172,6 +172,8 @@ func (a *API) Router() http.Handler {
 			r.Group(func(r chi.Router) {
 				r.Use(a.authenticate(false), a.csrf, a.limit("api"), RequireAdmin)
 				a.adminRoutes(r)
+				r.Get("/backup/stats", handle(a.backupStats))
+				r.Get("/backup/export", handle(a.exportBackup))
 				a.pluginAdminRoutes(r)
 				r.Post("/imports/lrr/preview", handle(a.previewImport))
 				r.Post("/imports/lrr/{id}/apply", handle(a.applyImport))

@@ -1,6 +1,7 @@
-import { useId, useRef, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '../i18n'
 import {
+  columnOptions,
   defaultPriority,
   jumpPage,
   maxCardTags,
@@ -18,119 +19,212 @@ const viewIcons = {
   thumbnail: 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z',
 }
 
+const panelId = 'display-settings'
+
 export function DisplayControls({
   settings,
   change,
-  limit,
-  resize,
   children,
 }: {
   children: ReactNode
   settings: DisplaySettings
   change: (patch: Partial<DisplaySettings>) => void
-  limit: number
-  resize: (n: number) => void
 }) {
   const { t } = useI18n()
-  const id = useId()
-  const panel = useRef<HTMLDivElement>(null)
-  const priority = useRef<HTMLTextAreaElement>(null)
+  return (
+    <div className="view-actions">
+      <div className="segmented" role="group" aria-label={t('gallery.view')}>
+        {viewModes.map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            title={t(`gallery.${mode}`)}
+            aria-label={t(`gallery.${mode}`)}
+            aria-pressed={settings.viewMode === mode}
+            onClick={() => change({ viewMode: mode })}
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 16 16"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d={viewIcons[mode]} />
+            </svg>
+            <span>{t(`gallery.${mode}`)}</span>
+          </button>
+        ))}
+      </div>
+      {children}
+      <button popoverTarget={panelId}>{t('browser.settings')}</button>
+    </div>
+  )
+}
+
+type DisplayProps = {
+  settings: DisplaySettings
+  change: (patch: Partial<DisplaySettings>) => void
+}
+
+export function GalleryDefaults({ settings, change }: DisplayProps) {
+  const { t } = useI18n()
+  return (
+    <section className="panel stack">
+      <h2>{t('settings.tab.display')}</h2>
+      <p>{t('settings.displayHint')}</p>
+      <label>
+        {t('gallery.view')}
+        <select
+          value={settings.viewMode}
+          onChange={(e) => change({ viewMode: e.target.value as DisplaySettings['viewMode'] })}
+        >
+          {viewModes.map((mode) => (
+            <option value={mode} key={mode}>
+              {t(`gallery.${mode}`)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <DisplayFields settings={settings} change={change} />
+    </section>
+  )
+}
+
+function DisplayFields({ settings, change }: DisplayProps) {
+  const { t } = useI18n()
+  const [priorityText, setPriorityText] = useState<string | null>(null)
+  const columns = [...new Set([...columnOptions, settings.columns])].sort((a, b) => a - b)
   return (
     <>
-      <select
-        aria-label={t('browser.perPage')}
-        title={t('browser.perPage')}
-        value={limit}
-        onChange={(e) => resize(Number(e.target.value))}
-      >
-        {!pageSizes.includes(limit) && <option>{limit}</option>}
-        {pageSizes.map((n) => (
-          <option key={n}>{n}</option>
-        ))}
-      </select>
-      <div className="view-actions">
-        <div className="segmented" role="group" aria-label={t('gallery.view')}>
-          {viewModes.map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              title={t(`gallery.${mode}`)}
-              aria-label={t(`gallery.${mode}`)}
-              aria-pressed={settings.viewMode === mode}
-              onClick={() => change({ viewMode: mode })}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                width="16"
-                height="16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d={viewIcons[mode]} />
-              </svg>
-              <span>{t(`gallery.${mode}`)}</span>
-            </button>
+      <label>
+        {t('browser.perPage')}
+        <select
+          name="perPage"
+          value={settings.perPage}
+          onChange={(e) => change({ perPage: Number(e.target.value) })}
+        >
+          {!pageSizes.includes(settings.perPage) && <option>{settings.perPage}</option>}
+          {pageSizes.map((n) => (
+            <option key={n}>{n}</option>
           ))}
-        </div>
-        {children}
-        <button popoverTarget={id}>{t('browser.settings')}</button>
-      </div>
-      <div ref={panel} popover="auto" id={id} className="display-panel panel">
-        <form
-          className="stack"
-          key={JSON.stringify([settings.priority, settings.maxTags, settings.hideTime])}
-          onSubmit={(e) => {
-            e.preventDefault()
-            const data = new FormData(e.currentTarget)
-            change({
-              priority: namespaceOrder(String(data.get('priority')).split(/[,，;；\n]+/)),
-              maxTags: Number(data.get('maxTags')),
-              hideTime: data.has('hideTime'),
-            })
-            panel.current?.hidePopover()
+        </select>
+      </label>
+      <label>
+        {t('browser.columns')}
+        <select
+          name="columns"
+          value={settings.columns}
+          onChange={(e) => change({ columns: Number(e.target.value) })}
+        >
+          {columns.map((n) => (
+            <option key={n} value={n}>
+              {n === 0 ? t('browser.columnsAuto') : t('browser.columnsCount', { count: n })}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        {t('browser.priority')}
+        <textarea
+          maxLength={4096}
+          name="priority"
+          rows={3}
+          value={priorityText ?? settings.priority.join(', ')}
+          onChange={(e) => {
+            setPriorityText(e.target.value)
+            change({ priority: namespaceOrder(e.target.value.split(/[,，;；\n]+/)) })
+          }}
+          onBlur={() => setPriorityText(null)}
+        />
+      </label>
+      <label>
+        {t('browser.maxTags')}
+        <select
+          name="maxTags"
+          value={settings.maxTags}
+          onChange={(e) => change({ maxTags: Number(e.target.value) })}
+        >
+          {Array.from({ length: maxCardTags + 1 }, (_, i) => (
+            <option key={i}>{i}</option>
+          ))}
+        </select>
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          name="hideTime"
+          checked={settings.hideTime}
+          onChange={(e) => change({ hideTime: e.target.checked })}
+        />
+        {t('browser.hideTime')}
+      </label>
+      <div className="actions">
+        <button
+          type="button"
+          onClick={() => {
+            setPriorityText(null)
+            change({ priority: defaultPriority })
           }}
         >
-          <h2>{t('browser.settings')}</h2>
-          <label>
-            {t('browser.priority')}
-            <textarea
-              ref={priority}
-              maxLength={4096}
-              name="priority"
-              rows={3}
-              defaultValue={settings.priority.join(', ')}
-            />
-          </label>
-          <label>
-            {t('browser.maxTags')}
-            <select name="maxTags" defaultValue={settings.maxTags}>
-              {Array.from({ length: maxCardTags + 1 }, (_, i) => (
-                <option key={i}>{i}</option>
-              ))}
-            </select>
-          </label>
-          <label className="check">
-            <input type="checkbox" name="hideTime" defaultChecked={settings.hideTime} />
-            {t('browser.hideTime')}
-          </label>
-          <div className="actions">
-            <button
-              type="button"
-              onClick={() => {
-                if (priority.current) priority.current.value = defaultPriority.join(', ')
-              }}
-            >
-              {t('browser.resetPriority')}
-            </button>
-            <button className="primary">{t('common.save')}</button>
-          </div>
-        </form>
+          {t('browser.resetPriority')}
+        </button>
       </div>
     </>
+  )
+}
+
+// The catalog popover stages a single patch until Save; Settings uses the same fields live.
+function DisplayForm({
+  settings,
+  submit,
+}: {
+  settings: DisplaySettings
+  submit: DisplayProps['change']
+}) {
+  const { t } = useI18n()
+  const [patch, setPatch] = useState<Partial<DisplaySettings>>({})
+  return (
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault()
+        submit({ perPage: settings.perPage, ...patch })
+      }}
+    >
+      <h2>{t('browser.settings')}</h2>
+      <DisplayFields
+        settings={{ ...settings, ...patch }}
+        change={(values) => setPatch((prev) => ({ ...prev, ...values }))}
+      />
+      <button className="primary">{t('common.save')}</button>
+    </form>
+  )
+}
+
+export function DisplayPanel({
+  settings,
+  change,
+  limit,
+  resize,
+}: DisplayProps & { limit: number; resize: (n: number) => void }) {
+  const panel = useRef<HTMLDivElement>(null)
+  return (
+    <div ref={panel} popover="auto" id={panelId} className="display-panel panel">
+      <DisplayForm
+        key={JSON.stringify([settings, limit])}
+        settings={{ ...settings, perPage: limit }}
+        submit={(patch) => {
+          if (patch.perPage !== undefined && patch.perPage !== limit) resize(patch.perPage)
+          change(patch)
+          panel.current?.hidePopover()
+        }}
+      />
+    </div>
   )
 }
 

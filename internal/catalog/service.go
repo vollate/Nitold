@@ -108,6 +108,13 @@ func (s *Service) GetArchive(ctx context.Context, userID uuid.UUID, p *authz.Use
 func (s *Service) ListVisibleLabels(ctx context.Context, p *authz.UserPolicy, libraryID *uuid.UUID, prefix string) ([]LabelDTO, error) {
 	return s.SuggestLabels(ctx, p, libraryID, prefix, 100)
 }
+
+func labelSuggestionTerms(prefix string) (string, []string) {
+	norm := NormalizeKey(prefix)
+	tokens := strings.Fields(norm)
+	return norm, tokens[:min(len(tokens), 8)]
+}
+
 func (s *Service) SuggestLabels(ctx context.Context, p *authz.UserPolicy, libraryID *uuid.UUID, prefix string, limit int) ([]LabelDTO, error) {
 	if limit < 1 || limit > 100 {
 		return nil, ErrInvalidInput
@@ -122,10 +129,19 @@ func (s *Service) SuggestLabels(ctx context.Context, p *authz.UserPolicy, librar
 	if libraryID != nil {
 		libs = []uuid.UUID{*libraryID}
 	}
-	f := authz.BuildArchiveSQL(*p, libs, false, 3)
+	norm, tokens := labelSuggestionTerms(prefix)
+	f := authz.BuildArchiveSQL(*p, libs, false, 4)
 	rows, err := s.pool.Query(ctx, `SELECT l.id,n.name,l.name,l.normalized_key,l.is_system,count(*) FROM qi.archives a JOIN qi.archive_labels al ON al.archive_id=a.id JOIN qi.labels l ON l.id=al.label_id JOIN qi.namespaces n ON n.id=l.namespace_id
- WHERE (starts_with(l.normalized_key,$1) OR starts_with(l.name_key,$1) OR (length($1)>=3 AND l.name_key OPERATOR(public.%) $1) OR EXISTS(SELECT FROM qi.label_aliases x WHERE x.label_id=l.id AND (starts_with(x.normalized_key,$1) OR (length($1)>=3 AND x.normalized_key OPERATOR(public.%) $1)))) AND `+f.SQL+`
- GROUP BY l.id,n.name ORDER BY (starts_with(l.name_key,$1) OR starts_with(l.normalized_key,$1)) DESC,l.normalized_key LIMIT $2`, append([]any{NormalizeKey(prefix), limit}, f.Args...)...)
+ WHERE (starts_with(l.normalized_key,$1) OR starts_with(l.name_key,$1)
+   OR (length($1)>=3 AND l.name_key OPERATOR(public.%) $1)
+   OR (cardinality($3::text[]) > 1 AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) tok WHERE strpos(l.normalized_key,tok) = 0))
+   OR EXISTS (SELECT 1 FROM qi.label_aliases x WHERE x.label_id=l.id AND (
+     starts_with(x.normalized_key,$1) OR (length($1)>=3 AND x.normalized_key OPERATOR(public.%) $1)
+     OR (cardinality($3::text[]) > 1 AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) tok WHERE strpos(x.normalized_key,tok) = 0))
+   ))) AND `+f.SQL+`
+ GROUP BY l.id,n.name ORDER BY (starts_with(l.name_key,$1) OR starts_with(l.normalized_key,$1)) DESC,
+   (cardinality($3::text[]) > 0 AND starts_with(l.normalized_key,($3::text[])[1])) DESC, l.normalized_key
+ LIMIT $2`, append([]any{norm, limit, tokens}, f.Args...)...)
 	if err != nil {
 		return nil, err
 	}

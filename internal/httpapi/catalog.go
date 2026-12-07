@@ -15,13 +15,21 @@ import (
 	"nitold/internal/storage/pg"
 )
 
-// Lock the admin row through commit, as in the auth and authz service mutations.
+// Mutations lock the admin row through commit. Reads authorize and project
+// data from the same read-only snapshot with the admin as the RLS actor.
 func (a *API) adminTx(r *http.Request, fn func(pgx.Tx) error) error {
 	ctx := r.Context()
 	id := actor(r).User.ID
-	return pg.WithUserTx(ctx, a.Pool, id, func(tx pgx.Tx) error {
+	withTx := pg.WithUserTx
+	check := `SELECT true FROM qi.users WHERE id=$1 AND status='active' AND role='admin'`
+	if readMethod(r) {
+		withTx = pg.WithUserSnapshot
+	} else {
+		check += ` FOR SHARE`
+	}
+	return withTx(ctx, a.Pool, id, func(tx pgx.Tx) error {
 		var ok bool
-		err := tx.QueryRow(ctx, `SELECT true FROM qi.users WHERE id=$1 AND status='active' AND role='admin' FOR SHARE`, id).Scan(&ok)
+		err := tx.QueryRow(ctx, check, id).Scan(&ok)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return auth.ErrForbidden
 		}

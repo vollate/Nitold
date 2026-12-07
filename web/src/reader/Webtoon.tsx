@@ -50,6 +50,7 @@ function StripImage({ url, alt, style }: { url: string; alt: string; style?: CSS
 export default function Webtoon({
   archive,
   preset,
+  preload,
   fit,
   initialPage,
   onPage,
@@ -60,6 +61,7 @@ export default function Webtoon({
 }: {
   archive: ArchiveDetail
   preset: 'original' | 'desktop'
+  preload: number
   fit: 'height' | 'width' | 'original'
   initialPage: number
   onPage: (page: number) => void
@@ -104,6 +106,7 @@ export default function Webtoon({
   }, [fit, maxWidth])
   useLayoutEffect(() => {
     pageNodes.current = root.current!.querySelectorAll('[data-page]')
+    const margin = preload <= 0 ? 0 : Math.min(6000, preload * 200)
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries)
@@ -113,11 +116,13 @@ export default function Webtoon({
             observer.unobserve(img)
           }
       },
-      { root: root.current, rootMargin: '600px 0px' },
+      { root: root.current, rootMargin: `${margin}px 0px` },
     )
-    root.current!.querySelectorAll('img[data-url]').forEach((img) => observer.observe(img))
+    root
+      .current!.querySelectorAll('img[data-url]:not([src])')
+      .forEach((img) => observer.observe(img))
     return () => observer.disconnect()
-  }, [archive.pages, preset])
+  }, [archive.pages, preset, preload])
   return (
     <div
       className={`stage webtoon gap-0 fit-${fit}`}

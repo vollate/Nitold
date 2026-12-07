@@ -13,6 +13,8 @@ export const defaultPriority = [
   'other',
 ]
 export const pageSizes = [12, 24, 36, 48, 72, 96]
+export const columnOptions = [0, 1, 2, 3, 4, 5, 6, 8] as const
+export const maxColumns = 8
 export const maxCardTags = 8
 export const viewModes = ['minimal', 'compact', 'extended', 'thumbnail'] as const
 export type ViewMode = (typeof viewModes)[number]
@@ -22,6 +24,7 @@ export const defaults = {
   maxTags: 3,
   hideTime: true,
   perPage: 24,
+  columns: 0,
 }
 export type DisplaySettings = typeof defaults
 
@@ -55,6 +58,13 @@ export function displaySettings(raw: unknown): DisplaySettings {
         : defaults.maxTags,
     hideTime: typeof v.hideTime === 'boolean' ? v.hideTime : defaults.hideTime,
     perPage: validLimit(v.perPage) ? v.perPage : defaults.perPage,
+    columns:
+      typeof v.columns === 'number' &&
+      Number.isInteger(v.columns) &&
+      v.columns >= 0 &&
+      v.columns <= maxColumns
+        ? v.columns
+        : defaults.columns,
   }
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './api/client'
@@ -15,7 +15,7 @@ import {
   fetchCatalogPage,
   parseCatalogParams,
 } from './reader/nextArchive'
-import { DisplayControls, Pager } from './browser/Controls'
+import { DisplayControls, DisplayPanel, Pager } from './browser/Controls'
 import { Gallery } from './browser/Gallery'
 import { BatchBar } from './browser/BatchBar'
 import { range, selectItems, selectionScope, type Selection } from './browser/selection'
@@ -34,6 +34,8 @@ export default function Browser({
   settings: DisplaySettings
   change: (p: Partial<DisplaySettings>) => void
 }) {
+  const columns =
+    settings.viewMode === 'thumbnail' && settings.columns > 0 ? settings.columns : undefined
   const { t, locale } = useI18n(),
     client = useQueryClient(),
     [params, setParams] = useSearchParams(),
@@ -339,15 +341,7 @@ export default function Browser({
               >
                 {order === 'desc' ? '↓' : '↑'}
               </button>
-              <DisplayControls
-                settings={settings}
-                change={change}
-                limit={limit}
-                resize={(n) => {
-                  change({ perPage: n })
-                  update('limit', String(n))
-                }}
-              >
+              <DisplayControls settings={settings} change={change}>
                 <button
                   aria-pressed={selecting}
                   onClick={() => (selecting ? clear() : setMulti(true))}
@@ -362,6 +356,12 @@ export default function Browser({
                 )}
               </DisplayControls>
             </div>
+            <DisplayPanel
+              settings={settings}
+              change={change}
+              limit={limit}
+              resize={(n) => update('limit', String(n))}
+            />
           </section>
           {creating && (
             <CreateCategory
@@ -391,7 +391,11 @@ export default function Browser({
           ) : books.isPending ? (
             <Loading />
           ) : items.length ? (
-            <div className={settings.viewMode === 'thumbnail' ? 'grid-books' : 'gallery-list'}>
+            <div
+              className={settings.viewMode === 'thumbnail' ? 'grid-books' : 'gallery-list'}
+              data-columns={columns}
+              style={columns ? ({ '--grid-columns': columns } as CSSProperties) : undefined}
+            >
               {items.map((a) => (
                 <Gallery
                   key={a.id}

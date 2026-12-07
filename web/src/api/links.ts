@@ -15,7 +15,7 @@ export function safeNext(value: string | null): string {
 export const inviteLink = (origin: string, token: string) =>
   `${origin}/register?token=${encodeURIComponent(token)}`
 
-export const jobLink = (id: string) => `/admin?tab=jobs&job=${encodeURIComponent(id)}`
+export const jobLink = (id: string) => `/settings?tab=jobs&job=${encodeURIComponent(id)}`
 
 export function externalSource(value: string | null): string | null {
   if (!value) return null

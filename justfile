@@ -110,3 +110,9 @@ test-all: web-test web-test-browser test test-integration
 # Build frontend and compile all Go packages
 build: web-build
     CGO_ENABLED=0 go build -mod=readonly ./...
+
+# Format Go and frontend TypeScript/CSS files
+fmt:
+    go fmt ./...
+    @test -d web/node_modules || pnpm --dir web install --frozen-lockfile
+    pnpm --dir web run fmt

@@ -204,6 +204,75 @@ func TestRecoveryRefusesLinkedDirectory(t *testing.T) {
 	}
 }
 
+func TestMaintenance(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	const quota = 1 << 20
+	s := store(t, dir, quota)
+	thumb := media.RenderSpec{PageNo: 1, Preset: media.PresetThumb}
+	legacy := thumb
+	legacy.PageNo++
+	desktop := media.RenderSpec{PageNo: 1, Preset: media.PresetDesktop}
+	put := func(spec media.RenderSpec, b string) {
+		t.Helper()
+		_, err := s.GetOrRender(ctx, spec, func(context.Context) ([]byte, string, error) { return []byte(b), "image/png", nil }, new(echo))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(thumb, "shared")
+	put(legacy, "old")
+	put(desktop, "shared")
+	// Simulate a pre-upgrade recipe, then recover the real on-disk index.
+	path := s.path("recipes", media.RecipeHash(legacy)+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`,"preset":"thumb"`), nil, 1)
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s = store(t, dir, quota)
+	initial := s.Stats()
+	if initial.QuotaBytes != quota || initial.RecipeCount != 3 || initial.BlobCount != 2 || initial.ThumbRecipeCount != 1 || initial.UsedBytes <= 0 || !s.Has(legacy) || !s.Has(thumb) {
+		t.Fatal(initial)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := s.DeleteSpecs(canceled, []media.RenderSpec{desktop}); !errors.Is(err, context.Canceled) || !s.Has(desktop) {
+		t.Fatal(err)
+	}
+	v, err := s.DeleteSpecs(ctx, []media.RenderSpec{thumb, thumb, {PageNo: 99}})
+	if err != nil || v.RemovedRecipes != 1 || v.RemovedBlobs != 0 || v.FreedBytes <= 0 || v.FreedBytes != initial.UsedBytes-s.Stats().UsedBytes || s.Has(thumb) || !s.Has(desktop) {
+		t.Fatal(v, err)
+	}
+	put(thumb, "shared")
+	before := s.Stats()
+	v, err = s.Clear(ctx, "thumb", []media.RenderSpec{legacy})
+	if err != nil || v.RemovedRecipes != 2 || v.RemovedBlobs != 1 || v.FreedBytes != before.UsedBytes-s.Stats().UsedBytes || s.Has(thumb) || s.Has(legacy) || !s.Has(desktop) {
+		t.Fatal(v, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path("blobs", "unmanaged"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before = s.Stats()
+	v, err = s.Clear(ctx, "", nil)
+	if err != nil || v != (ClearStats{1, 1, before.UsedBytes}) || s.Has(desktop) || store(t, dir, quota).Stats() != (Stats{QuotaBytes: quota}) {
+		t.Fatal(v, err)
+	}
+	if _, err := os.Stat(s.path("blobs", "unmanaged")); err != nil {
+		t.Fatal(err)
+	}
+	v, err = s.Clear(ctx, "", nil)
+	if err != nil || v != (ClearStats{}) {
+		t.Fatal(v, err)
+	}
+}
+
 func TestTileRecipes(t *testing.T) {
 	s := store(t, t.TempDir(), 1<<20)
 	ctx := context.Background()

@@ -1,9 +1,16 @@
+import { defaultPreloadPages, maxPreloadPages } from './settings.ts'
+
 export function spread(page: number, total: number, double: boolean, cover: boolean) {
   if (!double || (cover && page === 1)) return [page]
   const base = cover ? 2 : 1,
     start = base + 2 * Math.floor((page - base) / 2)
   return start < total ? [start, start + 1] : [start]
 }
-export function lookahead(first: number, last: number, total: number) {
-  return [last + 1, last + 2, last + 3, first - 1].filter((n) => n >= 1 && n <= total)
+export function lookahead(first: number, last: number, total: number, ahead = defaultPreloadPages) {
+  const n = Number.isInteger(ahead)
+    ? Math.max(0, Math.min(maxPreloadPages, ahead))
+    : defaultPreloadPages
+  if (n === 0) return []
+  const next = Array.from({ length: n }, (_, i) => last + i + 1)
+  return [...next, first - 1].filter((p) => p >= 1 && p <= total)
 }

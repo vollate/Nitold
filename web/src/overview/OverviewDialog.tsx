@@ -22,12 +22,14 @@ export default function OverviewDialog({
   useEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
+    if (!dialog.contains(document.activeElement)) dialog.focus()
     dialog.querySelector('.page-thumb[aria-current="page"]')?.scrollIntoView({ block: 'center' })
     return () => dialog.close()
   }, [])
   return (
     <dialog
       ref={ref}
+      tabIndex={-1}
       className="overview-dialog"
       aria-labelledby="overview-title"
       onClick={(e) => {
@@ -37,9 +39,6 @@ export default function OverviewDialog({
     >
       <div className="section-line">
         <h2 id="overview-title">{t('browser.overview')}</h2>
-        <button autoFocus onClick={close}>
-          {t('common.close')} ×
-        </button>
       </div>
       <PageGrid
         a={a}

@@ -44,18 +44,23 @@ func WithReadTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) 
 }
 
 func WithUserTx(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID, fn func(pgx.Tx) error) error {
-	return withActor(ctx, pool, pgx.ReadWrite, userID, fn)
+	return withActor(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadWrite}, userID, fn)
 }
 
 func WithUserReadTx(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID, fn func(pgx.Tx) error) error {
-	return withActor(ctx, pool, pgx.ReadOnly, userID, fn)
+	return withActor(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, userID, fn)
 }
 
-func withActor(ctx context.Context, pool *pgxpool.Pool, mode pgx.TxAccessMode, userID uuid.UUID, fn func(pgx.Tx) error) error {
+// WithUserSnapshot gives multi-query exports one consistent, RLS-scoped view.
+func WithUserSnapshot(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID, fn func(pgx.Tx) error) error {
+	return withActor(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, userID, fn)
+}
+
+func withActor(ctx context.Context, pool *pgxpool.Pool, opts pgx.TxOptions, userID uuid.UUID, fn func(pgx.Tx) error) error {
 	if userID == uuid.Nil {
 		return errors.New("missing transaction user ID")
 	}
-	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: mode}, func(tx pgx.Tx) error {
+	return pgx.BeginTxFunc(ctx, pool, opts, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT set_config('app.user_id', $1, true)`, userID.String()); err != nil {
 			return err
 		}
