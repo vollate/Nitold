@@ -5,10 +5,10 @@ import { api } from '../api/client'
 import { jobLink } from '../api/links'
 import type { JobDTO } from '../api/types'
 import { JobMonitor, terminal } from '../console/Jobs'
-import { useConfirmation, useLibraries } from '../console/shared'
+import { useConfirmation } from '../console/shared'
 import { useI18n } from '../i18n'
 import { Loading, ErrorBox } from '../ui'
-import { LibraryScope, StatGrid, type ScopeLibrary } from './Maintenance'
+import { LibraryScope, StatGrid, useMaintenanceLibraries, type ScopeLibrary } from './Maintenance'
 
 function bytes(value: number, locale: string) {
   const units = ['B', 'KB', 'MB', 'GB']
@@ -168,17 +168,8 @@ function CacheTools({ isAdmin, libraries }: { isAdmin: boolean; libraries: Scope
 
 export default function Thumbnails({ isAdmin }: { isAdmin: boolean }) {
   const { t } = useI18n()
-  const adminLibs = useLibraries(isAdmin)
-  const managerLibs = useQuery({
-    queryKey: ['libraries'],
-    queryFn: api.libraries,
-    enabled: !isAdmin,
-  })
-  const libs = isAdmin ? adminLibs : managerLibs
-  if (libs.error) return <ErrorBox error={libs.error} retry={libs.refetch} />
-  const libraries = isAdmin
-    ? adminLibs.data?.items
-    : managerLibs.data?.items.filter((l) => l.can_manage)
+  const { libraries, error, refetch } = useMaintenanceLibraries(isAdmin)
+  if (error) return <ErrorBox error={error} retry={refetch} />
   if (!libraries) return <Loading />
   if (!isAdmin && !libraries.length) return <p className="empty">{t('libraries.empty')}</p>
   return <CacheTools isAdmin={isAdmin} libraries={libraries} />

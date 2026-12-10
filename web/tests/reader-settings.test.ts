@@ -1,6 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readerSettings, settingChange, validOverrides } from '../src/reader/settings.ts'
+import {
+  defaultPreloadPages,
+  readerSettings,
+  settingChange,
+  validOverrides,
+} from '../src/reader/settings.ts'
 import {
   formatDeviceReaderCookie,
   parseDeviceReaderSettings,
@@ -68,15 +73,16 @@ test('archive validation accepts false and ignores invalid values rather than ma
     assert.deepEqual(validOverrides({ webtoon_width: width }), { webtoon_width: width })
 })
 
-test('preload pages defaults to three and only valid integers override it', () => {
-  assert.equal(readerSettings().preload_pages, 3)
-  for (const preload_pages of [0, 4, 20]) {
+test('preload pages defaults to four and only valid integers override it', () => {
+  assert.equal(defaultPreloadPages, 4)
+  assert.equal(readerSettings().preload_pages, 4)
+  for (const preload_pages of Array.from({ length: 21 }, (_, i) => i)) {
     assert.deepEqual(validOverrides({ preload_pages }), { preload_pages })
     assert.equal(readerSettings({ preload_pages }).preload_pages, preload_pages)
   }
   for (const preload_pages of [-1, 1.5, 21, '3', NaN, null]) {
     assert.deepEqual(validOverrides({ preload_pages }), {})
-    assert.equal(readerSettings({ preload_pages }).preload_pages, 3)
+    assert.equal(readerSettings({ preload_pages }).preload_pages, 4)
   }
 })
 

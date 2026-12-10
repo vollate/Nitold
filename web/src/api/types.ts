@@ -30,7 +30,8 @@ export interface PluginManifest {
   version: string
   sdkVersion: '^1.0.0'
   entry: 'index.js'
-  types: ('metadata' | 'tagger' | 'hook' | 'script')[]
+  types: ('metadata' | 'tagger' | 'hook' | 'script' | 'login')[]
+  loginFrom?: string
   capabilities: PluginCapabilities
   configSchema: Record<string, unknown>
   secretsSchema: Record<string, unknown>
@@ -56,6 +57,7 @@ export interface InstalledPlugin {
   installed_at: string
 }
 export interface PluginInventory extends Items<InstalledPlugin> {
+  builtin_items?: { builtin_name: string; manifest: PluginManifest }[]
   dev_items: { dev_dir_name: string; manifest: PluginManifest }[]
   runtime: {
     enabled: boolean
@@ -65,8 +67,9 @@ export interface PluginInventory extends Items<InstalledPlugin> {
   }
 }
 export type PluginInstall =
-  | { manifest: PluginManifest; entry_source: string; dev_dir_name?: never }
-  | { dev_dir_name: string; manifest?: never; entry_source?: never }
+  | { manifest: PluginManifest; entry_source: string; dev_dir_name?: never; builtin_name?: never }
+  | { dev_dir_name: string; builtin_name?: never; manifest?: never; entry_source?: never }
+  | { builtin_name: string; dev_dir_name?: never; manifest?: never; entry_source?: never }
 export interface PluginBatchInput {
   config_id: string
   archive_ids: string[]
@@ -101,7 +104,13 @@ export interface RunnableConfig {
   name: string
   enabled: boolean
 }
+export interface PluginLoginResult {
+  ok: boolean
+  message?: string
+  logs?: { level?: string; message?: string }[]
+}
 export interface PluginConfig extends RunnableConfig {
+  login_config_id: string | null
   config: Record<string, unknown>
   grants: PluginCapabilities
   hook_events: ('archive.imported' | 'archive.metadataUpdated')[]
@@ -116,7 +125,13 @@ export type ConfigCreate = Pick<PluginConfig, 'plugin_id' | 'name'> &
   Partial<
     Pick<
       PluginConfig,
-      'enabled' | 'library_id' | 'config' | 'grants' | 'hook_events' | 'run_as_user_id'
+      | 'enabled'
+      | 'library_id'
+      | 'login_config_id'
+      | 'config'
+      | 'grants'
+      | 'hook_events'
+      | 'run_as_user_id'
     >
   >
 export type ConfigUpdate = Partial<Omit<ConfigCreate, 'plugin_id' | 'library_id'>> & {
@@ -214,6 +229,17 @@ export interface Label {
   normalized_key: string
   is_system: boolean
 }
+export interface MissingArchive {
+  id: string
+  library_id: string
+  library_name: string
+  title: string
+  last_path: string
+  page_count: number
+  label_count: number
+  updated_at: string
+}
+
 export interface Archive {
   id: string
   library_id: string

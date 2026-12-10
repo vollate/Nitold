@@ -1,15 +1,45 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-} from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { media } from '../api/client'
 import { useI18n } from '../i18n'
 import { lookahead } from './pages'
 import type { ReaderSettings } from './settings'
+
+type CachedPage = {
+  img: HTMLImageElement
+  ready: Promise<void>
+  decoded: boolean
+  failed: boolean
+}
+
+function loadPage(url: string, priority: 'high' | 'low'): CachedPage {
+  const img = new Image()
+  img.decoding = 'async'
+  img.fetchPriority = priority
+  // Listen before assigning src: decode() can reject after load/error has fired.
+  const loaded = new Promise<boolean>((resolve) => {
+    img.onload = () => resolve(true)
+    img.onerror = () => resolve(false)
+  })
+  img.src = url
+  const entry: CachedPage = { img, decoded: false, failed: false, ready: prepare() }
+  async function prepare() {
+    let ok: boolean
+    try {
+      await img.decode()
+      ok = true
+    } catch {
+      // Includes older browsers without decode().
+      ok = await loaded
+    }
+    img.onload = img.onerror = null
+    entry.decoded = ok
+    entry.failed = !ok
+    if (!ok) throw new Error(url)
+  }
+  // Lookahead failures may not have an active waiter yet.
+  void entry.ready.catch(() => {})
+  return entry
+}
 
 export default function PagedStage({
   id,
@@ -45,6 +75,47 @@ export default function PagedStage({
     [retry, setRetry] = useState(0)
   const first = pages[0],
     last = pages[pages.length - 1]
+  const cache = useRef(new Map<string, CachedPage>())
+  const swapSeq = useRef(0)
+  const target = useMemo(() => ({ pages, retry }), [pages, retry])
+  const [displayed, setDisplayed] = useState(target)
+  useLayoutEffect(() => {
+    const entries = cache.current
+    return () => entries.clear()
+  }, [])
+  useLayoutEffect(() => {
+    const seq = ++swapSeq.current
+    const url = (n: number) => media.page(id, rid, n, preset)
+    const keep = new Set(displayed.pages.map(url))
+    function ensure(n: number, priority: 'high' | 'low') {
+      const key = url(n)
+      keep.add(key)
+      let entry = cache.current.get(key)
+      if (!entry) {
+        entry = loadPage(key, priority)
+        cache.current.set(key, entry)
+      } else if (priority === 'high' && !entry.decoded && !entry.failed) {
+        entry.img.fetchPriority = 'high'
+      }
+      return entry
+    }
+    const active = target.pages.map((n) => ensure(n, 'high'))
+    for (const n of lookahead(first, last, total, preload)) ensure(n, 'low')
+    for (const key of cache.current.keys()) if (!keep.has(key)) cache.current.delete(key)
+
+    function commit() {
+      if (seq !== swapSeq.current) return
+      const failed = active.findIndex((entry) => entry.failed)
+      if (failed !== -1) setBroken(url(target.pages[failed]))
+      else if (displayed !== target) setBroken('')
+      setDisplayed(target)
+    }
+    if (active.every((entry) => entry.decoded) || active.some((entry) => entry.failed)) commit()
+    else void Promise.all(active.map((entry) => entry.ready)).then(commit, commit)
+    return () => {
+      swapSeq.current++
+    }
+  }, [target, displayed, first, last, total, id, rid, preset, preload])
   const alignPage = useCallback(() => {
     const s = stage.current
     if (s) s.scrollLeft = fit === 'original' && rtl ? s.scrollWidth - s.clientWidth : 0
@@ -52,22 +123,10 @@ export default function PagedStage({
   useLayoutEffect(() => {
     if (stage.current) stage.current.scrollTop = 0
     alignPage()
-  }, [alignPage, first, last])
-  useEffect(() => {
-    const imgs = lookahead(first, last, total, preload).map((n) => {
-      const img = new Image()
-      img.decoding = 'async'
-      if ('fetchPriority' in img) img.fetchPriority = 'low'
-      img.src = media.page(id, rid, n, preset)
-      return img
-    })
-    return () => imgs.forEach((img) => img.removeAttribute('src'))
-  }, [first, last, total, id, rid, preset, preload])
+  }, [alignPage, displayed])
   return (
     <>
-      {/* A fresh scroller also stops momentum from a pan on the previous spread. */}
       <div
-        key={`${first}:${last}`}
         ref={stage}
         className={'stage fit-' + fit}
         onTouchStart={(e) => {
@@ -118,15 +177,15 @@ export default function PagedStage({
           })}
         </div>
         <div className="sheets" style={{ flexDirection: rtl ? 'row-reverse' : 'row' }}>
-          {pages.map((n) => {
+          {displayed.pages.map((n) => {
             const url = media.page(id, rid, n, preset)
             return (
               <img
-                key={url + ':' + retry}
+                key={url + ':' + displayed.retry}
                 alt={t('reader.page', { page: n })}
-                decoding="async"
+                decoding="sync"
                 src={url}
-                style={{ '--share': 100 / pages.length + '%' } as CSSProperties}
+                style={{ '--share': 100 / displayed.pages.length + '%' } as CSSProperties}
                 onLoad={fit === 'original' && rtl ? alignPage : undefined}
                 onError={() => setBroken(url)}
               />
@@ -139,6 +198,7 @@ export default function PagedStage({
           {t('reader.imageError')}{' '}
           <button
             onClick={() => {
+              cache.current.delete(broken)
               setBroken('')
               setRetry((n) => n + 1)
             }}

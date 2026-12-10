@@ -12,6 +12,7 @@ import People from '../console/People'
 import Policies from '../console/Policies'
 import Jobs from '../console/Jobs'
 import Backup from './Backup'
+import MissingGalleries from './MissingGalleries'
 import Thumbnails from './Thumbnails'
 import Plugins from '../console/Plugins'
 import System from '../console/System'
@@ -20,7 +21,7 @@ import ReaderDefaults from './ReaderDefaults'
 
 const groups = [
   { name: 'personal', tabs: ['general', 'display', 'reader'] },
-  { name: 'maintenance', tabs: ['libraries', 'thumbnails', 'jobs'] },
+  { name: 'maintenance', tabs: ['libraries', 'thumbnails', 'missing', 'jobs'] },
   { name: 'admin', tabs: ['people', 'policies', 'backup', 'plugins', 'system'] },
 ] as const
 
@@ -78,8 +79,9 @@ export default function Settings({
   const panels = {
     general: <General user={user} />,
     display: <GalleryDefaults {...display} />,
-    reader: <ReaderDefaults preferences={preferences} />,
+    reader: <ReaderDefaults userId={user.id} preferences={preferences} />,
     libraries: user.role === 'admin' ? <AdminLibraries /> : <ManagerLibraries />,
+    missing: <MissingGalleries isAdmin={user.role === 'admin'} />,
     thumbnails: <Thumbnails isAdmin={user.role === 'admin'} />,
     jobs: <Jobs />,
     people: <People />,

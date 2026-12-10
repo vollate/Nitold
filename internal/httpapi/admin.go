@@ -252,6 +252,7 @@ func (a *API) updateLibrary(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	a.Cache.InvalidateAllPolicies()
+	a.Watcher.Reload()
 	if rootChanged {
 		a.locations.clear()
 	}
@@ -288,6 +289,7 @@ func (a *API) deleteLibrary(w http.ResponseWriter, r *http.Request) error {
 		}
 		return err
 	}
+	a.Watcher.Reload()
 	a.catalogChanged(r.Context())
 	a.locations.clear()
 	w.WriteHeader(http.StatusNoContent)

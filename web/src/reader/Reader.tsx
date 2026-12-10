@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { MetadataDraft } from '../archive/ArchiveEditor'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
-import type { ArchiveDetail, ArchiveReaderSettings, Open, Preferences } from '../api/types'
+import type { ArchiveDetail, ArchiveReaderSettings, Progress, Preferences } from '../api/types'
 import { formatApiError, useI18n } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
+import { useLocalProgressMode } from './LocalProgressToggle'
+import {
+  clampLocalPage,
+  isLocalProgressEnabled,
+  markLocalReadStatus,
+  readLocalProgress,
+  subscribeLocalProgress,
+  updateLocalPage,
+} from './localProgress'
 import { spread } from './pages'
 import PagedStage from './PagedStage'
 import { catalogQueue, inQueueNext, resolveNextArchive, type NextTarget } from './nextArchive'
@@ -25,7 +34,7 @@ import { catalogBack, requestedPage, returnTarget } from '../overview/pages'
 import Webtoon, { type StripHandle } from './Webtoon'
 type Session = {
   a: ArchiveDetail
-  open: Open
+  open: Progress
   prefs?: Preferences
   prefsError?: unknown
   archivePrefs: ArchiveReaderSettings
@@ -52,13 +61,14 @@ function ReturnLink() {
   )
 }
 
-export default function Reader({
-  id,
-  preferences,
-}: {
-  id: string
-  preferences: ReaderPreferences
-}) {
+type ReaderProps = { id: string; userId: string; preferences: ReaderPreferences }
+
+export default function Reader(props: ReaderProps) {
+  const local = useLocalProgressMode(props.userId)
+  return <ReaderSession key={`${props.userId}:${local}`} {...props} local={local} />
+}
+
+function ReaderSession({ id, userId, preferences, local }: ReaderProps & { local: boolean }) {
   const { t } = useI18n()
   const [session, setSession] = useState<Session>(),
     [error, setError] = useState<unknown>(),
@@ -73,8 +83,8 @@ export default function Reader({
         prefsError = e
         return undefined
       }
-      const [open, a, archivePrefs, prefs] = await Promise.all([
-        api.open(id),
+      const [cloud, a, archivePrefs, prefs] = await Promise.all([
+        local ? null : api.open(id),
         api.detail(id),
         api.getArchiveReaderSettings(id).catch(() => ({ settings: {}, row_version: 0 })),
         // Flush pending saves before reading the cloud snapshot, not before opening the work.
@@ -84,6 +94,14 @@ export default function Reader({
           .then(() => api.getPreferences())
           .catch(capturePrefsError),
       ])
+      const saved = local ? readLocalProgress(userId, id) : null
+      const open: Progress = cloud ?? {
+        revision_id: a.active_revision_id,
+        current_page: clampLocalPage(saved?.current_page ?? 1, a.page_count),
+        furthest_page: clampLocalPage(saved?.furthest_page ?? 1, a.page_count),
+        read_status: saved?.read_status ?? 'unread',
+        row_version: 0,
+      }
       if (a.active_revision_id !== open.revision_id) {
         if (live) setError('reader.revisionChanged')
         return
@@ -96,10 +114,17 @@ export default function Reader({
     return () => {
       live = false
     }
-  }, [id, epoch, preferences])
+  }, [id, userId, local, epoch, preferences])
   const restart = useCallback(() => reload((n) => n + 1), [])
   return session && !error ? (
-    <Viewport key={epoch} initial={session} preferences={preferences} restart={restart} />
+    <Viewport
+      key={epoch}
+      userId={userId}
+      local={local}
+      initial={session}
+      preferences={preferences}
+      restart={restart}
+    />
   ) : (
     <main className="shell">
       <ReturnLink />
@@ -112,10 +137,14 @@ export default function Reader({
   )
 }
 function Viewport({
+  userId,
+  local,
   initial,
   preferences,
   restart,
 }: {
+  userId: string
+  local: boolean
   initial: Session
   preferences: ReaderPreferences
   restart: () => void
@@ -167,30 +196,64 @@ function Viewport({
   const id = a.id,
     rid = initial.open.revision_id,
     total = a.page_count
-  const [writer] = useState(
-    () =>
-      new ProgressWriter(
-        initial.open,
-        (data, keep) => api.progress(id, data, keep),
-        () => api.open(id),
-        (p, adopt) => {
-          if (!mounted.current) return
-          if (p.revision_id !== rid) {
-            restart()
-            return
-          }
-          const otherPage = p.current_page || 1
-          setCloudPage(adopt && otherPage !== currentPage.current ? otherPage : undefined)
-          setStatus(p.read_status)
-          setSyncError(null)
+  const [writer] = useState(() => {
+    if (local)
+      return {
+        turn: (n: number) => updateLocalPage(userId, id, rid, n, total),
+        flush: async (leaving = false) => {
+          // Turns and manual status changes are already durable. Only a first
+          // visit without a turn needs a position saved on exit.
+          if (leaving && isLocalProgressEnabled(userId) && !readLocalProgress(userId, id))
+            updateLocalPage(userId, id, rid, currentPage.current, total)
         },
-        (e) => {
-          if (mounted.current) {
-            setSyncError(e)
-          }
-        },
-      ),
-  )
+      }
+    // A cloud debounce/409 retry may outlive the session which scheduled it.
+    function requireCloud() {
+      if (isLocalProgressEnabled(userId))
+        throw new DOMException('Local progress enabled', 'AbortError')
+    }
+    return new ProgressWriter(
+      initial.open,
+      (data, keep) => {
+        requireCloud()
+        return api.progress(id, data, keep)
+      },
+      () => {
+        requireCloud()
+        return api.open(id)
+      },
+      (p, adopt) => {
+        if (!mounted.current) return
+        if (p.revision_id !== rid) {
+          restart()
+          return
+        }
+        const otherPage = p.current_page || 1
+        setCloudPage(adopt && otherPage !== currentPage.current ? otherPage : undefined)
+        setStatus(p.read_status)
+        setSyncError(null)
+      },
+      (e) => {
+        if (mounted.current) {
+          setSyncError(e)
+        }
+      },
+    )
+  })
+  useEffect(() => {
+    if (!local) return
+    return subscribeLocalProgress(() => {
+      if (!isLocalProgressEnabled(userId)) return
+      const saved = readLocalProgress(userId, id)
+      const n = clampLocalPage(saved?.current_page ?? 1, total)
+      if (n !== currentPage.current) {
+        currentPage.current = n
+        setPage(n)
+        strip.current?.jump(n)
+      }
+      setStatus(saved?.read_status ?? 'unread')
+    })
+  }, [userId, id, total, local])
   useEffect(() => {
     const params = new URLSearchParams(loc.search)
     if (jump === null || !params.has('page')) return
@@ -215,7 +278,7 @@ function Viewport({
       flush()
     }
   }, [writer])
-  const pages = spread(page, total, double, offset),
+  const pages = useMemo(() => spread(page, total, double, offset), [page, total, double, offset]),
     first = pages[0],
     last = pages[pages.length - 1]
   const [initialQueue] = useState(() => catalogQueue(loc.state?.queue))
@@ -441,7 +504,11 @@ function Viewport({
     setError(null)
     try {
       await writer.flush()
-      const r = await api.status(id, status === 'read' ? 'unread' : 'read')
+      const next = status === 'read' ? 'unread' : 'read'
+      if (!mounted.current) return
+      const r = isLocalProgressEnabled(userId)
+        ? markLocalReadStatus(userId, id, rid, next, total)
+        : await api.status(id, next)
       setStatus(r.read_status)
       setSyncError(null)
     } catch (e) {
@@ -485,6 +552,7 @@ function Viewport({
         </button>
         {settingsOpen && (
           <SettingsPanel
+            userId={userId}
             settings={settings}
             change={changeArchive}
             reset={() => changeArchive(null)}
@@ -540,6 +608,7 @@ function Viewport({
           />
         ) : (
           <PagedStage
+            key={JSON.stringify([id, rid, preset])}
             id={id}
             rid={rid}
             pages={pages}

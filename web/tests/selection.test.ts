@@ -27,6 +27,8 @@ test('batch scope follows filters and pending search input, not ordering or pagi
 const rows = ['a', 'b', 'c', 'd'].map((id, i) => ({
   id,
   title: id,
+  active_revision_id: 'r',
+  page_count: 10,
   library_id: i % 2 ? 'two' : 'one',
   labels: [{ id: 1, name: 'x', namespace: '', normalized_key: ':x', is_system: false }],
   can_manage: true,

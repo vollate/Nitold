@@ -32,7 +32,7 @@ func (s *Service) EnqueueBatch(ctx context.Context, actor uuid.UUID, in BatchInp
 	}
 	e = pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
 		var lib *uuid.UUID
-		if e := tx.QueryRow(ctx, `select library_id from qi.plugin_configs where id=$1 and enabled for share`, in.ConfigID).Scan(&lib); e != nil {
+		if e := tx.QueryRow(ctx, `select c.library_id from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id where c.id=$1 and c.enabled and not (j.manifest->'types' ? 'login') for share of c,j`, in.ConfigID).Scan(&lib); e != nil {
 			return e
 		}
 		libs, e := readmodel.LockBatch(ctx, tx, p, nil, in.ArchiveIDs, false)

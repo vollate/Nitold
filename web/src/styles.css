@@ -2007,6 +2007,43 @@ fieldset.stack {
     padding: 0.3rem 0.4rem;
   }
 }
+.missing-controls {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.missing-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.65rem;
+}
+.missing-toolbar label {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.missing-toolbar :is(select, input) {
+  width: 100%;
+}
+.missing-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.missing-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0.65rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.missing-row small {
+  display: block;
+  color: var(--muted-foreground);
+}
 .plugin-console,
 .plugin-form,
 .plugin-diff {
@@ -2021,10 +2058,154 @@ fieldset.stack {
   gap: 0.5rem 1rem;
   flex-wrap: wrap;
 }
-.plugin-grid {
+.plugin-list,
+.plugin-schema-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-  gap: 0.75rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+.plugin-row {
+  min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.plugin-row-summary,
+.plugin-row-title,
+.plugin-config-tabs,
+.plugin-config-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+}
+.plugin-row-summary {
+  color: var(--foreground);
+  cursor: pointer;
+  padding: 0.7rem 0.85rem;
+  list-style: none;
+  border-radius: inherit;
+}
+.plugin-row-summary::-webkit-details-marker {
+  display: none;
+}
+.plugin-row-summary::before {
+  content: '';
+  width: 0.45rem;
+  height: 0.45rem;
+  flex: none;
+  border: solid var(--muted-foreground);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.plugin-row[open] > summary::before {
+  transform: rotate(45deg);
+}
+.plugin-row-summary:hover {
+  background: var(--muted);
+}
+.plugin-row-title,
+.plugin-config-head,
+.plugin-config-tabs {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.plugin-status:not(.diff-add),
+.plugin-row-title .badge:not(.diff-add) {
+  color: var(--muted-foreground);
+}
+.plugin-status {
+  margin-inline-start: auto;
+  text-align: center;
+  flex-shrink: 0;
+}
+.plugin-row-body {
+  padding: 0.9rem;
+  border-top: 1px solid var(--border);
+}
+.plugin-description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugin-primary-actions > :is([role='status'], [role='alert']) {
+  flex-basis: 100%;
+}
+.plugin-row-body p {
+  margin: 0.3rem 0;
+}
+.plugin-runtime,
+.plugin-runs-details {
+  padding: 0.7rem 0.9rem;
+}
+.plugin-config-tabs button {
+  border-radius: 999px;
+  min-height: 30px;
+  font-size: 0.875rem;
+}
+.plugin-config-head > label:first-child {
+  flex: 1 1 12rem;
+}
+.plugin-console .plugin-form {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.plugin-schema-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1.25rem;
+}
+.plugin-schema-grid > div {
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+}
+.plugin-row-body small,
+.plugin-runtime small {
+  color: var(--muted-foreground);
+}
+.plugin-subpanel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.55rem 0.75rem;
+  min-width: 0;
+}
+.plugin-subpanel .actions > input[name='secretName'] {
+  flex: 1 1 10rem;
+}
+.plugin-subpanel > summary,
+.plugin-runs-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.plugin-subpanel[open] > :not(summary),
+.plugin-runs-details[open] > .stack {
+  margin-top: 0.65rem;
+}
+@media (max-width: 640px) {
+  .plugin-schema-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plugin-row-summary {
+    gap: 0.35rem;
+    padding: 0.6rem;
+  }
+  .plugin-row-summary .plugin-row-title {
+    gap: 0.25rem;
+    flex-wrap: wrap;
+  }
+  .plugin-row-summary strong {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.875rem;
+  }
+  .plugin-row-summary .badge {
+    white-space: nowrap;
+    padding-inline: 0.2rem;
+    font-size: 0.68rem;
+  }
 }
 .plugin-item,
 .plugin-diff {

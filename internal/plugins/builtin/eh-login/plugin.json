@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 1,
+  "id": "org.nitold.eh-login",
+  "name": "EHentai Login",
+  "version": "1.0.0",
+  "sdkVersion": "^1.0.0",
+  "entry": "index.js",
+  "types": ["login"],
+  "description": "Verify ExHentai / E-Hentai cookie authentication using ipb_member_id, ipb_pass_hash, and optionally igneous and star. Share this config with E-Hentai metadata plugins.",
+  "capabilities": {
+    "http": { "domains": ["exhentai.org", "e-hentai.org", "upld.e-hentai.org"], "methods": ["GET", "HEAD", "POST"] }
+  },
+  "configSchema": { "type": "object", "properties": {
+    "verifyExhentai": { "type": "boolean", "default": true, "description": "Verify ExHentai and refresh igneous; disable to verify E-Hentai settings instead." }
+  } },
+  "secretsSchema": { "type": "object", "properties": {
+    "eh_cookie": { "type": "string", "format": "cookie-fields", "fields": ["ipb_member_id", "ipb_pass_hash", "igneous", "star"], "requiredFields": ["ipb_member_id", "ipb_pass_hash"], "description": "E-Hentai / ExHentai cookies (ipb_member_id, ipb_pass_hash, optional igneous and star)" }
+  } },
+  "secretBindings": [
+    { "secret": "eh_cookie", "origin": "https://exhentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } },
+    { "secret": "eh_cookie", "origin": "https://e-hentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } },
+    { "secret": "eh_cookie", "origin": "https://upld.e-hentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } }
+  ],
+  "execution": { "timeoutMs": 30000, "maxHttpRequests": 5 }
+}

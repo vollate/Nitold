@@ -46,16 +46,33 @@ func (a *API) pluginAdminRoutes(r chi.Router) {
 			Manifest json.RawMessage `json:"manifest"`
 			Entry    *string         `json:"entry_source"`
 			Dir      *string         `json:"dev_dir_name"`
+			Builtin  *string         `json:"builtin_name"`
+			Sync     bool            `json:"sync_builtins"`
 		}
 		if e := decodeLimit(w, r, &in, 3<<20); e != nil {
 			return e
 		}
 		var v plugins.Document
 		var e error
+		// Install sources are mutually exclusive; never silently ignore a partial upload.
+		sources := 0
+		for _, present := range []bool{in.Sync, in.Builtin != nil, in.Dir != nil, in.Manifest != nil || in.Entry != nil} {
+			if present {
+				sources++
+			}
+		}
+		if sources != 1 {
+			return auth.ErrInvalidInput
+		}
 		switch {
-		case in.Dir != nil && in.Manifest == nil && in.Entry == nil:
+		case in.Sync:
+			items, e := a.Plugins.SyncBuiltins(r.Context(), actor(r).User.ID)
+			return pluginResult(w, 200, "items", items, e)
+		case in.Builtin != nil:
+			v, e = a.Plugins.InstallBuiltin(r.Context(), actor(r).User.ID, *in.Builtin)
+		case in.Dir != nil:
 			v, e = a.Plugins.InstallFromDev(r.Context(), actor(r).User.ID, *in.Dir)
-		case in.Dir == nil && in.Manifest != nil && in.Entry != nil:
+		case in.Manifest != nil && in.Entry != nil:
 			v, e = a.Plugins.Install(r.Context(), actor(r).User.ID, in.Manifest, *in.Entry)
 		default:
 			return auth.ErrInvalidInput
@@ -92,6 +109,20 @@ func (a *API) pluginAdminRoutes(r chi.Router) {
 			return e
 		}
 		return pluginResult(w, 204, "", nil, a.Plugins.DeleteConfig(r.Context(), actor(r).User.ID, id))
+	}))
+	r.Post("/plugin-configs/{id}/test-login", handle(func(w http.ResponseWriter, r *http.Request) error {
+		id, e := pathID(r)
+		if e != nil {
+			return e
+		}
+		var in struct {
+			Input map[string]any `json:"input"`
+		}
+		if e := decodeBody(w, r, &in, 32<<10, true); e != nil {
+			return e
+		}
+		v, e := a.Plugins.RunLogin(r.Context(), actor(r).User.ID, id, in.Input)
+		return pluginResult(w, 200, "", v, e)
 	}))
 	r.Get("/plugin-configs/{id}/secrets", handle(func(w http.ResponseWriter, r *http.Request) error {
 		id, e := pathID(r)

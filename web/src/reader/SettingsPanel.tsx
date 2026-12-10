@@ -1,11 +1,14 @@
 import { useI18n } from '../i18n'
-import { preloadChoices, type ReaderSettings } from './settings'
+import { useId, useState } from 'react'
+import LocalProgressToggle from './LocalProgressToggle'
+import { maxPreloadPages, type ReaderSettings } from './settings'
 
 type FieldsProps = { settings: ReaderSettings; change: (change: Partial<ReaderSettings>) => void }
 
 export default function SettingsPanel({
   settings,
   change,
+  userId,
   hasOverrides,
   reset,
   hasDeviceDefaults,
@@ -19,6 +22,7 @@ export default function SettingsPanel({
   mark,
   busy,
 }: FieldsProps & {
+  userId: string
   hasOverrides: boolean
   reset: () => void
   hasDeviceDefaults: boolean
@@ -40,6 +44,7 @@ export default function SettingsPanel({
       aria-label={t('reader.settings')}
     >
       <ReaderFields settings={settings} change={change} />
+      <LocalProgressToggle userId={userId} />
       <button disabled={busy} onClick={mark}>
         {t(read ? 'reader.markUnread' : 'reader.markRead')}
       </button>
@@ -67,7 +72,9 @@ export default function SettingsPanel({
 export function ReaderFields({ settings, change, all = false }: FieldsProps & { all?: boolean }) {
   const { t } = useI18n()
   const { mode, direction, fit, preset, cover_offset, webtoon_width, preload_pages } = settings
-  const preloadOptions = [...new Set([...preloadChoices, preload_pages])].sort((a, b) => a - b)
+  const [draft, setDraft] = useState<string | null>(null)
+  const [invalid, setInvalid] = useState(false)
+  const hint = useId()
   return (
     <>
       <label>
@@ -129,17 +136,31 @@ export function ReaderFields({ settings, change, all = false }: FieldsProps & { 
       </label>
       <label>
         {t('reader.preload')}
-        <select
-          value={preload_pages}
-          onChange={(e) => change({ preload_pages: Number(e.target.value) })}
-        >
-          {preloadOptions.map((n) => (
-            <option key={n} value={n}>
-              {n === 0 ? t('reader.preload.off') : t('reader.preload.pages', { count: n })}
-            </option>
-          ))}
-        </select>
+        <input
+          type="number"
+          inputMode="numeric"
+          min={0}
+          max={maxPreloadPages}
+          step={1}
+          aria-invalid={invalid}
+          aria-describedby={hint}
+          value={draft ?? preload_pages}
+          onChange={(e) => {
+            const value = e.currentTarget.value
+            const valid = /^\d+$/.test(value) && Number(value) <= maxPreloadPages
+            setDraft(value)
+            setInvalid(!valid && (value !== '' || e.currentTarget.validity.badInput))
+            if (valid) change({ preload_pages: Number(value) })
+          }}
+          onBlur={() => {
+            if (draft === '') setInvalid(true)
+            if (draft === '' || !invalid) setDraft(null)
+          }}
+        />
       </label>
+      <small id={hint} role={invalid ? 'alert' : undefined}>
+        {t(invalid ? 'reader.preload.invalid' : 'reader.preload.hint')}
+      </small>
     </>
   )
 }

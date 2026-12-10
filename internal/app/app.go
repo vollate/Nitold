@@ -170,6 +170,11 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 		Limiter: cache.NewRateLimiter(redis, c.RateLimitKey),
 	}
 	api.Plugins = plugins.NewService(pool, loader, api.Catalog, c, queue)
+	if err = api.Plugins.SeedBuiltins(ctx); err != nil {
+		pool.Close()
+		redis.Close()
+		return nil, err
+	}
 	api.Plugins.Sources = opener
 	api.Plugins.Renderer = renderer
 	api.Plugins.AfterApply = func() { local.InvalidateAllPolicies(); _ = redis.Delete(context.Background(), redis.LabelsDictKey()) }
@@ -181,8 +186,25 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 		// its own short Redis timeout even when the parent is cancelled.
 		_ = redis.Delete(context.WithoutCancel(ctx), redis.LabelsDictKey())
 	}
+	api.Scanner.OnArchivesCreated = func(ctx context.Context, lib uuid.UUID, ids []uuid.UUID) {
+		if err := api.Plugins.TriggerImported(ctx, lib, ids); err != nil {
+			slog.Warn("trigger archive.imported plugins", "library_id", lib, "err", err)
+		}
+	}
+	if c.WatchEnabled && c.LibraryRoot != "" {
+		api.Watcher = catalog.NewWatcher(api.Scanner, c.WatchDebounce, c.WatchSyncInterval)
+	}
 	sub, stop := context.WithCancel(ctx)
 	a := &App{TLS: certificates, Pool: pool, Redis: redis, Auth: svc, Handler: api.Router(), stop: stop}
+	if api.Watcher != nil {
+		a.done.Add(1)
+		go func() {
+			defer a.done.Done()
+			if err := api.Watcher.Run(sub); err != nil {
+				slog.Warn("filesystem watcher stopped", "err", err)
+			}
+		}()
+	}
 	runner := jobs.NewRunner(queue, c.JobWorkers)
 	runner.RegisterLibraryScan(api.Scanner)
 	runner.RegisterCoversGenerate(c.LibraryRoot, opener, artifacts, renderer)

@@ -1,5 +1,6 @@
 import type {
   ArchiveList,
+  MissingArchive,
   CacheStats,
   ClearCacheResult,
   BackupStats,
@@ -8,6 +9,7 @@ import type {
   InstalledPlugin,
   PluginInstall,
   PluginInventory,
+  PluginLoginResult,
   PluginBatchInput,
   PluginBatchJob,
   PluginRun,
@@ -197,6 +199,24 @@ const lrr = '/admin/imports/lrr'
 const configPath = (id: string) => '/admin/plugin-configs/' + enc(id)
 const secretPath = (id: string, name: string) => configPath(id) + '/secrets/' + enc(name)
 export const api = {
+  listMissingArchives: (params?: {
+    library_id?: string
+    q?: string
+    limit?: number
+    offset?: number
+  }) =>
+    request<Items<MissingArchive> & { total: number }>(
+      '/archives/missing' + query(params ?? {}),
+      'GET',
+    ),
+  deleteMissingArchives: (archive_ids: string[]) =>
+    request<{ deleted: number }>('/archives/missing/delete', 'POST', { archive_ids }),
+  clearMissingArchives: (library_id?: string) =>
+    request<{ deleted: number }>(
+      '/archives/missing/clear',
+      'POST',
+      library_id ? { library_id } : {},
+    ),
   cacheStats: () => request<CacheStats>('/cache/stats', 'GET'),
   clearCache: (data: { scope: 'thumbs' | 'all'; library_id?: string }) =>
     request<ClearCacheResult>('/cache/clear', 'POST', data),
@@ -379,6 +399,9 @@ export const admin = {
     ])
     return create<InstalledPlugin>('plugins', body)
   },
+  syncBuiltinPlugins: () => create<Items<InstalledPlugin>>('plugins', { sync_builtins: true }),
+  testPluginLogin: (id: string, input?: Record<string, unknown>) =>
+    request<PluginLoginResult>(configPath(id) + '/test-login', 'POST', input ? { input } : {}),
   pluginConfigs: () => list<PluginConfig>('/admin/plugin-configs'),
   createPluginConfig: (data: ConfigCreate) => create<PluginConfig>('plugin-configs', data),
   updatePluginConfig: (id: string, data: ConfigUpdate) =>

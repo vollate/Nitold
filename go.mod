@@ -5,6 +5,7 @@ go 1.24
 require (
 	github.com/HugoSmits86/nativewebp v1.3.0
 	github.com/bodgit/sevenzip v1.6.1
+	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.7.6

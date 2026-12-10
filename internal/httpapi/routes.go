@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ import (
 )
 
 type API struct {
+	Watcher    *catalog.Watcher
 	Plugins    *plugins.Service
 	TLS        *tlsutil.Reloader
 	locations  locationCache
@@ -102,7 +104,10 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 409, "conflict")
 	case errors.As(err, &db) && (strings.HasPrefix(db.Code, "23") || strings.HasPrefix(db.Code, "22")):
 		problem(w, 400, "invalid_request")
+	case errors.As(err, &db) && db.Code == "55006":
+		problem(w, 409, "busy")
 	default:
+		slog.Error("httpapi request failed", "err", err)
 		problem(w, 503, "unavailable")
 	}
 }
@@ -111,9 +116,17 @@ func decode(w http.ResponseWriter, r *http.Request, dst any) error {
 	return decodeLimit(w, r, dst, 32<<10)
 }
 func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	return decodeBody(w, r, dst, limit, false)
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, dst any, limit int64, optional bool) error {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
-	if d.Decode(dst) != nil || d.Decode(new(any)) != io.EOF {
+	err := d.Decode(dst)
+	if optional && err == io.EOF {
+		return nil
+	}
+	if err != nil || d.Decode(new(any)) != io.EOF {
 		return auth.ErrInvalidInput
 	}
 	return nil

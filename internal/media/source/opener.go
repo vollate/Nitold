@@ -32,6 +32,9 @@ func extension(name string) string {
 			return ext
 		}
 	}
+	if path.Ext(name) == ".cbt" {
+		return ".tar"
+	} // comic-book TAR alias (same suffix length)
 	return path.Ext(name)
 }
 func archiveFormat(ext string) media.Format {
@@ -92,62 +95,95 @@ func openRegular(root *os.Root, path string) (*os.File, error) {
 	return f, nil
 }
 
+func IsArchive(name string) bool { return archiveFormat(extension(name)) != "" }
+func IsImage(name string) bool   { return imageName(name) }
+
+func fileItem(rel string, st os.FileInfo) media.DiscoveredItem {
+	name := path.Base(rel)
+	ext := extension(name)
+	return media.DiscoveredItem{RelPath: rel, Title: name[:len(name)-len(ext)], Format: archiveFormat(ext), SizeBytes: st.Size(), ModTimeUnixNS: st.ModTime().UnixNano()}
+}
+
+// DiscoverPath inspects only the given archive or the immediate images of a folder.
+func DiscoverPath(ctx context.Context, root *os.Root, rel string) (media.DiscoveredItem, bool, error) {
+	if rel != "." && !visible(rel) {
+		return media.DiscoveredItem{}, false, nil
+	}
+	st, err := root.Lstat(rel)
+	if err != nil {
+		return media.DiscoveredItem{}, false, err
+	}
+	if st.IsDir() {
+		var item media.DiscoveredItem
+		err := discoverDir(ctx, root, rel, nil, func(v media.DiscoveredItem) { item = v })
+		return item, item.Format != "", err
+	}
+	if st.Mode().IsRegular() && IsArchive(rel) {
+		return fileItem(rel, st), true, nil
+	}
+	return media.DiscoveredItem{}, false, nil
+}
+
 func (Opener) Discover(ctx context.Context, root *os.Root) ([]media.DiscoveredItem, error) {
 	var out []media.DiscoveredItem
 	dirs := []string{"."}
 	for len(dirs) > 0 {
 		dir := dirs[len(dirs)-1]
 		dirs = dirs[:len(dirs)-1]
-		title := path.Base(dir)
-		if dir == "." {
-			title = filepath.Base(root.Name())
-		}
-		item := media.DiscoveredItem{RelPath: dir, Title: title, Format: media.FormatFolder}
-		images := 0
-		err := readDir(ctx, root, dir, func(e os.DirEntry) error {
-			name := e.Name()
-			if !visible(name) {
-				return nil
-			}
-			rel := path.Join(dir, name)
-			if len(rel) > 4096 {
-				return nil
-			}
-			if e.IsDir() {
-				dirs = append(dirs, rel)
-				return nil
-			}
-			ext := extension(name)
-			format := archiveFormat(ext)
-			archive := format != ""
-			if !e.Type().IsRegular() || !archive && !imageName(name) {
-				return nil
-			}
-			st, err := root.Lstat(rel)
-			if err != nil {
-				return err
-			}
-			if !st.Mode().IsRegular() {
-				return nil
-			}
-			if archive {
-				out = append(out, media.DiscoveredItem{RelPath: rel, Title: name[:len(name)-len(ext)], Format: format, SizeBytes: st.Size(), ModTimeUnixNS: st.ModTime().UnixNano()})
-			} else {
-				images++
-				item.SizeBytes += st.Size()
-				if mtime := st.ModTime().UnixNano(); images == 1 || item.ModTimeUnixNS < mtime {
-					item.ModTimeUnixNS = mtime
-				}
-			}
-			return nil
-		})
-		if err != nil {
+		if err := discoverDir(ctx, root, dir, func(rel string) { dirs = append(dirs, rel) }, func(i media.DiscoveredItem) { out = append(out, i) }); err != nil {
 			return nil, err
-		}
-		if images > 0 {
-			out = append(out, item)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return NaturalLess(out[i].RelPath, out[j].RelPath) })
 	return out, nil
+}
+
+func discoverDir(ctx context.Context, root *os.Root, dir string, subdir func(string), add func(media.DiscoveredItem)) error {
+	title := path.Base(dir)
+	if dir == "." {
+		title = filepath.Base(root.Name())
+	}
+	item := media.DiscoveredItem{RelPath: dir, Title: title, Format: media.FormatFolder}
+	images := 0
+	err := readDir(ctx, root, dir, func(e os.DirEntry) error {
+		name := e.Name()
+		if !visible(name) {
+			return nil
+		}
+		rel := path.Join(dir, name)
+		if len(rel) > 4096 {
+			return nil
+		}
+		if e.IsDir() {
+			if subdir != nil {
+				subdir(rel)
+			}
+			return nil
+		}
+		archive := IsArchive(name)
+		if !e.Type().IsRegular() || archive && subdir == nil || !archive && !imageName(name) {
+			return nil
+		}
+		st, err := root.Lstat(rel)
+		if err != nil {
+			return err
+		}
+		if !st.Mode().IsRegular() {
+			return nil
+		}
+		if archive {
+			add(fileItem(rel, st))
+		} else {
+			images++
+			item.SizeBytes += st.Size()
+			if mtime := st.ModTime().UnixNano(); images == 1 || item.ModTimeUnixNS < mtime {
+				item.ModTimeUnixNS = mtime
+			}
+		}
+		return nil
+	})
+	if err == nil && images > 0 {
+		add(item)
+	}
+	return err
 }

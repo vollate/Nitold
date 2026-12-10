@@ -14,6 +14,7 @@ import (
 	"nitold/internal/auth"
 	"nitold/internal/authz"
 	"nitold/internal/cache"
+	"nitold/internal/catalog"
 	"nitold/internal/config"
 	"nitold/internal/jobs"
 	"nitold/internal/jobs/jobstest"
@@ -42,6 +43,7 @@ func TestMaintenanceRoutes(t *testing.T) {
 	art, err := mc.NewStore(t.TempDir(), 1<<20, "test", nil)
 	check(err)
 	a := API{Config: cfg, Pool: pool, ACL: authz.NewLoader(pool), Cache: cache.NewAuthCache(time.Minute, nil), Limiter: cache.NewRateLimiter(nil, cfg.RateLimitKey), Auth: svc, Artifacts: art, Jobs: jobs.NewStore(pool, nil)}
+	a.Catalog = catalog.NewService(pool, a.ACL, auth.ErrForbidden)
 	router := a.Router()
 	exec := func(sql string, args ...any) { t.Helper(); _, err := pool.Exec(ctx, sql, args...); check(err) }
 	type login struct {
@@ -155,4 +157,46 @@ func TestMaintenanceRoutes(t *testing.T) {
 	}
 	call(admin, "GET", "/admin/backup/export?format=xml", "", 400)
 	call(admin, "GET", "/admin/backup/export?library_id=oops", "", 400)
+	t.Run("missing archive management", func(t *testing.T) {
+		const path = "/archives/missing"
+		mine, theirs := uuid.New(), uuid.New()
+		exec(`insert into qi.archives(id,library_id,title,title_sort,status) values($1,$2,'Mine','mine','missing'),($3,$4,'Other','other','missing')`, mine, lib, theirs, readonly)
+		call(reader, "GET", path, "", 403)
+		call(noGrant, "GET", path, "", 403)
+		call(manager, "GET", path+"?library_id="+readonly.String(), "", 403)
+		call(admin, "GET", path+"?limit=0", "", 400)
+		call(admin, "GET", path+"?library_id=bad", "", 400)
+		page := func(u login, query string, total, count int) {
+			t.Helper()
+			v := call(u, "GET", path+query, "", 200)
+			var out struct {
+				Items []catalog.MissingArchive
+				Total int
+			}
+			check(json.Unmarshal(v.Body.Bytes(), &out))
+			if out.Total != total || len(out.Items) != count || u == manager && count > 0 && out.Items[0].ID != mine {
+				t.Fatal(out)
+			}
+		}
+		page(manager, "?q=MiN", 1, 1)
+		page(admin, "?limit=1&offset=5", 2, 0)
+		page(admin, "", 2, 2)
+		both := `{"archive_ids":["` + mine.String() + `","` + theirs.String() + `"]}`
+		call(reader, "POST", path+"/delete", both, 403)
+		call(manager, "POST", path+"/delete", both, 403)
+		call(admin, "POST", path+"/delete", `{"archive_ids":[]}`, 400)
+		call(manager, "POST", path+"/clear", "{}", 403)
+		call(reader, "POST", path+"/clear", body, 403)
+		call(admin, "POST", path+"/clear", "null", 400)
+		call(manager, "POST", path+"/clear", `{"library_id":"`+readonly.String()+`"}`, 403)
+		page(manager, "", 1, 1)
+		v := call(manager, "POST", path+"/delete", `{"archive_ids":["`+mine.String()+`"]}`, 200)
+		if !strings.Contains(v.Body.String(), `"deleted":1`) {
+			t.Fatal(v.Body)
+		}
+		page(manager, "", 0, 0)
+		call(manager, "POST", path+"/clear", body, 200)
+		call(admin, "POST", path+"/clear", "{}", 200)
+		page(admin, "", 0, 0)
+	})
 }

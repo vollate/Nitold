@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
 import type { CategoryDTO } from '../api/types'
 import { useI18n } from '../i18n'
+import { isLocalProgressEnabled, markLocalReadStatus } from '../reader/localProgress'
 import { Dialog, ErrorBox } from '../ui'
 import { RunPluginButton } from '../plugins/RunPlugin'
 import LabelSearch from '../LabelSearch'
@@ -96,6 +97,7 @@ function EditLabels({
   )
 }
 export function BatchBar({
+  userId,
   selected,
   visibleIds,
   clear,
@@ -104,6 +106,7 @@ export function BatchBar({
   all,
   invert,
 }: {
+  userId: string
   selected: Selection
   visibleIds: Set<string>
   clear: () => void
@@ -127,6 +130,11 @@ export function BatchBar({
     for (const key of ['archives', 'categories', 'memberships', 'libraries'])
       void client.invalidateQueries({ queryKey: [key] })
     clear()
+  }
+  async function mark(status: 'read' | 'unread') {
+    if (!isLocalProgressEnabled(userId)) return api.batchReadStatus(ids, status)
+    for (const a of items)
+      markLocalReadStatus(userId, a.id, a.active_revision_id, status, a.page_count)
   }
   const action = useMutation({ mutationFn: (f: () => Promise<unknown>) => f(), onSuccess: saved })
   return (
@@ -191,10 +199,8 @@ export function BatchBar({
         <button onClick={() => action.mutate(() => api.batchFavorite(ids, false))}>
           {t('gallery.unfav')}
         </button>
-        <button onClick={() => action.mutate(() => api.batchReadStatus(ids, 'read'))}>
-          {t('reader.markRead')}
-        </button>
-        <button onClick={() => action.mutate(() => api.batchReadStatus(ids, 'unread'))}>
+        <button onClick={() => action.mutate(() => mark('read'))}>{t('reader.markRead')}</button>
+        <button onClick={() => action.mutate(() => mark('unread'))}>
           {t('reader.markUnread')}
         </button>
       </fieldset>

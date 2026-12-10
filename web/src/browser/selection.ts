@@ -10,7 +10,10 @@ export function selectionScope(
   return JSON.stringify([library_id, active, q, requestedQuery, flags])
 }
 
-export type Selected = Pick<Archive, 'id' | 'library_id' | 'can_manage' | 'labels' | 'title'>
+export type Selected = Pick<
+  Archive,
+  'id' | 'library_id' | 'can_manage' | 'labels' | 'title' | 'active_revision_id' | 'page_count'
+>
 export type Selection = Map<string, Selected>
 export function selectItems(previous: Selection, items: Selected[], toggle = false): Selection {
   const next = new Map(previous)
@@ -21,6 +24,8 @@ export function selectItems(previous: Selection, items: Selected[], toggle = fal
         id: a.id,
         library_id: a.library_id,
         title: a.title,
+        active_revision_id: a.active_revision_id,
+        page_count: a.page_count,
         can_manage: a.can_manage,
         labels: a.labels ?? [],
       })

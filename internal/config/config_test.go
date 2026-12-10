@@ -22,7 +22,7 @@ import (
 func cleanEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"HTTP_ADDR", "PUBLIC_BASE_URL", "ALLOWED_ORIGINS", "TLS_CERT_FILE", "TLS_KEY_FILE", "DATABASE_URL", "MIGRATOR_DATABASE_URL", "REDIS_URL", "DEPLOYMENT_ID", "RATE_LIMIT_KEY", "COOKIE_SECURE", "SESSION_ABSOLUTE_TTL", "SESSION_IDLE_TTL", "AUTH_CACHE_TTL", "REDIS_OP_TIMEOUT", "ARGON2_MEMORY_KIB", "ARGON2_ITERATIONS", "ARGON2_PARALLELISM", "ARGON2_MAX_CONCURRENT_HASHES",
-		"NITOLD_LIBRARY_ROOT", "NITOLD_CACHE_DIR", "MEDIA_ENDPOINT", "NITOLD_NODE_ID", "NITOLD_CACHE_QUOTA_BYTES",
+		"NITOLD_WATCH_ENABLED", "NITOLD_WATCH_DEBOUNCE", "NITOLD_WATCH_SYNC_INTERVAL", "NITOLD_LIBRARY_ROOT", "NITOLD_CACHE_DIR", "MEDIA_ENDPOINT", "NITOLD_NODE_ID", "NITOLD_CACHE_QUOTA_BYTES",
 		"NITOLD_SCRATCH_DIR", "NITOLD_SCRATCH_QUOTA_BYTES", "NITOLD_POPPLER_BIN_DIR", "NITOLD_JOB_WORKERS", "CURSOR_KEY", "PLUGINS_ENABLED", "PLUGIN_ENDPOINT", "NITOLD_PLUGINS_DEV_DIR", "NITOLD_DENO_BIN", "VAULT_KEK"} {
 		for _, key := range []string{k, k + "_FILE"} {
 			t.Setenv(key, "")
@@ -76,6 +76,24 @@ func TestDefaults(t *testing.T) {
 	}
 	if c.HTTPAddr != ":8080" || !c.CookieSecure || c.MigratorDatabaseURL != c.DatabaseURL || c.SessionIdleTTL != 7*24*time.Hour || c.SessionAbsoluteTTL != 30*24*time.Hour || c.AuthCacheTTL != time.Minute || c.RedisOpTimeout != 25*time.Millisecond || c.Argon2 != (Argon2Params{65536, 3, 1, 4}) || len(c.RateLimitKey) == 0 {
 		t.Error("incorrect defaults")
+	}
+}
+func TestWatchSettings(t *testing.T) {
+	cleanEnv(t)
+	c, err := Load()
+	if err != nil || !c.WatchEnabled || c.WatchDebounce != 2*time.Second || c.WatchSyncInterval != 30*time.Second {
+		t.Fatal("watch defaults", err)
+	}
+	t.Setenv("NITOLD_WATCH_ENABLED", "false")
+	t.Setenv("NITOLD_WATCH_DEBOUNCE", "500ms")
+	t.Setenv("NITOLD_WATCH_SYNC_INTERVAL", "1m")
+	c, err = Load()
+	if err != nil || c.WatchEnabled || c.WatchDebounce != 500*time.Millisecond || c.WatchSyncInterval != time.Minute {
+		t.Fatal("watch overrides", err)
+	}
+	t.Setenv("NITOLD_WATCH_DEBOUNCE", "0s")
+	if _, err = Load(); err == nil {
+		t.Fatal("zero debounce")
 	}
 }
 func TestPluginSettings(t *testing.T) {

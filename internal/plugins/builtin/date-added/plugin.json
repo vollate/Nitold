@@ -1,0 +1,21 @@
+{
+  "manifestVersion": 1,
+  "id": "org.nitold.date-added",
+  "name": "Date Added",
+  "version": "1.0.0",
+  "sdkVersion": "^1.0.0",
+  "entry": "index.js",
+  "types": ["tagger", "hook", "script"],
+  "description": "Add a Unix timestamp label (date_added or timestamp), compatible with Nitold archive date sorting and LANraragi's DateAdded workflow.",
+  "capabilities": {
+    "archive.read": ["meta"],
+    "labels.write": { "add": true, "remove": true, "namespaces": ["date_added", "timestamp"] }
+  },
+  "configSchema": { "type": "object", "properties": {
+    "namespace": { "type": "string", "enum": ["date_added", "timestamp"], "default": "date_added", "description": "Timestamp label namespace." },
+    "overwrite": { "type": "boolean", "default": false, "description": "Replace existing labels in the selected namespace." }
+  } },
+  "secretsSchema": {},
+  "secretBindings": [],
+  "execution": { "timeoutMs": 5000, "maxHttpRequests": 0 }
+}

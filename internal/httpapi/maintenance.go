@@ -12,6 +12,46 @@ import (
 	"nitold/internal/media"
 )
 
+func (a *API) listMissing(s scope, w http.ResponseWriter, r *http.Request) error {
+	lib, err := libraryFilter(r)
+	if err != nil {
+		return err
+	}
+	limit, offset, err := pagination(r)
+	if err != nil {
+		return err
+	}
+	items, total, err := a.Catalog.ListMissingArchives(s, s.policy, lib, r.URL.Query().Get("q"), limit, offset)
+	return reply(w, 200, map[string]any{"items": items, "total": total}, err)
+}
+func (a *API) deleteMissing(s scope, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		IDs []uuid.UUID `json:"archive_ids"`
+	}
+	if err := decode(w, r, &in); err != nil {
+		return err
+	}
+	n, err := a.Catalog.DeleteMissingArchives(s, s.policy, in.IDs)
+	return a.missingResult(s, w, n, err)
+}
+func (a *API) clearMissing(s scope, w http.ResponseWriter, r *http.Request) error {
+	var in *struct {
+		Lib *uuid.UUID `json:"library_id"`
+	}
+	if err := decode(w, r, &in); err != nil || in == nil {
+		return auth.ErrInvalidInput
+	}
+	n, err := a.Catalog.ClearMissingArchives(s, s.policy, in.Lib)
+	return a.missingResult(s, w, n, err)
+}
+func (a *API) missingResult(s scope, w http.ResponseWriter, n int, err error) error {
+	if n > 0 && err == nil {
+		a.catalogChanged(s)
+		a.locations.clear()
+	}
+	return reply(w, 200, map[string]int{"deleted": n}, err)
+}
+
 func maintenanceAccess(p *authz.UserPolicy, lib *uuid.UUID) error {
 	if lib == nil {
 		if p.Status == "active" && p.Role == authz.RoleAdmin {

@@ -49,7 +49,7 @@ SET LOCAL search_path = qi, public;
 CREATE TYPE user_role AS ENUM ('user', 'manager', 'admin');
 CREATE TYPE user_status AS ENUM ('active', 'disabled');
 CREATE TYPE acl_effect AS ENUM ('allow', 'deny');
-CREATE TYPE archive_status AS ENUM ('indexing', 'ready', 'failed', 'deleted');
+CREATE TYPE archive_status AS ENUM ('indexing', 'ready', 'failed', 'deleted', 'missing');
 CREATE TYPE media_format AS ENUM ('zip', 'rar', 'seven_zip', 'tar', 'pdf', 'folder');
 CREATE TYPE revision_status AS ENUM ('building', 'ready', 'failed');
 CREATE TYPE read_status AS ENUM ('unread', 'in_progress', 'read');
@@ -609,9 +609,14 @@ BEGIN
   PERFORM qi.reconcile_archive_untag(p_archive);
 END $$;
 
-CREATE FUNCTION guard_ready_revision() RETURNS trigger LANGUAGE plpgsql
+CREATE OR REPLACE FUNCTION qi.guard_ready_revision() RETURNS trigger LANGUAGE plpgsql
   SET search_path = pg_catalog, qi AS $$
 BEGIN
+  IF TG_OP = 'DELETE' AND current_user = 'migrator' AND pg_trigger_depth() = 1 AND EXISTS (
+    SELECT 1 FROM qi.archives a WHERE a.id = OLD.archive_id
+      AND (a.library_id::text = current_setting('qi.deleting_library_id', true)
+        OR (current_setting('qi.deleting_missing_archives', true) = 'on' AND a.status = 'deleted'))
+  ) THEN RETURN OLD; END IF;
   IF OLD.status = 'ready' THEN RAISE EXCEPTION 'published revision is immutable'; END IF;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   IF (NEW.id, NEW.archive_id, NEW.revision_no) IS DISTINCT FROM (OLD.id, OLD.archive_id, OLD.revision_no) THEN
@@ -623,11 +628,16 @@ END $$;
 CREATE TRIGGER immutable_revision BEFORE UPDATE OR DELETE ON archive_revisions
   FOR EACH ROW EXECUTE FUNCTION guard_ready_revision();
 
-CREATE FUNCTION guard_pages() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, qi AS $$
+CREATE OR REPLACE FUNCTION qi.guard_pages() RETURNS trigger
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, qi AS $$
 DECLARE
   s qi.revision_status;
 BEGIN
+  IF TG_OP = 'DELETE' AND current_user = 'migrator' AND pg_trigger_depth() = 1 AND EXISTS (
+    SELECT 1 FROM qi.archives a WHERE a.id = OLD.archive_id
+      AND (a.library_id::text = current_setting('qi.deleting_library_id', true)
+        OR (current_setting('qi.deleting_missing_archives', true) = 'on' AND a.status = 'deleted'))
+  ) THEN RETURN OLD; END IF;
   IF TG_OP = 'UPDATE' AND (NEW.archive_id, NEW.revision_id, NEW.page_no)
      IS DISTINCT FROM (OLD.archive_id, OLD.revision_id, OLD.page_no) THEN
     RAISE EXCEPTION 'page identity is immutable';
@@ -638,6 +648,14 @@ BEGIN
     RETURN OLD;
   END IF;
   SELECT status INTO STRICT s FROM qi.archive_revisions WHERE archive_id = NEW.archive_id AND id = NEW.revision_id FOR UPDATE;
+  IF s = 'ready' AND TG_OP = 'UPDATE' AND OLD.width = 0 AND OLD.height = 0
+     AND NEW.width > 0 AND NEW.height > 0
+     AND (OLD.source_member_key, OLD.source_member_index, OLD.locator, OLD.source_bytes, OLD.content_sha256)
+       IS NOT DISTINCT FROM
+         (NEW.source_member_key, NEW.source_member_index, NEW.locator, NEW.source_bytes, NEW.content_sha256) THEN
+    -- Archive, revision and page number were checked above.
+    RETURN NEW;
+  END IF;
   IF s <> 'building' THEN RAISE EXCEPTION 'pages require building revision'; END IF;
   RETURN NEW;
 END $$;
@@ -659,7 +677,7 @@ CREATE TABLE user_archive_state (
   last_read_at timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, archive_id),
-  FOREIGN KEY (archive_id, seen_revision_id) REFERENCES archive_revisions (archive_id, id)
+  FOREIGN KEY (archive_id, seen_revision_id) REFERENCES archive_revisions (archive_id, id) ON DELETE CASCADE
 );
 CREATE INDEX user_archive_state_status_idx ON user_archive_state (user_id, read_status, archive_id);
 CREATE INDEX user_archive_state_recent_idx ON user_archive_state (user_id, last_read_at DESC, archive_id);
@@ -678,10 +696,10 @@ CREATE TABLE user_revision_progress (
   row_version bigint NOT NULL DEFAULT 1 CHECK (row_version > 0),
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, archive_id, revision_id),
-  FOREIGN KEY (archive_id, revision_id) REFERENCES archive_revisions (archive_id, id),
-  FOREIGN KEY (archive_id, revision_id, current_page) REFERENCES archive_pages (archive_id, revision_id, page_no),
-  FOREIGN KEY (archive_id, revision_id, furthest_page) REFERENCES archive_pages (archive_id, revision_id, page_no),
-  FOREIGN KEY (archive_id, inherited_from_revision_id) REFERENCES archive_revisions (archive_id, id),
+  FOREIGN KEY (archive_id, revision_id) REFERENCES archive_revisions (archive_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (archive_id, revision_id, current_page) REFERENCES archive_pages (archive_id, revision_id, page_no) ON DELETE CASCADE,
+  FOREIGN KEY (archive_id, revision_id, furthest_page) REFERENCES archive_pages (archive_id, revision_id, page_no) ON DELETE CASCADE,
+  FOREIGN KEY (archive_id, inherited_from_revision_id) REFERENCES archive_revisions (archive_id, id) ON DELETE CASCADE,
   CHECK (inherited_from_revision_id IS NULL OR inherited_from_revision_id <> revision_id),
   CHECK ((current_page IS NULL) = (furthest_page IS NULL)),
   CHECK (furthest_page >= current_page)
@@ -697,7 +715,7 @@ CREATE TABLE user_bookmarks (
   note text NOT NULL DEFAULT '' CHECK (octet_length(note) <= 16384),
   row_version bigint NOT NULL DEFAULT 1 CHECK (row_version > 0),
   created_at timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (archive_id, revision_id, page_no) REFERENCES archive_pages (archive_id, revision_id, page_no),
+  FOREIGN KEY (archive_id, revision_id, page_no) REFERENCES archive_pages (archive_id, revision_id, page_no) ON DELETE CASCADE,
   UNIQUE (user_id, archive_id, revision_id, page_no)
 );
 CREATE INDEX user_bookmarks_page_idx ON user_bookmarks (archive_id, revision_id, page_no);
@@ -988,6 +1006,8 @@ CREATE TABLE plugin_configs (
   credential_version bigint NOT NULL DEFAULT 1 CHECK (credential_version > 0),
   created_by uuid REFERENCES users ON DELETE SET NULL,
   updated_at timestamptz NOT NULL DEFAULT now(),
+  login_config_id uuid REFERENCES plugin_configs(id) ON DELETE SET NULL,
+  CONSTRAINT plugin_configs_login_not_self CHECK (login_config_id IS NULL OR login_config_id <> id),
   CHECK (cardinality(hook_events) = 0 OR run_as_user_id IS NOT NULL),
   UNIQUE NULLS NOT DISTINCT (plugin_id, library_id)
 );
@@ -1137,6 +1157,32 @@ DO $$ DECLARE t text; BEGIN
     EXECUTE format('GRANT INSERT, UPDATE, DELETE ON qi.%I TO qi_app', t);
   END LOOP;
 END $$;
+
+CREATE FUNCTION qi.delete_missing_archives(p_archive_ids uuid[]) RETURNS integer
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, qi AS $$
+DECLARE v_ids uuid[];
+BEGIN
+  SELECT array_agg(id) INTO v_ids FROM (
+    SELECT id FROM qi.archives WHERE id = ANY(p_archive_ids) AND status = 'missing' ORDER BY id FOR UPDATE
+  ) locked;
+  IF v_ids IS NULL OR cardinality(v_ids) = 0 THEN RETURN 0; END IF;
+  PERFORM 1 FROM qi.jobs WHERE archive_id = ANY(v_ids) ORDER BY id FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM qi.jobs WHERE archive_id = ANY(v_ids) AND status = 'running') THEN
+    RAISE EXCEPTION 'archive has active running jobs' USING ERRCODE = '55006';
+  END IF;
+  PERFORM set_config('qi.deleting_missing_archives', 'on', true);
+  UPDATE qi.archives SET status = 'deleted', active_revision_id = NULL, cover_page_no = NULL WHERE id = ANY(v_ids);
+  DELETE FROM qi.import_archive_mappings WHERE archive_id = ANY(v_ids);
+  DELETE FROM qi.archive_locations WHERE archive_id = ANY(v_ids);
+  DELETE FROM qi.archive_pages WHERE archive_id = ANY(v_ids);
+  DELETE FROM qi.archive_revisions WHERE archive_id = ANY(v_ids);
+  DELETE FROM qi.archives WHERE id = ANY(v_ids);
+  PERFORM set_config('qi.deleting_missing_archives', '', true);
+  RETURN cardinality(v_ids);
+END $$;
+
+REVOKE ALL ON FUNCTION qi.delete_missing_archives(uuid[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION qi.delete_missing_archives(uuid[]) TO qi_app;
 
 GRANT INSERT ON audit_events TO qi_app;
 GRANT EXECUTE ON FUNCTION current_user_id(), publish_revision(uuid, uuid), resume_revision_progress(uuid) TO qi_app;

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,6 +38,10 @@ type archiveMeta struct {
 }
 type snapshot struct {
 	archiveMeta
+	loginConfigID                                                                  *uuid.UUID
+	loginConfigVersion, loginCredentialVersion                                     int64
+	loginManifest                                                                  Manifest
+	loginGrants                                                                    Capabilities
 	library, plugin, run, job                                                      uuid.UUID
 	configVersion, grantVersion, credentialVersion, metadataVersion, labelsVersion int64
 	cover                                                                          *int
@@ -57,11 +60,21 @@ func (s *Service) snapshot(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, 
 	e = tx.QueryRow(ctx, `select a.id,a.library_id,a.active_revision_id,a.metadata_version,a.labels_version,a.title,a.description,a.source_url,a.cover_page_no,r.page_count,r.format,
  coalesce((select object_key from qi.archive_locations x where x.archive_id=a.id and x.revision_id=r.id and x.available order by x.is_primary desc,x.id limit 1),a.title),
  (select coalesce(jsonb_agg(jsonb_build_object('namespace',n.name,'value',l.name) order by l.normalized_key),'[]') from qi.archive_labels al join qi.labels l on l.id=al.label_id join qi.namespaces n on n.id=l.namespace_id where al.archive_id=a.id),
- c.plugin_id,c.row_version,c.grant_version,c.credential_version,c.config,c.grants,j.manifest,j.entry_source
- from qi.archives a `+readmodel.RevisionJoin+` join qi.plugin_configs c on c.id=$2 and c.enabled and (c.library_id is null or c.library_id=a.library_id) join qi.js_plugins j on j.id=c.plugin_id where a.id=$1 and `+f.SQL+` for share of c,j`, append([]any{in.ArchiveID, in.ConfigID}, f.Args...)...).Scan(&v.ID, &v.library, &v.Revision, &v.metadataVersion, &v.labelsVersion, &v.Title, &v.Description, &v.SourceURL, &v.cover, &v.Pages, &v.Format, &v.DisplayName, &v.Labels, &v.plugin, &v.configVersion, &v.grantVersion, &v.credentialVersion, &v.config, &v.grants, &v.raw, &v.source)
+ c.login_config_id,c.plugin_id,c.row_version,c.grant_version,c.credential_version,c.config,c.grants,j.manifest,j.entry_source
+ from qi.archives a `+readmodel.RevisionJoin+` join qi.plugin_configs c on c.id=$2 and c.enabled and (c.library_id is null or c.library_id=a.library_id) join qi.js_plugins j on j.id=c.plugin_id where a.id=$1 and `+f.SQL+` for share of c,j`, append([]any{in.ArchiveID, in.ConfigID}, f.Args...)...).Scan(&v.ID, &v.library, &v.Revision, &v.metadataVersion, &v.labelsVersion, &v.Title, &v.Description, &v.SourceURL, &v.cover, &v.Pages, &v.Format, &v.DisplayName, &v.Labels, &v.loginConfigID, &v.plugin, &v.configVersion, &v.grantVersion, &v.credentialVersion, &v.config, &v.grants, &v.raw, &v.source)
 	if e == nil {
 		v.DisplayName = filepath.Base(strings.ReplaceAll(v.DisplayName, `\`, "/"))
 		v.manifest, e = ValidateManifest(v.raw, v.source)
+	}
+	if e == nil && slices.Contains(v.manifest.Types, "login") {
+		return v, errDenied
+	}
+	if e == nil && v.loginConfigID != nil {
+		e = tx.QueryRow(ctx, `select lc.row_version,lc.credential_version,lj.manifest,lc.grants from qi.plugin_configs lc join qi.js_plugins lj on lj.id=lc.plugin_id join qi.plugin_configs c on c.id=$2
+ where lc.id=$1 and lc.enabled and lc.login_config_id is null and lj.manifest->'types' ? 'login' and ($3='' or lj.plugin_key=$3) and (lc.library_id is null or lc.library_id=c.library_id) for share of lc,lj`, v.loginConfigID, in.ConfigID, v.manifest.LoginFrom).Scan(&v.loginConfigVersion, &v.loginCredentialVersion, &v.loginManifest, &v.loginGrants)
+		if errors.Is(e, pgx.ErrNoRows) {
+			e = errDenied
+		}
 	}
 	return
 }
@@ -71,6 +84,14 @@ func (s *Service) snapshot(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, 
 func (v *snapshot) authorize(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, configID uuid.UUID) error {
 	f := authz.BuildArchiveSQL(*p, nil, true, 7)
 	var ok bool
+	if v.loginConfigID != nil {
+		if e := tx.QueryRow(ctx, `select true from qi.plugin_configs lc where id=$1 and enabled and row_version=$2 and credential_version=$3 for share of lc`, v.loginConfigID, v.loginConfigVersion, v.loginCredentialVersion).Scan(&ok); e != nil {
+			if errors.Is(e, pgx.ErrNoRows) {
+				return errDenied
+			}
+			return e
+		}
+	}
 	return tx.QueryRow(ctx, `select true from qi.archives a join qi.plugin_configs c on c.id=$2 join qi.jobs j on j.id=$6 where a.id=$1 and c.enabled and c.row_version=$3 and c.credential_version=$4 and a.active_revision_id=$5 and j.status='running' and not j.cancel_requested and j.lease_until>clock_timestamp() and `+f.SQL+` for share of c for no key update of j`, append([]any{v.ID, configID, v.configVersion, v.credentialVersion, v.Revision, v.job}, f.Args...)...).Scan(&ok)
 }
 
@@ -146,49 +167,21 @@ func (s *Service) run(ctx context.Context, actor uuid.UUID, in RunInput, batch u
 		in.Input = map[string]any{}
 	}
 	invoke := Invocation{Source: s.devSource(v.raw, v.source), Context: map[string]any{"invocationId": v.run, "type": v.manifest.Types[0], "config": v.config, "input": in.Input, "dryRun": dry}, TimeoutMs: v.manifest.Execution.TimeoutMs}
-	broker := HTTPBroker{Manifest: v.manifest, Grants: v.grants}
-	versions := map[string]int64{}
-	broker.Secret = func(ctx context.Context, name string) (value []byte, e error) {
+	b := s.invocationBroker(&v, in.ConfigID, func(ctx context.Context, fn func(pgx.Tx) error) error {
 		current, e := s.policy(ctx, actor)
 		if e != nil {
-			return nil, e
+			return e
 		}
-		e = pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
+		return pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
 			if e := v.authorize(ctx, tx, current, in.ConfigID); e != nil {
 				return e
 			}
-			var ver int64
-			value, ver, e = s.vault.decryptSecret(ctx, tx, in.ConfigID, name)
-			if e != nil {
-				return e
-			}
-			if seen, ok := versions[name]; ok && seen != ver {
-				clear(value)
-				return ErrConflict
-			}
-			versions[name] = ver
-			return nil
+			return fn(tx)
 		})
-		return
-	}
-	logs := []Document{}
+	})
 	patch, e := s.runner.Run(ctx, invoke, func(ctx context.Context, method string, raw Document) (any, error) {
-		switch method {
-		case "http.fetch":
-			var req struct {
-				URL     string
-				Options FetchOptions
-			}
-			if json.Unmarshal(raw, &req) != nil {
-				return nil, ErrInvalid
-			}
-			return broker.Fetch(ctx, req.URL, req.Options)
-		case "log":
-			if len(logs) >= 64 || !validLog(raw) {
-				return nil, ErrInvalid
-			}
-			logs = append(logs, raw)
-			return nil, nil
+		if method == "http.fetch" || method == "log" {
+			return b.handle(ctx, method, raw)
 		}
 		cap := map[string]string{"archive.getMeta": "meta", "archive.readCoverThumb": "coverThumb", "archive.readImageHash": "imageHash"}[method]
 		if cap == "" || !slices.Contains(v.grants.ArchiveRead, cap) || !slices.Contains(v.manifest.Capabilities.ArchiveRead, cap) {
@@ -231,14 +224,10 @@ func (s *Service) run(ctx context.Context, actor uuid.UUID, in RunInput, batch u
 		if err := v.authorize(ctx, tx, p, in.ConfigID); err != nil {
 			return err
 		}
-		for _, name := range slices.Sorted(maps.Keys(broker.jars)) {
-			if jar := broker.jars[name]; jar.dirty {
-				if err := s.vault.refreshCookie(ctx, tx, in.ConfigID, name, versions[name], jar); err != nil {
-					return err
-				}
-			}
+		if err := b.refresh(ctx, tx, s.vault.refreshCookie); err != nil {
+			return err
 		}
-		if err := recordLogs(ctx, tx, v.job, v.run, logs); err != nil {
+		if err := recordLogs(ctx, tx, v.job, v.run, b.logs); err != nil {
 			return err
 		}
 		e := tx.QueryRow(ctx, `update qi.plugin_runs r set status='succeeded',finished_at=now(),apply_status='preview',patch_diff=$2,dry_run=true where id=$1 and status='running' returning to_jsonb(r)`, v.run, diff).Scan(&out)
@@ -261,6 +250,85 @@ func (s *Service) run(ctx context.Context, actor uuid.UUID, in RunInput, batch u
 	}
 	return
 }
+
+type LoginTestResult struct {
+	OK      bool       `json:"ok"`
+	Message string     `json:"message,omitempty"`
+	Logs    []Document `json:"logs"`
+}
+
+func validateLoginResult(raw Document) (LoginTestResult, error) {
+	var wire struct {
+		OK      bool   `json:"ok"`
+		Message string `json:"message,omitempty"`
+	}
+	if strictShape(raw, &wire) != nil || !length(wire.Message, 0, 500) {
+		return LoginTestResult{}, ErrInvalid
+	}
+	return LoginTestResult{OK: wire.OK, Message: wire.Message}, nil
+}
+
+func (s *Service) RunLogin(ctx context.Context, actor, configID uuid.UUID, input map[string]any) (LoginTestResult, error) {
+	var result LoginTestResult
+	if !s.settings.PluginsEnabled {
+		return result, auth.ErrForbidden
+	}
+	var v snapshot
+	e := s.admin(ctx, actor, func(tx pgx.Tx) error {
+		if e := tx.QueryRow(ctx, `select c.row_version,c.credential_version,c.config,c.grants,j.manifest,j.entry_source from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id where c.id=$1 and c.login_config_id is null for share of c,j`, configID).Scan(&v.configVersion, &v.credentialVersion, &v.config, &v.grants, &v.raw, &v.source); e != nil {
+			return e
+		}
+		var e error
+		v.manifest, e = ValidateManifest(v.raw, v.source)
+		if e != nil {
+			return e
+		}
+		if !slices.Contains(v.manifest.Types, "login") {
+			return ErrInvalid
+		}
+		if v.manifest.Capabilities.HTTP != nil && (v.grants.HTTP == nil || len(v.grants.HTTP.Domains) == 0 || len(v.grants.HTTP.Methods) == 0) {
+			return errDenied
+		}
+		return nil
+	})
+	if e != nil {
+		return result, e
+	}
+	// Do not hold database locks across network I/O. Each secret read and the final
+	// CAS get a fresh active-admin check and lock the originally tested version.
+	authorized := func(ctx context.Context, fn func(pgx.Tx) error) error {
+		return s.admin(ctx, actor, func(tx pgx.Tx) error {
+			var ok bool
+			e := tx.QueryRow(ctx, `select true from qi.plugin_configs where id=$1 and row_version=$2 and credential_version=$3 for share`, configID, v.configVersion, v.credentialVersion).Scan(&ok)
+			if errors.Is(e, pgx.ErrNoRows) {
+				return ErrConflict
+			}
+			if e != nil {
+				return e
+			}
+			return fn(tx)
+		})
+	}
+	b := s.invocationBroker(&v, configID, authorized)
+	if input == nil {
+		input = map[string]any{}
+	}
+	raw, e := s.runner.Run(ctx, Invocation{Source: s.devSource(v.raw, v.source), TimeoutMs: v.manifest.Execution.TimeoutMs, Context: map[string]any{"invocationId": uuid.New(), "type": "login", "dryRun": false, "config": v.config, "input": input}}, b.handle)
+	if e != nil {
+		return result, e
+	}
+	result, e = validateLoginResult(raw)
+	if e != nil {
+		return result, e
+	}
+	e = authorized(ctx, func(tx pgx.Tx) error { return b.refresh(ctx, tx, s.vault.refreshCookie) })
+	if e != nil {
+		return LoginTestResult{}, e
+	}
+	result.Logs = b.logs
+	return result, nil
+}
+
 func finishJob(ctx context.Context, tx pgx.Tx, id uuid.UUID, status string) error {
 	var ok bool
 	return tx.QueryRow(ctx, `update qi.jobs set status=$2::text::qi.job_status,progress=1,finished_at=now(),updated_at=now(),lease_owner=null,lease_until=null where id=$1 and status='running' and (not cancel_requested or $2::text<>'succeeded') returning true`, id, status).Scan(&ok)

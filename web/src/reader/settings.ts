@@ -1,6 +1,5 @@
-export const defaultPreloadPages = 3
+export const defaultPreloadPages = 4
 export const maxPreloadPages = 20
-export const preloadChoices = [0, 1, 2, 3, 5, 8, 12, 20] as const
 
 const choices = {
   mode: ['single', 'double', 'webtoon'],

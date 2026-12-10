@@ -1,0 +1,40 @@
+{
+  "manifestVersion": 1,
+  "id": "org.nitold.neo-ehentai",
+  "name": "NeoEHentai",
+  "version": "1.0.0",
+  "sdkVersion": "^1.0.0",
+  "entry": "index.js",
+  "types": ["metadata", "tagger"],
+  "loginFrom": "org.nitold.eh-login",
+  "description": "Fetch titles, source URLs and namespaced tags from E-Hentai or ExHentai via gallery URL, title search or cover reverse-image lookup and the E-Hentai gdata API.",
+  "capabilities": {
+    "http": { "domains": ["e-hentai.org", "exhentai.org", "api.e-hentai.org", "upld.e-hentai.org"], "methods": ["GET", "POST"] },
+    "archive.read": ["meta", "coverThumb"],
+    "metadata.write": ["title", "sourceUrl"],
+    "labels.write": { "add": true, "remove": false, "namespaces": ["", "artist", "group", "parody", "character", "female", "male", "mixed", "language", "reclass", "other", "cosplayer", "location", "temp", "source", "uploader", "category", "rating", "timestamp"] }
+  },
+  "configSchema": { "type": "object", "properties": {
+    "useExhentai": { "type": "boolean", "default": false, "description": "Search ExHentai using bound login cookies instead of public E-Hentai." },
+    "useJapaneseTitle": { "type": "boolean", "default": false, "description": "Prefer the Japanese gallery title when available." },
+    "overwriteTitle": { "type": "boolean", "default": true, "description": "Set the archive title from gallery metadata." },
+    "includeExpunged": { "type": "boolean", "default": false, "description": "Include expunged galleries in searches." },
+    "useCoverSearch": { "type": "boolean", "default": true, "description": "Allow reverse-image lookup using the archive cover thumbnail." },
+    "searchByCoverFirst": { "type": "boolean", "default": false, "description": "Search by cover before searching by title." },
+    "stripBrackets": { "type": "boolean", "default": true, "description": "Retry empty title searches without bracketed text or file extension." },
+    "languageFilter": { "type": "string", "default": "", "description": "Optional language tag to append to title queries." },
+    "includeSourceTag": { "type": "boolean", "default": true, "description": "Add the gallery URL as a source label." },
+    "includeCategoryTag": { "type": "boolean", "default": true, "description": "Add the gallery category label." },
+    "includeUploaderTag": { "type": "boolean", "default": true, "description": "Add the gallery uploader label." },
+    "includeTimestampTag": { "type": "boolean", "default": true, "description": "Add the gallery posting time as a timestamp label." },
+    "includeRatingTag": { "type": "boolean", "default": false, "description": "Add the gallery rating label." },
+    "extraCategories": { "type": "integer", "default": 0, "description": "E-Hentai f_cats bitmask; zero searches all categories." }
+  } },
+  "secretsSchema": {},
+  "secretBindings": [
+    { "secret": "eh_cookie", "origin": "https://exhentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } },
+    { "secret": "eh_cookie", "origin": "https://e-hentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } },
+    { "secret": "eh_cookie", "origin": "https://upld.e-hentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } }
+  ],
+  "execution": { "timeoutMs": 60000, "maxHttpRequests": 10 }
+}

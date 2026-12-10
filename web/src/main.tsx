@@ -154,9 +154,9 @@ function Header({ user }: { user: User }) {
     </>
   )
 }
-function ReaderRoute({ preferences }: { preferences: ReaderPreferences }) {
+function ReaderRoute({ userId, preferences }: { userId: string; preferences: ReaderPreferences }) {
   const { archiveId = '' } = useParams()
-  return <Reader key={archiveId} id={archiveId} preferences={preferences} />
+  return <Reader key={archiveId} userId={userId} id={archiveId} preferences={preferences} />
 }
 function Private() {
   const me = useQuery({
@@ -208,7 +208,12 @@ function PrivateRoutes({ user }: { user: User }) {
           element={
             <>
               <Header user={user} />
-              <Browser role={user.role} scrollPositions={scrollPositions} {...display} />
+              <Browser
+                userId={user.id}
+                role={user.role}
+                scrollPositions={scrollPositions}
+                {...display}
+              />
             </>
           }
         />
@@ -231,7 +236,10 @@ function PrivateRoutes({ user }: { user: User }) {
             </>
           }
         />
-        <Route path="/read/:archiveId" element={<ReaderRoute preferences={preferences} />} />
+        <Route
+          path="/read/:archiveId"
+          element={<ReaderRoute userId={user.id} preferences={preferences} />}
+        />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>

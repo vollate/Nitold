@@ -97,7 +97,7 @@ func TestBroker(t *testing.T) {
 	u, _ := url.Parse(ts.URL)
 	g := Capabilities{HTTP: &HTTPGrant{Domains: []string{u.Hostname()}, Methods: []string{"GET"}}}
 	name, prefix := "Authorization", "Bearer "
-	b := HTTPBroker{Manifest: Manifest{Capabilities: g, Execution: Execution{MaxHttpRequests: 20}, SecretBindings: []SecretBinding{{Origin: ts.URL, PathPrefix: "/api/", Secret: "token", Inject: Injection{"header", &name, &prefix}}}}, Grants: g, tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig, Secret: func(context.Context, string) ([]byte, error) { return []byte("value"), nil }}
+	b := HTTPBroker{Manifest: Manifest{Capabilities: g, Execution: Execution{MaxHttpRequests: 20}, SecretBindings: []SecretBinding{{Origin: ts.URL, PathPrefix: "/api/", Secret: "token", Inject: Injection{Type: "header", Name: &name, Prefix: &prefix}}}}, Grants: g, tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig, Secret: func(context.Context, SecretBinding, string, string) ([]byte, error) { return []byte("value"), nil }}
 	for _, blocked := range []string{ts.URL, "https://127.0.0.1/", "http://127.0.0.1/", "https://blocked.invalid/"} {
 		if _, e := b.Fetch(t.Context(), blocked, FetchOptions{}); e == nil {
 			t.Fatal(blocked)

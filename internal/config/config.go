@@ -38,6 +38,8 @@ type Config struct {
 	ScratchDir                             string
 	ScratchQuotaBytes                      int64
 	PopplerBinDir                          string // Empty means resolve Poppler commands on PATH.
+	WatchEnabled                           bool
+	WatchDebounce, WatchSyncInterval       time.Duration
 	JobWorkers                             int
 	CursorKey                              []byte
 	PluginsEnabled                         bool
@@ -145,6 +147,13 @@ func Load() (Config, error) {
 	if c.PluginsEnabled, err = strconv.ParseBool(enabled); err != nil {
 		return Config{}, errors.New("invalid PLUGINS_ENABLED")
 	}
+	watch, err := setting("NITOLD_WATCH_ENABLED", "true")
+	if err != nil {
+		return Config{}, err
+	}
+	if c.WatchEnabled, err = strconv.ParseBool(watch); err != nil {
+		return Config{}, errors.New("invalid NITOLD_WATCH_ENABLED")
+	}
 	quota, err := positiveUint("NITOLD_CACHE_QUOTA_BYTES", strconv.FormatInt(20<<30, 10), 63)
 	if err != nil {
 		return Config{}, err
@@ -215,6 +224,7 @@ func Load() (Config, error) {
 		k, def string
 		dst    *time.Duration
 	}{
+		{"NITOLD_WATCH_DEBOUNCE", "2s", &c.WatchDebounce}, {"NITOLD_WATCH_SYNC_INTERVAL", "30s", &c.WatchSyncInterval},
 		{"SESSION_ABSOLUTE_TTL", "720h", &c.SessionAbsoluteTTL}, {"SESSION_IDLE_TTL", "168h", &c.SessionIdleTTL},
 		{"AUTH_CACHE_TTL", "60s", &c.AuthCacheTTL}, {"REDIS_OP_TIMEOUT", "25ms", &c.RedisOpTimeout},
 	} {

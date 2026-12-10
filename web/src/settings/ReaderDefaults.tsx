@@ -1,4 +1,10 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
+import LocalProgressToggle from '../reader/LocalProgressToggle'
+import {
+  clearLocalProgress,
+  countLocalProgress,
+  subscribeLocalProgress,
+} from '../reader/localProgress'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
@@ -12,7 +18,13 @@ import {
   writeDeviceReaderSettings,
 } from '../reader/deviceSettings'
 
-export default function ReaderDefaults({ preferences }: { preferences: ReaderPreferences }) {
+export default function ReaderDefaults({
+  userId,
+  preferences,
+}: {
+  userId: string
+  preferences: ReaderPreferences
+}) {
   const account = useQuery({
     queryKey: ['settings-reader-defaults'],
     staleTime: 0,
@@ -26,17 +38,20 @@ export default function ReaderDefaults({ preferences }: { preferences: ReaderPre
   })
   if (!account.data)
     return account.error ? <ErrorBox error={account.error} retry={account.refetch} /> : <Loading />
-  return <Editors initial={account.data} preferences={preferences} />
+  return <Editors userId={userId} initial={account.data} preferences={preferences} />
 }
 
 function Editors({
+  userId,
   initial,
   preferences,
 }: {
+  userId: string
   initial: ReaderSettings
   preferences: ReaderPreferences
 }) {
   const { t } = useI18n()
+  const count = useSyncExternalStore(subscribeLocalProgress, () => countLocalProgress(userId))
   const [account, setAccount] = useState(initial)
   const [globalDraft, setGlobalDraft] = useState(initial)
   const [cookie, setCookie] = useState(readDeviceReaderSettings)
@@ -109,6 +124,13 @@ function Editors({
             )}
           </div>
           {deviceSaved && <small role="status">{t('reader.deviceSaved')}</small>}
+          <LocalProgressToggle userId={userId} />
+          <small>{t('reader.localProgressHint')}</small>
+          <div className="actions">
+            <button disabled={!count} onClick={() => clearLocalProgress(userId)}>
+              {t('reader.clearLocalProgress', { count })}
+            </button>
+          </div>
         </section>
       </div>
     </div>

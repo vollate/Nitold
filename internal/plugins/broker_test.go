@@ -14,7 +14,7 @@ import (
 )
 
 func TestMixedDNSAnswersDenied(t *testing.T) {
-	g := Capabilities{HTTP: &HTTPGrant{[]string{"gallery.test"}, []string{"GET"}}}
+	g := Capabilities{HTTP: &HTTPGrant{Domains: []string{"gallery.test"}, Methods: []string{"GET"}}}
 	b := HTTPBroker{Manifest: Manifest{Capabilities: g}, Grants: g, lookupIP: func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("192.168.20.2")}, nil
 	}}
@@ -22,7 +22,7 @@ func TestMixedDNSAnswersDenied(t *testing.T) {
 	if _, e := b.transport(t.Context(), u, "GET"); e != errDenied {
 		t.Fatal("accepted mixed public/private DNS answer")
 	}
-	b.Grants.HTTP = &HTTPGrant{g.HTTP.Domains, []string{"GET", "POST"}}
+	b.Grants.HTTP = &HTTPGrant{Domains: g.HTTP.Domains, Methods: []string{"GET", "POST"}}
 	if _, e := b.transport(t.Context(), u, "POST"); e != errDenied {
 		t.Fatal("grants broadened manifest methods")
 	}
@@ -55,9 +55,9 @@ func TestRedirectUploadAndLimits(t *testing.T) {
 	}))
 	defer ts.Close()
 	u, _ := url.Parse(ts.URL)
-	g := Capabilities{HTTP: &HTTPGrant{[]string{u.Hostname()}, []string{"GET", "POST"}}}
+	g := Capabilities{HTTP: &HTTPGrant{Domains: []string{u.Hostname()}, Methods: []string{"GET", "POST"}}}
 	name, prefix := "Authorization", "Bearer "
-	b := HTTPBroker{Manifest: Manifest{Capabilities: g, Execution: Execution{MaxHttpRequests: 8}, SecretBindings: []SecretBinding{{"token", ts.URL, "/", Injection{"header", &name, &prefix}}, {"token", dest.URL, "/", Injection{"header", &name, &prefix}}}}, Grants: g, allowLoopbackHTTP: true, tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig, Secret: func(context.Context, string) ([]byte, error) { return []byte("token"), nil }}
+	b := HTTPBroker{Manifest: Manifest{Capabilities: g, Execution: Execution{MaxHttpRequests: 8}, SecretBindings: []SecretBinding{{Secret: "token", Origin: ts.URL, PathPrefix: "/", Inject: Injection{Type: "header", Name: &name, Prefix: &prefix}}, {Secret: "token", Origin: dest.URL, PathPrefix: "/", Inject: Injection{Type: "header", Name: &name, Prefix: &prefix}}}}, Grants: g, allowLoopbackHTTP: true, tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig, Secret: func(context.Context, SecretBinding, string, string) ([]byte, error) { return []byte("token"), nil }}
 	r, e := b.Fetch(t.Context(), ts.URL+"/redirect", FetchOptions{Credentials: "plugin-bound"})
 	if e != nil || r.URL != dest.URL || leaked || b.requests.Load() != 2 {
 		t.Fatal("redirect scope or budget", r, e, leaked)
@@ -86,8 +86,8 @@ func TestBoundCookieRefresh(t *testing.T) {
 	}))
 	defer ts.Close()
 	u, _ := url.Parse(ts.URL)
-	g := Capabilities{HTTP: &HTTPGrant{[]string{u.Hostname()}, []string{"GET"}}}
-	b := HTTPBroker{Manifest: Manifest{Capabilities: g, Execution: Execution{MaxHttpRequests: 5}, SecretBindings: []SecretBinding{{Secret: "jar", Origin: ts.URL, PathPrefix: "/bound", Inject: Injection{Type: "cookie"}}}}, Grants: g, allowLoopbackHTTP: true, tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig, Secret: func(context.Context, string) ([]byte, error) { return []byte("seed=abc"), nil }}
+	g := Capabilities{HTTP: &HTTPGrant{Domains: []string{u.Hostname()}, Methods: []string{"GET"}}}
+	b := HTTPBroker{Manifest: Manifest{Capabilities: g, Execution: Execution{MaxHttpRequests: 5}, SecretBindings: []SecretBinding{{Secret: "jar", Origin: ts.URL, PathPrefix: "/bound", Inject: Injection{Type: "cookie"}}}}, Grants: g, allowLoopbackHTTP: true, tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig, Secret: func(context.Context, SecretBinding, string, string) ([]byte, error) { return []byte("seed=abc"), nil }}
 	o := FetchOptions{Credentials: "plugin-bound"}
 	r, e := b.Fetch(t.Context(), ts.URL+"/bound", o)
 	if e != nil || seen != "seed=abc" || r.Headers["set-cookie"] != "" {
@@ -118,7 +118,7 @@ func TestPatchAuthority(t *testing.T) {
 			t.Fatal(input)
 		}
 	}
-	g.LabelsWrite = &LabelsGrant{true, true, []string{""}}
+	g.LabelsWrite = &LabelsGrant{Add: true, Remove: true, Namespaces: []string{""}}
 	for _, field := range []string{"addLabels", "removeLabels"} {
 		if _, _, e := validatePatch(Document(`{"`+field+`":[{"namespace":"","value":" UnTag "}]}`), g, g, 10); e == nil {
 			t.Fatal("system label allowed")

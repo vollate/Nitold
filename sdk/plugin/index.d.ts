@@ -1,7 +1,7 @@
 export {};
 declare global {
   namespace Nitold {
-    type PluginType = "metadata" | "tagger" | "hook" | "script";
+    type PluginType = "metadata" | "tagger" | "hook" | "script" | "login";
     type Format = "zip" | "rar" | "seven_zip" | "tar" | "pdf" | "folder";
 
     interface Label {
@@ -101,6 +101,10 @@ declare global {
       };
       readonly log: Logger;
     }
+
+    interface LoginResult { ok: boolean; message?: string }
+    type LoginHandler<C = Record<string, unknown>> =
+      (ctx: InvocationContext<C>) => LoginResult | Promise<LoginResult>;
 
     type MetadataHandler<C = Record<string, unknown>> =
       (ctx: InvocationContext<C>) => MetadataPatch | Promise<MetadataPatch>;

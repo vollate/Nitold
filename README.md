@@ -1,86 +1,255 @@
-# Nitold · M2 本地运行
+# Nitold
 
-在项目根目录执行。需要 Go 1.24+、Node 24+、`pnpm`、Docker Compose（或 Podman 的 Compose provider）、`just` 和 `pg_isready`。`web/dist/` 在构建时自动生成并内嵌到 Go 服务，运行时不用另起 Node 服务。
+Nitold 是一款面向单机和 NAS 的自托管多用户漫画与图集书库。前端界面内嵌在单个 Go 二进制中，原始书库始终以只读方式挂载，封面、派生图与临时解压文件独立存储，不改动原文件。
 
-```sh
-just dev-up          # 仅启动本项目的开发 PG、Redis，需要 54329 和 63799 端口
-just migrate
-just dev-bootstrap   # 仅首次执行；按终端提示设置 admin 密码
-just dev-serve       # 自动构建 web/dist 并启动 http://127.0.0.1:8080 ，仅监听回环地址
-```
+## 功能特性
 
-1. 把 CBZ/ZIP、RAR、7z、TAR（含 gzip/zstd）、PDF 或装有图片的目录放入 `library/`；也可以在 `just dev-serve` 前将 `NITOLD_LIBRARY_ROOT` 设为已有书库的绝对路径。
-2. 用 `admin` 登录，打开 **控制台 → 书库与扫描 → 创建书库**。相对路径留空代表整个根目录；多个书库建议使用不同子目录。点击 **触发扫描**，返回首页开始阅读。
-3. 控制台可创建用户、邀请和组；在书库下授权。`manager` 还需要“允许管理”才能扫描或编辑。给 `:untag` 加 Gate，可将未标注作品先留给获准的整理员。
-4. Ctrl-C 停止 Web 服务，`just dev-down` 关闭本项目开发容器（保留数据卷）。开发默认凭据和非 Secure cookie 不适用于公网部署。
+- **多格式支持**：图片目录（JPEG、PNG、GIF、WebP）、压缩包（ZIP/CBZ、RAR/CBR、7z/CB7、TAR/CBT 及 `.tar.gz`/`.tgz`/`.tar.zst`/`.tzst`）与 PDF（需 Poppler）。
+- **浏览与阅读**：支持单页、双页与竖向条漫模式；提供标签检索、分类整理、批量操作，以及跨设备同步的阅读进度、收藏、书签和笔记（也支持切换为本地进度）。
+- **自动维护**：支持后台扫描、文件系统变更监听、封面与缩略图缓存管理及缺失作品清理。
+- **多用户与权限控制**：支持账号、邀请注册与用户组，可按书库和标签（Gate）控制访问与管理权限；界面提供中文、英文、日文及明暗主题。
+- **隔离与扩展**：派生图渲染可交由无网络的 `nitold-media-worker` 执行，可选启用无网络的 Deno 插件运行器（`nitold-plugin-runner`）扩展元数据与自动化能力。
 
-`just dev-serve` 默认同时接受 `127.0.0.1:8080` 和 `localhost:8080`。如需从可信局域网的其他设备访问，请监听外部接口，并列出浏览器实际使用的完整来源（协议、主机、端口，不含路径或通配符）。例如将下方 IP 换成服务器的局域网地址：
+## 服务组件
 
-```sh
-HTTP_ADDR=0.0.0.0:8080 ALLOWED_ORIGINS=http://localhost:8080,http://192.168.1.10:8080 just dev-serve
-```
+| 组件 | 作用 |
+| --- | --- |
+| `nitold` | 主服务，提供内嵌 Web UI、API、扫描与后台任务 |
+| `PostgreSQL 16/17` | 存储书库目录、权限策略与个人数据 |
+| `Redis 7.4` | 共享缓存、限流与实时通知 |
+| `nitold-media-worker` | 可选（Docker Compose 默认启用），独立无网络容器渲染派生图 |
+| `nitold-plugin-runner` | 可选（通过 `plugins` profile 启用），独立无网络容器执行 JS 插件 |
 
-`PUBLIC_BASE_URL` 仍受信任。使用 Docker Compose 时，通过 `NITOLD_ALLOWED_ORIGINS` 传入附加来源列表。
+---
 
-默认原图、下载直读，派生图由纯 Go 渲染。要隔离渲染，在另一个终端执行：
+## 方式一：Docker Compose 部署（推荐）
 
-```sh
-mkdir -p -m 700 scratch/ipc
-go run ./cmd/nitold-media-worker supervise --socket "$PWD/scratch/ipc/media.sock"
-```
+前置要求：已安装 Docker 及 Docker Compose 插件。以下操作均在包含 `docker-compose.yml` 的项目根目录执行。
 
-然后用 `MEDIA_ENDPOINT="unix://$PWD/scratch/ipc/media.sock" just dev-serve` 启动应用。派生缓存在 `cache/`；库文件只读。
+### 1. 准备书库与密钥文件
 
-## 在容器中运行 agy
-
-先在 Linux 宿主机登录一次 `agy`，再在仓库根目录运行 `just agy`（等同于 `./scripts/agy`）。首次启动会构建含 Go、Node 和 pnpm 的开发镜像；修改镜像后用 `just agy --rebuild` 重建。用 `just agy models` 可检查容器能否复用登录。
-
-- 当前目录读写挂载为 `/workspace`，其中的改动（包括 `.git`）会直接写回宿主。agy 使用 `--dangerously-skip-permissions`，不逐条确认命令。不要在不受信任的项目中使用。
-- 只读挂载 `~/.gemini/antigravity-cli/antigravity-oauth-token` 和 `${XDG_CONFIG_HOME:-~/.config}/antigravity/credential-user-scope`。宿主 token 变化时，下次启动会重新导入；容器内的续期、配置和会话保存在 `${XDG_STATE_HOME:-~/.local/state}/quic-image/agy-home`，不回写宿主 agy 配置。该目录含凭据，请勿共享。
-- 不挂载整个宿主 HOME、SSH 密钥或 Docker socket，不使用 `--privileged`。容器仍能联网并读取映射的登录凭据。Docker / Podman 须在本机运行；开发数据库等服务仍由宿主启动。
-
-容器的 `EDITOR` 和 `VISUAL` 均为 `nvim`。在宿主运行 `just agy --nvim 文件名` 可直接用它编辑仓库文件。启动时只读挂载当前 Neovim 配置、已安装的 lazy 插件和 `site` 数据；备份和撤销历史留在容器专用 HOME。Nix 宿主使用本机的 Neovim 及其运行依赖，不挂载整个 `/nix/store`；其他宿主使用镜像自带的 Neovim。
-
-### agy 调用 Pi 子代理
-
-镜像内可直接运行 `pi -p '任务'`，也可以用 ACP 客户端 `acpx pi exec '任务'` 调用同一个 Pi。`pi-acp` 适配器已随镜像安装，不需要运行时通过 `npx` 下载。从宿主检查可用 `just agy --pi --list-models` 和 `just agy --acpx --version`。
-
-启动时从 `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}` 只读挂载已有的 Pi 设置、模型配置、指令、扩展和包。`auth.json` 与模型缓存也以只读方式导入；Pi 在容器专用 HOME 中更新自己的副本，不回写宿主。**因此容器内的 agent 可以使用该 Pi 账号的凭据。** 若要隔离账号，可将 `PI_CODING_AGENT_DIR` 指向专用配置目录，并使用独立的 `XDG_STATE_HOME`，避免复用已导入的凭据。宿主 Pi 的会话、信任记录和 `~/.acpx` 自定义别名不会共享；依赖宿主绝对路径或桌面的扩展也不会因此获得宿主访问权限。
-
-## JS 插件（默认关闭）
-
-本地安装 Deno 2 后运行 `PLUGINS_ENABLED=true NITOLD_PLUGINS_DEV_DIR=sdk/plugin/examples just dev-serve`。管理员可通过 `/api/v1/admin/plugins` 安装离线 `title-tagger` 示例；启用配置时只授予所需权限。生产环境不要挂载开发目录；使用 `NITOLD_PLUGINS_ENABLED=true docker compose --profile plugins up` 启动无网络的隔离 runner，并为应用配置独立持久的 `VAULT_KEK_FILE`。
-
-## 原生 HTTPS
-
-将 `TLS_CERT_FILE` 指向 PEM 证书链、`TLS_KEY_FILE` 指向匹配的私钥，并设置 `COOKIE_SECURE=true`。例如：
+创建默认书库目录和密钥目录：
 
 ```sh
-TLS_CERT_FILE=/certs/fullchain.pem TLS_KEY_FILE=/certs/privkey.pem COOKIE_SECURE=true \
-PUBLIC_BASE_URL=https://localhost:8080 ALLOWED_ORIGINS=https://localhost:8080 just dev-serve
+mkdir -p library
+mkdir -p -m 0700 secrets
 ```
 
-Compose 可只读挂载整个证书目录，再设置 `NITOLD_TLS_CERT_FILE`、`NITOLD_TLS_KEY_FILE` 为容器内路径，`NITOLD_PUBLIC_BASE_URL` 为实际 HTTPS 地址。仅授予服务用户必要的读取权限，不要上传私钥到控制台。启动时证书无效会报错退出；续期后，新握手每隔至少 5 秒检查文件变化，也可在 **控制台 → 系统与 TLS** 手动重载。重载失败会继续使用上一份有效证书。两项均不设置时保留 HTTP，可由反向代理终止 TLS。
+在 `./secrets/` 下准备 6 个凭据文件（请勿提交到版本库；若密码包含 URL 保留字符，写入连接串时需做百分号编码）：
 
-## M2 运行说明
+| 文件 | 说明 | 读取用户 |
+| --- | --- | --- |
+| `pg_bootstrap_password` | PostgreSQL 初始化 `postgres` 账号的密码 | `postgres` 容器用户 |
+| `pg_app_url` | 运行连接串，如 `postgres://qi_app:<应用密码>@postgres:5432/nitold?sslmode=disable` | `10001:10001` |
+| `redis_app_url` | Redis 连接串，如 `redis://nitold:<Redis密码>@redis:6379/0` | `10001:10001` |
+| `redis_users_acl` | Redis ACL 文件（见下方模板） | `redis` |
+| `vault_kek` | 插件凭据加密密钥，建议 `openssl rand 32 > secrets/vault_kek`（需持久备份） | `10001:10001` |
+| `rate_limit_key` | 限流密钥，建议 `openssl rand -hex 32 > secrets/rate_limit_key` | `10001:10001` |
 
-- 控制台扫描走持久化任务，可取消，进度通过 SSE 回放；同步 `/scan` 保留。`NITOLD_JOB_WORKERS` 默认 2。扫描和读取 solid 归档共用 `NITOLD_SCRATCH_DIR`，目录须由运行用户独占。
-- 当前 PDF 源适配器在**应用进程所在环境**查找 `pdfinfo` 和 `pdftoppm`（`NITOLD_POPPLER_BIN_DIR` 或 `PATH`）；缺工具时扫描报告单项失败。仅在媒体容器内安装 Poppler 并不能让独立的 App 容器扫描 PDF。
-- 可信运维 CLI（使用与服务相同的数据库、书库、Redis 和部署 ID）：
+`secrets/redis_users_acl` 示例（将 `REPLACE_WITH_REDIS_PASSWORD` 替换为与 `redis_app_url` 一致的随机密码；若修改了 `DEPLOYMENT_ID`，同步替换两处 UUID）：
 
-  ```sh
-  nitold import-labels --library <uuid> --backup backup.json --login admin
-  nitold import-labels --library <uuid> --backup backup.json --login admin --apply --import-categories
-  ```
+```text
+user default off
+user nitold on >REPLACE_WITH_REDIS_PASSWORD ~nitold:v3:00000000-0000-4000-8000-000000000001:* &nitold:v3:00000000-0000-4000-8000-000000000001:pub:* +hello +ping +client|setinfo +get +getrange +set +del +eval +evalsha +time +hmget +hset +pexpire +publish +subscribe +unsubscribe
+```
 
-  默认仅预览；应用时只添加标签，显式指定才导入分类（默认禁用）。不导入阅读进度。Redis 只保存共享元数据和通知，个人数据始终经 PG/RLS 读取。
-
-## 复验
+收紧应用密钥文件权限（其余两个文件同样按各自容器运行用户授予只读权限）：
 
 ```sh
-(cd web && pnpm install && pnpm run build)
-go mod tidy && go vet ./... && go build ./...
-NITOLD_AUTHZ_TEST_PG=1 tests/integration/verify-docker.sh
+sudo chown 10001:10001 secrets/pg_app_url secrets/redis_app_url secrets/vault_kek secrets/rate_limit_key
+sudo chmod 0400 secrets/pg_app_url secrets/redis_app_url secrets/vault_kek secrets/rate_limit_key
 ```
 
-验收脚本需宿主 PostgreSQL 工具、已缓存的 `docker.io/library/{postgres,redis}:latest`、空闲测试端口（54349、63809，可用 `NITOLD_PG_PORT`、`NITOLD_REDIS_PORT` 覆盖）。脚本创建独立数据库和临时 worker，以 `-race` 跑全套 Go 测试，最后按容器 ID 清理。在已有 `web/node_modules/playwright-core` 和 Chrome 时，还用真实浏览器验证登录、新标签页 CSRF 恢复、翻页及重新加载后的进度。可用 `NITOLD_TEST_BROWSER=1` 强制此项，或用 `CHROME_BIN` 指定 Chromium。
+### 2. 配置 `.env`
+
+在项目根目录创建 `.env`，按实际环境修改访问地址与书库路径（书库需允许 UID `10001` 读取）：
+
+```dotenv
+NITOLD_PUBLIC_BASE_URL=https://comics.example.com
+NITOLD_LIBRARY_ROOT=./library
+# 可选：允许的附加访问来源（逗号分隔，含协议与端口）
+# NITOLD_ALLOWED_ORIGINS=https://comics-lan.example.com
+```
+
+### 3. 初始化数据库与管理员
+
+构建镜像并启动 PostgreSQL：
+
+```sh
+docker compose build app nitold-media-worker
+docker compose up -d --wait postgres
+```
+
+在宿主机单独准备迁移凭据文件 `/etc/nitold/migrator_url`（内容为 `postgres://postgres:<引导密码>@postgres:5432/nitold?sslmode=disable`，授予 UID `10001` 只读权限），仅在迁移时临时挂载：
+
+```sh
+docker compose run --rm --no-deps \
+  -v /etc/nitold/migrator_url:/run/secrets/migrator_url:ro \
+  -e MIGRATOR_DATABASE_URL_FILE=/run/secrets/migrator_url \
+  app migrate
+```
+
+基线迁移会创建 `migrator` 和非特权运行角色 `qi_app`（默认禁用登录）。进入 `psql` 为 `qi_app` 启用登录并设置与 `secrets/pg_app_url` 一致的密码：
+
+```sh
+docker compose exec postgres psql -U postgres -d nitold
+```
+
+```sql
+ALTER ROLE qi_app LOGIN;
+\password qi_app
+\q
+```
+
+> 运行服务始终使用非特权账号 `qi_app`，请勿将 `postgres` 或 `migrator` 凭据配置给 `serve`。
+
+创建首位管理员账号（按终端提示交互输入密码）：
+
+```sh
+docker compose run --rm --no-deps app admin bootstrap --login admin --name Admin
+```
+
+### 4. 启动服务
+
+```sh
+docker compose up -d
+```
+
+服务默认仅监听 `127.0.0.1:8080`，配合反向代理对外提供 HTTPS 即可使用（配置要点见下文）。
+
+如需启用 JS 插件，在 `.env` 中设置 `NITOLD_PLUGINS_ENABLED=true`，并使用 `plugins` profile 启动：
+
+```sh
+docker compose --profile plugins up -d --build
+```
+
+---
+
+## 方式二：源码构建与二进制部署
+
+环境要求：Linux、Go 1.24+、Node.js 24、pnpm（镜像使用 `12.9.0`）、PostgreSQL 16/17、Redis 7.4。如需解析 PDF，还需安装 Poppler（`pdfinfo`、`pdftoppm`）。
+
+### 1. 编译前端与二进制
+
+从仓库根目录构建前端资源（自动内嵌进 Go 二进制）并编译程序：
+
+```sh
+(cd web && pnpm install --frozen-lockfile && pnpm run build)
+CGO_ENABLED=0 go build -mod=readonly -trimpath -o nitold ./cmd/nitold
+
+# 可选：单独编译隔离渲染进程
+CGO_ENABLED=0 go build -mod=readonly -trimpath -o nitold-media-worker ./cmd/nitold-media-worker
+```
+
+### 2. 准备目录与环境变量
+
+准备好空数据库 `nitold`（确保可创建 `pgcrypto`、`pg_trgm` 扩展）以及带 ACL 账号的 Redis 实例。使用专用非 root 用户运行服务，并为其准备目录：
+
+- 书库目录（如 `/srv/comics`）：运行用户只读访问
+- 缓存与暂存目录（如 `/var/lib/nitold/cache`、`/var/lib/nitold/scratch`）：真实目录（非符号链接），属主为运行用户，权限 `0700`
+
+将数据库、Redis 及密钥文件存放于 `/etc/nitold/`（仅运行用户可读），导出运行环境变量：
+
+```sh
+export DATABASE_URL_FILE=/etc/nitold/pg_app_url
+export REDIS_URL_FILE=/etc/nitold/redis_app_url
+export RATE_LIMIT_KEY_FILE=/etc/nitold/rate_limit_key
+export VAULT_KEK_FILE=/etc/nitold/vault_kek
+
+export NITOLD_LIBRARY_ROOT=/srv/comics
+export NITOLD_CACHE_DIR=/var/lib/nitold/cache
+export NITOLD_SCRATCH_DIR=/var/lib/nitold/scratch
+
+export HTTP_ADDR=127.0.0.1:8080
+export PUBLIC_BASE_URL=https://comics.example.com
+export COOKIE_SECURE=true
+```
+
+### 3. 迁移、初始化并启动
+
+使用高权限连接串执行迁移，随后在 `psql` 中按方式一的步骤执行 `ALTER ROLE qi_app LOGIN;` 和 `\password qi_app`，再创建管理员：
+
+```sh
+MIGRATOR_DATABASE_URL_FILE=/etc/nitold/migrator_url ./nitold migrate
+# 在 psql 完成 qi_app 密码设置后：
+./nitold admin bootstrap --login admin --name Admin
+```
+
+直接启动主服务（默认在主进程内渲染派生图）：
+
+```sh
+./nitold serve
+```
+
+如需启用独立的 `nitold-media-worker`，先用同一用户创建 `0700` 权限的 `/run/nitold-media` 并启动 worker，再为 `nitold serve` 设置 `MEDIA_ENDPOINT`：
+
+```sh
+./nitold-media-worker supervise --socket /run/nitold-media/media.sock --pool-size 2 --max-jobs 500
+# 在主服务环境中添加：
+export MEDIA_ENDPOINT=unix:///run/nitold-media/media.sock
+```
+
+---
+
+## HTTPS、PDF 与配置参考
+
+### HTTPS 接入
+
+- **反向代理终止 TLS（推荐）**：保持 `TLS_CERT_FILE`、`TLS_KEY_FILE` 为空，由 Nginx / Caddy 等反向代理将外部 HTTPS 流量转发至 `http://127.0.0.1:8080`。确保透传安全 Cookie 并关闭代理对扫描进度 SSE 响应的缓冲。
+- **原生 HTTPS**：同时设置 `TLS_CERT_FILE`（PEM 证书链）与 `TLS_KEY_FILE`（匹配私钥），保持 `COOKIE_SECURE=true`。证书续期后会自动热重载，也可在 **设置 → 系统与 TLS** 手动重载。
+  - Docker Compose 下可在 `app.volumes` 中挂载 `./certs:/certs:ro`（UID `10001` 可读），在 `.env` 中设置 `NITOLD_TLS_CERT_FILE=/certs/fullchain.pem`、`NITOLD_TLS_KEY_FILE=/certs/privkey.pem`，并按需调整 `ports` 映射。
+
+### PDF 支持
+
+PDF 扫描与渲染会在**主服务进程（`nitold`）所在环境**调用 `/bin/sh`、`pdfinfo` 与 `pdftoppm`（优先查找 `NITOLD_POPPLER_BIN_DIR`，否则查找 `PATH`）。
+
+默认 `build/Dockerfile.app` 基于 `scratch` 镜像，不含 Shell 与 Poppler（仅在媒体 worker 中安装 Poppler 不会生效）。如需扫描 PDF，请基于含 Poppler 的基础镜像构建自定义 `app` 镜像，或采用二进制部署并在宿主机安装 `poppler-utils`。
+
+### 常用环境变量
+
+下表为 `nitold` 进程内环境变量（Compose 中的对应映射名见 `docker-compose.yml`）。所有变量均支持 `变量名_FILE` 从文件读取，同一项不可同时指定直接值与文件变体。
+
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DATABASE_URL` | 无（必填） | 运行时 PostgreSQL 连接串 |
+| `MIGRATOR_DATABASE_URL` | 同 `DATABASE_URL` | 仅用于 `migrate` 子命令的高权限连接串 |
+| `REDIS_URL` | `redis://localhost:6379/0` | Redis 连接串 |
+| `DEPLOYMENT_ID` | `00000000-0000-4000-8000-000000000001` | 部署命名空间 UUID，服务与运维 CLI 需保持一致 |
+| `HTTP_ADDR` | `:8080` | HTTP/HTTPS 监听地址 |
+| `PUBLIC_BASE_URL` | 空 | 对外访问根地址（与 `ALLOWED_ORIGINS` 至少配置一项） |
+| `ALLOWED_ORIGINS` | 空 | 附加可信来源列表，逗号分隔，需精确到协议、主机与端口 |
+| `COOKIE_SECURE` | `true` | 仅通过 HTTPS 发送认证 Cookie |
+| `TLS_CERT_FILE` / `TLS_KEY_FILE` | 空 | 原生 HTTPS 证书链与私钥路径，须成对配置 |
+| `NITOLD_LIBRARY_ROOT` | 空 | 只读书库根目录 |
+| `NITOLD_CACHE_DIR` | 系统临时目录 | 派生图缓存目录（默认配额 `20 GiB`，可用 `NITOLD_CACHE_QUOTA_BYTES` 调整） |
+| `NITOLD_SCRATCH_DIR` | 系统临时目录 | 临时解压与渲染目录（默认配额 `8 GiB`，可用 `NITOLD_SCRATCH_QUOTA_BYTES` 调整） |
+| `NITOLD_WATCH_ENABLED` | `true` | 是否启用书库文件系统变更自动监听 |
+| `NITOLD_POPPLER_BIN_DIR` | 空 | 自定义 `pdfinfo` / `pdftoppm` 所在目录 |
+| `MEDIA_ENDPOINT` | 空 | 独立媒体 worker Unix Socket 地址，如 `unix:///run/nitold-media/media.sock` |
+| `PLUGINS_ENABLED` | `false` | 是否启用 JS 插件（需配合 `PLUGIN_ENDPOINT` 与 `VAULT_KEK`） |
+
+---
+
+## 首次使用与日常运维
+
+### 首次入库
+
+1. 将漫画压缩包、图片目录或 PDF 放入书库根目录。
+2. 用管理员账号登录 Web 界面，进入 **设置 → 书库与扫描 → 创建书库**。
+3. 填写相对路径（留空代表整个根目录，多书库建议使用不同子目录），保存后点击 **启动后台扫描**，扫描完成即可返回首页阅读。
+4. 可在 **设置** 中创建用户、邀请与用户组并分配书库权限；`manager` 角色需同时勾选“允许管理”才能执行扫描和编辑。
+
+### 常用运维操作
+
+```sh
+# 查看主服务日志（Docker Compose）
+docker compose logs -f app
+
+# 重置已有管理员密码并使旧会话失效
+docker compose run --rm --no-deps app admin recover --login admin
+# 二进制部署（使用与 serve 相同的环境变量）
+./nitold admin recover --login admin
+```
+
+- **版本升级**：先备份 PostgreSQL 数据库与 `vault_kek` 等密钥文件，拉取/构建新版本后重新执行 `migrate`，再重启服务。
+- **健康检查**：存活探针 `GET /healthz`，就绪探针 `GET /readyz`。

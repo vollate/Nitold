@@ -20,7 +20,7 @@ From the repository root, `just web-build` generates `web/dist/` and `go test ./
 
 ## Reader behavior
 
-`src/reader/` separates spread layout, optimistic-concurrency sync, and the metadata drawer. Left/right click zones, arrow keys or A/D follow the selected reading direction. Space advances, F toggles fullscreen, I opens info, and Escape dismisses the drawer or returns to the library. Only user navigation queues a progress write. The bounded preload window is three pages beyond and one before the displayed spread. Keepalive flush on pagehide/unmount is best effort; abrupt process termination cannot guarantee delivery. A stale CAS version triggers `/open` to resume authoritative state rather than overwriting another device's position.
+`src/reader/` separates spread layout, optimistic-concurrency sync, and the metadata drawer. Left/right click zones, arrow keys or A/D follow the selected reading direction. Space advances, F toggles fullscreen, I opens info, and Escape dismisses the drawer or returns to the library. Only user navigation queues a cloud progress write. Reader Defaults and the reader settings panel can instead enable local-only progress for the signed-in account in this browser. In this mode turns save immediately and do not update cloud progress. By default, paged mode pre-decodes four pages ahead and one behind. Set preload pages to 0 to disable lookahead, or choose up to 20. Page turns keep the previous spread visible until the new one is ready. Keepalive flush on pagehide/unmount is best effort; abrupt process termination cannot guarantee delivery. A stale CAS version triggers `/open` to resume authoritative state rather than overwriting another device's position.
 
 ## Network inventory
 

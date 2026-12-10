@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './api/client'
@@ -16,6 +23,11 @@ import {
   parseCatalogParams,
 } from './reader/nextArchive'
 import { DisplayControls, DisplayPanel, Pager } from './browser/Controls'
+import {
+  subscribeLocalProgress,
+  isLocalProgressEnabled,
+  readAllLocalProgress,
+} from './reader/localProgress'
 import { Gallery } from './browser/Gallery'
 import { BatchBar } from './browser/BatchBar'
 import { range, selectItems, selectionScope, type Selection } from './browser/selection'
@@ -24,16 +36,21 @@ import { Reorder } from './browser/Reorder'
 const catalogApi = { fetchArchives: api.archives, fetchCategoryArchives: api.listCategoryArchives }
 
 export default function Browser({
+  userId,
   role,
   scrollPositions,
   settings,
   change,
 }: {
+  userId: string
   role: Role
   scrollPositions: Map<string, number>
   settings: DisplaySettings
   change: (p: Partial<DisplaySettings>) => void
 }) {
+  const progress = useSyncExternalStore(subscribeLocalProgress, () =>
+    isLocalProgressEnabled(userId) ? readAllLocalProgress(userId) : null,
+  )
   const columns =
     settings.viewMode === 'thumbnail' && settings.columns > 0 ? settings.columns : undefined
   const { t, locale } = useI18n(),
@@ -399,7 +416,16 @@ export default function Browser({
               {items.map((a) => (
                 <Gallery
                   key={a.id}
-                  a={a}
+                  a={
+                    progress
+                      ? {
+                          ...a,
+                          current_page: progress[a.id]?.current_page ?? null,
+                          furthest_page: progress[a.id]?.furthest_page ?? null,
+                          read_status: progress[a.id]?.read_status ?? 'unread',
+                        }
+                      : a
+                  }
                   settings={settings}
                   back={back}
                   queue={queue}
@@ -426,6 +452,7 @@ export default function Browser({
           {count > 0 && end > 1 && <Pager position="bottom" {...pager} />}
           {selected.size > 0 && (
             <BatchBar
+              userId={userId}
               selected={selected}
               visibleIds={new Set(items.map((a) => a.id))}
               category={category}

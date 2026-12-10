@@ -71,7 +71,7 @@ type HttpResult struct {
 type HTTPBroker struct {
 	Manifest Manifest
 	Grants   Capabilities
-	Secret   func(context.Context, string) ([]byte, error)
+	Secret   func(ctx context.Context, binding SecretBinding, targetPath, method string) ([]byte, error)
 	requests atomic.Int32
 	// Invocation-scoped; broker RPCs are serialized by converse.
 	jars              map[string]*cookieState
@@ -262,7 +262,11 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 				if b.Secret == nil {
 					return result, errDenied
 				}
-				value, e := b.Secret(ctx, s.Secret)
+				targetPath := u.EscapedPath()
+				if targetPath == "" {
+					targetPath = "/"
+				}
+				value, e := b.Secret(ctx, s, targetPath, method)
 				if e != nil {
 					return result, errDenied
 				}

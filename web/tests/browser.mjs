@@ -73,7 +73,9 @@ async function checkPluginLayout(page) {
   for (const vp of layoutViewports) {
     await page.setViewportSize(vp)
     await assertNoHorizontalOverflow(page)
-    for (const el of await page.locator('dialog[open], .batch-bar').all())
+    for (const el of await page
+      .locator('dialog[open], .batch-bar, .plugin-row[open], .plugin-row-summary')
+      .all())
       assert.ok(
         await el.evaluate((n) => n.scrollWidth <= n.clientWidth),
         `plugin surface overflows at ${vp.width}`,
@@ -688,13 +690,317 @@ test('reader advances through the catalog, flushing a final spread and preservin
   assert.equal(page.url(), back.href)
 })
 
+test('built-in packages, structured cookies, login checks and linked metadata configurations', async (t) => {
+  const { origin, page } = await setup(t, layoutViewports[0], 'en')
+  const builtins = ['eh-login', 'neo-ehentai', 'date-added'].map((builtin_name) => ({
+    builtin_name,
+    manifest: JSON.parse(
+      readFileSync(
+        new URL(`../../internal/plugins/builtin/${builtin_name}/plugin.json`, import.meta.url),
+        'utf8',
+      ),
+    ),
+  }))
+  const packages = builtins.map(({ builtin_name: id, manifest }) => {
+    // The installed manifest wins even if the embedded package has a different version.
+    const version = id === 'neo-ehentai' ? '0.9.0' : manifest.version
+    return {
+      id,
+      manifest: { ...manifest, version },
+      display_name: manifest.name,
+      plugin_key: manifest.id,
+      version,
+    }
+  })
+  const configs = [],
+    writes = [],
+    cookies = [],
+    tests = []
+  let installed = [],
+    revoked = false
+  await page.route('**/api/v1/**', (r) => {
+    const req = r.request(),
+      key = req.method() + ' ' + new URL(req.url()).pathname.slice(7)
+    const json = (data, status = 200) => r.fulfill({ status, json: data })
+    switch (key) {
+      case 'GET /auth/me':
+        return json({ id: 'u', role: 'admin', name: 'User' })
+      case 'POST /auth/csrf':
+        return json({ csrf_token: 'token' })
+      case 'GET /me/preferences':
+        return json(emptyPrefs)
+      case 'GET /admin/libraries':
+        return json({ items: [{ id: 'lib', name: 'Library A' }] })
+      case 'GET /admin/plugins':
+        return json({
+          items: installed,
+          builtin_items: builtins,
+          dev_items: [],
+          runtime: {
+            enabled: true,
+            mode: 'local',
+            deno_available: true,
+            dev_dir_configured: false,
+          },
+        })
+      case 'POST /admin/plugins': {
+        const data = req.postDataJSON()
+        writes.push(data)
+        if (data.sync_builtins) {
+          installed = packages
+          return json({ items: installed })
+        }
+        const pkg = packages.find((p) => p.id === data.builtin_name)
+        installed = [pkg]
+        return json(pkg, 201)
+      }
+      case 'GET /admin/plugin-configs':
+        return json({ items: configs })
+      case 'POST /admin/plugin-configs': {
+        const config = {
+          login_config_id: null,
+          ...req.postDataJSON(),
+          id: 'config-' + configs.length,
+          row_version: 1,
+        }
+        configs.push(config)
+        return json(config, 201)
+      }
+      case 'PATCH /admin/plugin-configs/config-0':
+      case 'PATCH /admin/plugin-configs/config-1': {
+        const c = configs.find((c) => key.endsWith('/' + c.id))
+        return json(Object.assign(c, req.postDataJSON(), { row_version: c.row_version + 1 }))
+      }
+      case 'GET /admin/plugin-configs/config-0/secrets':
+        return json({
+          items: cookies.length
+            ? [
+                {
+                  secret_name: 'eh_cookie',
+                  row_version: cookies.length,
+                  rotated_at: '2025-01-01T00:00:00Z',
+                  revoked_at: revoked ? '2025-01-02T00:00:00Z' : null,
+                },
+              ]
+            : [],
+        })
+      case 'DELETE /admin/plugin-configs/config-0/secrets/eh_cookie':
+        revoked = true
+        return r.fulfill({ status: 204 })
+      case 'PUT /admin/plugin-configs/config-0/secrets/eh_cookie':
+        cookies.push(req.postDataJSON())
+        return r.fulfill({ status: 204 })
+      case 'POST /admin/plugin-configs/config-0/test-login':
+        tests.push(req.postDataJSON())
+        if (tests.length > 2) return json({ code: 'unavailable' }, 503)
+        return json({
+          ok: tests.length === 1,
+          message: tests.length === 1 ? 'Cookie accepted' : 'Cookie expired',
+          logs: [],
+        })
+      default:
+        return json({ items: [] })
+    }
+  })
+  const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
+  await page.goto(origin + '/admin')
+  await button('Plugins').click()
+  const rows = page.locator('details.plugin-row'),
+    titles = rows.locator('summary.plugin-row-summary strong')
+  await titles.first().waitFor()
+  const names = ['EHentai Login', 'Date Added', 'NeoEHentai']
+  assert.deepEqual(await titles.allTextContents(), names)
+  await page.locator('.plugin-runs-details > summary .badge').filter({ hasText: /^0$/ }).waitFor()
+  assert.equal(await page.locator('.plugin-row[open], .plugin-runs-details[open]').count(), 0)
+  assert.equal(await page.getByText('Built-in Default Plugins').count(), 0)
+  const row = (name) =>
+    rows.filter({ has: page.locator('.plugin-row-summary strong').filter({ hasText: name }) })
+  const login = row('EHentai Login'),
+    neo = row('NeoEHentai'),
+    date = row('Date Added')
+  const summary = (r) => r.locator('summary.plugin-row-summary')
+  for (const [r, title, badge] of [
+    [login, 'Read-only', 'R'],
+    [neo, 'Read & Write', 'RW'],
+    [date, 'Read & Write', 'RW'],
+  ]) {
+    const access = summary(r).getByTitle(title, { exact: true })
+    assert.equal(await access.textContent(), badge)
+    assert.equal(await access.getAttribute('aria-label'), title)
+  }
+  await summary(login).click()
+  assert.equal(await login.getByLabel('Auto-run on new galleries').count(), 0)
+  const advanced = (r) => r.locator('.plugin-subpanel > summary').filter({ hasText: /^Advanced$/ })
+  assert.equal(await login.locator('.plugin-subpanel[open]').count(), 0)
+  assert.ok(await login.getByLabel('Enabled').isChecked())
+  assert.ok(await login.getByLabel('Verify Exhentai').isChecked())
+  const member = login.getByLabel('ipb_member_id', { exact: true }),
+    hash = login.getByLabel('ipb_pass_hash', { exact: true })
+  for (const field of [
+    member,
+    hash,
+    login.getByLabel('igneous', { exact: true }),
+    login.getByLabel('star', { exact: true }),
+  ]) {
+    assert.ok(await field.isVisible())
+    assert.equal(await field.getAttribute('type'), 'password')
+  }
+  await checkPluginLayout(page)
+  await member.fill('42')
+  await hash.fill('fixture')
+  const oldHash = await hash.elementHandle()
+  await button('Save', login).click()
+  await login.getByText('Saved · v1').waitFor()
+  assert.equal(await oldHash.evaluate((el) => el.value), '')
+  assert.deepEqual(configs[0].grants, builtins[0].manifest.capabilities)
+  assert.deepEqual(configs[0].config, { verifyExhentai: true })
+  assert.equal(configs[0].enabled, true)
+  assert.equal(configs[0].name, 'EHentai Login')
+  assert.equal(configs[0].library_id, null)
+  assert.deepEqual(cookies, [{ value: 'ipb_member_id=42; ipb_pass_hash=fixture' }])
+  await button('Test Login', login).click()
+  await login.getByRole('status').filter({ hasText: 'Login verified. Cookie accepted' }).waitFor()
+  await member.fill('42')
+  await hash.fill('bad;field')
+  await button('Save', login).click()
+  await login
+    .getByRole('alert')
+    .getByText(/semicolons/)
+    .waitFor()
+  assert.equal(configs[0].row_version, 1)
+  assert.equal(await hash.inputValue(), '')
+  await login.getByLabel('Verify Exhentai').uncheck()
+  await button('Save', login).click()
+  await login.locator('fieldset:not(:disabled)').getByText('Saved · v1').waitFor()
+  assert.equal(configs[0].config.verifyExhentai, false)
+  assert.equal(cookies.length, 1)
+  assert.equal(await member.inputValue(), '')
+  assert.equal(await hash.inputValue(), '')
+  await checkPluginLayout(page)
+  await login.getByLabel('Raw cookie string').check()
+  const raw = login.locator('input').and(login.getByLabel('eh_cookie', { exact: true }))
+  await raw.fill('ipb_member_id=43; ipb_pass_hash=raw')
+  await button('Save', login).click()
+  await login.getByText('Saved · v2').waitFor()
+  assert.deepEqual(cookies, [
+    { value: 'ipb_member_id=42; ipb_pass_hash=fixture' },
+    { value: 'ipb_member_id=43; ipb_pass_hash=raw' },
+  ])
+  await button('Test Login', login).click()
+  await login.getByRole('status').filter({ hasText: 'Login failed. Cookie expired' }).waitFor()
+  await button('Test Login', login).click()
+  await login.getByRole('alert').waitFor()
+  assert.deepEqual(tests, [{}, {}, {}])
+  await button('Revoke', login).click()
+  await login.getByText(/Revoked /).waitFor()
+  await advanced(login).click()
+  await button('Re-sync', login).click()
+  await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith('/admin/plugins') &&
+        r.request().method() === 'POST' &&
+        r.request().postDataJSON().sync_builtins,
+    ),
+    button('Sync built-ins').click(),
+  ])
+  await page.locator('button:enabled').and(button('Sync built-ins')).waitFor()
+  assert.deepEqual(writes, [
+    { builtin_name: 'eh-login' },
+    { builtin_name: 'eh-login' },
+    { sync_builtins: true },
+  ])
+  assert.deepEqual(await titles.allTextContents(), names)
+  await summary(login).click()
+  await summary(neo).click()
+  assert.ok(await neo.getByLabel('Overwrite Title').isChecked())
+  await neo.getByLabel('Use Exhentai').check()
+  await neo.getByLabel('Use Japanese Title').check()
+  await neo.getByLabel('Language Filter').fill('chinese')
+  await neo.getByText('Linked login: EHentai Login').waitFor()
+  const link = neo.getByLabel('Login configuration')
+  assert.equal(await link.isVisible(), false)
+  assert.ok(await neo.getByLabel('Use Cover Search').isVisible())
+  await checkPluginLayout(page)
+  const autoRun = (r) => r.getByLabel('Auto-run on new galleries')
+  assert.equal(await autoRun(neo).isChecked(), false)
+  await autoRun(neo).check()
+  await button('Save', neo).click()
+  await summary(neo).getByText('Enabled').waitFor()
+  assert.deepEqual(configs[1].grants, builtins[1].manifest.capabilities)
+  assert.equal(configs[1].login_config_id, configs[0].id)
+  assert.deepEqual(configs[1].config, {
+    ...Object.fromEntries(
+      Object.entries(builtins[1].manifest.configSchema.properties).map(([key, prop]) => [
+        key,
+        prop.default,
+      ]),
+    ),
+    useExhentai: true,
+    useJapaneseTitle: true,
+    languageFilter: 'chinese',
+  })
+  await summary(neo).click()
+  await summary(neo).getByText('Auto', { exact: true }).waitFor()
+  assert.deepEqual(configs[1].hook_events, ['archive.imported'])
+  await summary(neo).click()
+  assert.ok(await autoRun(neo).isChecked())
+  await autoRun(neo).uncheck()
+  await advanced(neo).click()
+  assert.equal(
+    await neo.locator('.plugin-capabilities input, input[name="http.domains"]').count(),
+    0,
+  )
+  assert.equal(await neo.getByText('Grant all declared permissions').count(), 0)
+  assert.equal(await link.inputValue(), configs[0].id)
+  await link.selectOption('')
+  await button('Save', neo.getByRole('form', { name: 'Configuration', exact: true })).click()
+  await neo.locator('fieldset:not(:disabled) button.primary').waitFor()
+  assert.equal(configs[1].login_config_id, null)
+  assert.deepEqual(configs[1].hook_events, [])
+  assert.equal(await summary(neo).getByText('Auto', { exact: true }).count(), 0)
+  await summary(date).click()
+  await date.getByLabel('Namespace').selectOption('timestamp')
+  await date.getByLabel('Overwrite').check()
+  await autoRun(date).check()
+  assert.ok(await date.getByLabel('Enabled').isChecked())
+  await button('Save', date).click()
+  await summary(date).getByText('Enabled').waitFor()
+  assert.deepEqual(configs[2].grants, builtins[2].manifest.capabilities)
+  assert.deepEqual(configs[2].config, { namespace: 'timestamp', overwrite: true })
+  assert.equal(configs[2].library_id, null)
+  assert.equal(await date.locator('.plugin-subpanel[open]').count(), 0)
+  await summary(date).click()
+  await summary(date).getByText('Auto', { exact: true }).waitFor()
+  assert.deepEqual(configs[2].hook_events, ['archive.imported'])
+  await summary(date).click()
+  await button('+ Library override', date).click()
+  assert.equal(await date.getByLabel('Scope').inputValue(), 'lib')
+  await advanced(date).click()
+  await date.getByText('Declared access: RW (Read & Write)').waitFor()
+  assert.equal(await date.locator('.plugin-capabilities input').count(), 0)
+  await date.getByLabel('Raw JSON').check()
+  const json = date.getByLabel('Configuration JSON')
+  await json.fill('{"namespace":"date_added","overwrite":false,"custom":0}')
+  await date.getByLabel('Raw JSON').uncheck()
+  await date.getByLabel('Overwrite').check()
+  await button('Save', date).click()
+  await summary(date).getByText('Enabled · 2').waitFor()
+  await date.getByRole('button', { name: 'Library A', pressed: true }).waitFor()
+  assert.deepEqual(configs[3].config, { namespace: 'date_added', overwrite: true, custom: 0 })
+  assert.equal(await date.getByLabel('Namespace').inputValue(), 'date_added')
+  await button('Global', date).click()
+  assert.equal(await date.getByLabel('Namespace').inputValue(), 'timestamp')
+  await checkPluginLayout(page)
+})
+
 test('admin installs and configures a plugin, rotates a write-only secret and applies a preview', async (t) => {
   const { origin, page } = await setup(t, layoutViewports[0], 'en')
   const example = (name) =>
     readFileSync(new URL('../../sdk/plugin/examples/title-tagger/' + name, import.meta.url), 'utf8')
   const manifest = JSON.parse(example('plugin.json')),
     source = example('index.js')
-  manifest.secretsSchema = { type: 'object', properties: { token: { type: 'string' } } }
+  manifest.secretsSchema = {}
   manifest.capabilities.http = { domains: ['api.example.org'], methods: ['GET'] }
   const pkg = {
     id: 'pkg',
@@ -722,12 +1028,19 @@ test('admin installs and configures a plugin, rotates a write-only secret and ap
       },
     },
   }
+  let previewed = false
   let packages = [],
     configs = [],
     secrets = [],
     role = 'admin',
     syncs = 0
   const password = 'fixture-not-for-display'
+  await page.route('**/media/v1/**', (r) =>
+    r.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"/>',
+    }),
+  )
   await page.route('**/api/v1/**', (r) => {
     const req = r.request(),
       key = req.method() + ' ' + new URL(req.url()).pathname.slice(7)
@@ -756,16 +1069,13 @@ test('admin installs and configures a plugin, rotates a write-only secret and ap
         const data = req.postDataJSON()
         assert.deepEqual(data, {
           plugin_id: pkg.id,
-          name: 'Catalog tagger',
+          name: 'Title Tagger',
           library_id: null,
-          config: { strict: true },
+          login_config_id: null,
+          config: {},
           enabled: true,
-          grants: {
-            http: { domains: ['api.example.org'], methods: ['GET'] },
-            'metadata.write': ['title'],
-            'archive.read': [],
-            'labels.write': { add: false, remove: false, namespaces: [] },
-          },
+          grants: manifest.capabilities,
+          hook_events: [],
         })
         configs = [{ ...data, id: 'config', row_version: 1 }]
         return json(configs[0], 201)
@@ -773,13 +1083,11 @@ test('admin installs and configures a plugin, rotates a write-only secret and ap
       case 'PATCH /admin/plugin-configs/config': {
         const body = req.postDataJSON()
         assert.equal(body.row_version, configs[0].row_version)
-        if (body.row_version === 1) assert.deepEqual(body, { row_version: 1, enabled: false })
-        else {
-          assert.equal(body.name, 'Daily tagger')
-          assert.deepEqual(body.grants, configs[0].grants)
-          assert.deepEqual(body.config, { strict: true })
-          assert.ok(!('library_id' in body || 'plugin_id' in body))
-        }
+        assert.equal(body.enabled, false)
+        assert.equal(body.name, 'Daily tagger')
+        assert.deepEqual(body.grants, configs[0].grants)
+        assert.deepEqual(body.config, {})
+        assert.ok(!('library_id' in body || 'plugin_id' in body))
         Object.assign(configs[0], body, { row_version: body.row_version + 1 })
         return json(configs[0])
       }
@@ -804,8 +1112,31 @@ test('admin installs and configures a plugin, rotates a write-only secret and ap
         ]
         return r.fulfill({ status: 204 })
       }
+      case 'GET /archives/atlas':
+        return json({
+          id: 'atlas',
+          library_id: 'lib',
+          title: 'Old title',
+          labels: [],
+          pages: [],
+          page_count: 1,
+          active_revision_id: 'r',
+          can_manage: true,
+          format: 'zip',
+          read_status: 'unread',
+        })
+      case 'GET /plugins/configs':
+        return json({ items: configs })
+      case 'POST /plugins/runs':
+        assert.deepEqual(req.postDataJSON(), {
+          config_id: 'config',
+          archive_id: 'atlas',
+          dry_run: true,
+        })
+        previewed = true
+        return json(run, 201)
       case 'GET /plugins/runs':
-        return json({ items: secrets.length ? [run] : [] })
+        return json({ items: previewed ? [run] : [] })
       case 'POST /plugins/runs/run/apply':
         run.apply_status = 'applied'
         return json(run)
@@ -817,9 +1148,9 @@ test('admin installs and configures a plugin, rotates a write-only secret and ap
   const dialog = page.getByRole('dialog')
   await page.goto(origin + '/admin')
   await button('Plugins').click()
-  await page.getByRole('heading', { name: 'Runtime status' }).waitFor()
-  await page.getByText('Local Deno', { exact: true }).waitFor()
-  await button('+ Install plugin').click()
+  await page.getByRole('heading', { name: 'Runtime' }).waitFor()
+  await page.getByText('Local', { exact: true }).waitFor()
+  await button('+ Install custom plugin').click()
   await dialog.getByLabel('index.js', { exact: true }).fill(source)
   await dialog.getByLabel('plugin.json', { exact: true }).fill('{')
   await button('Install plugin', dialog).click()
@@ -832,59 +1163,69 @@ test('admin installs and configures a plugin, rotates a write-only secret and ap
   await checkPluginLayout(page)
   await button('Install plugin', dialog).click()
   await dialog.waitFor({ state: 'detached' })
-  await page.getByText(manifest.id, { exact: true }).waitFor()
-  await button('Load / Sync').click()
-  await button('+ New configuration').click()
-  await dialog.getByLabel('Name', { exact: true }).fill('Catalog tagger')
-  await dialog.getByLabel('Enabled').check()
-  for (const name of ['api.example.org', 'GET', 'title'])
-    await dialog.getByRole('checkbox', { name, exact: true }).check()
-  await dialog.getByLabel('Configuration JSON').fill('{"strict":true}')
+  const row = page.locator('.plugin-row'),
+    summary = row.locator('.plugin-row-summary')
+  await summary.getByText('Title Tagger', { exact: true }).click()
+  const advanced = row.locator('.plugin-subpanel > summary').filter({ hasText: /^Advanced$/ })
+  assert.equal(await row.locator('.plugin-subpanel[open]').count(), 0)
+  assert.equal(
+    await row.locator('.plugin-capabilities input, input[name="http.domains"]').count(),
+    0,
+  )
+  await row.getByLabel('Enabled').check()
   await checkPluginLayout(page)
-  await button('Save', dialog).click()
-  await page.getByRole('heading', { name: 'Catalog tagger' }).waitFor()
+  await button('Save', row).click()
+  await summary.getByText('Enabled').waitFor()
+  await advanced.click()
+  await button('Re-sync', row).click()
+  await row.locator('button:enabled').and(button('Re-sync', row)).waitFor()
   assert.equal(syncs, 1)
-  await button('Secrets').click()
-  const input = dialog.getByLabel('token')
+  const credentials = row.getByRole('region', { name: 'Secrets' })
+  await credentials.getByLabel('Secret name').fill('token')
+  await button('Add secret', credentials).click()
+  const input = credentials.getByLabel('token')
   assert.equal(await input.getAttribute('type'), 'password')
   for (const [label, version] of [
     ['Save', 1],
     ['Rotate', 2],
   ]) {
     await input.fill(password)
-    await button(label, dialog).click()
-    await dialog.getByText(new RegExp(`v${version} · Rotated`)).waitFor()
+    await button(label, credentials).click()
+    await credentials.getByText(`Saved · v${version}`).waitFor()
     assert.equal(await input.inputValue(), '')
     assert.ok(!(await page.content()).includes(password))
   }
   await checkPluginLayout(page)
-  await button('Close', dialog).click()
-  await page.reload()
+  const settingsUrl = page.url()
+  await page.goto(origin + '/archives/atlas')
+  await button('Run plugin').click()
+  await button('Preview (Dry run)', dialog).click()
+  await dialog.getByText('+ topic:sky').waitFor()
+  await page.goto(settingsUrl)
   await page.getByText('+ topic:sky').waitFor()
   await page.getByText('− topic:old').waitFor()
   await page.getByText(longUrl).waitFor()
   await checkPluginLayout(page)
   await button('Apply changes').click()
   await page.getByText('Applied', { exact: true }).waitFor()
-  await button('Disable').click()
-  await button('Enable').waitFor()
-  await button('Edit').click()
-  await dialog.getByLabel('Name', { exact: true }).fill('Daily tagger')
-  await button('Save', dialog).click()
-  await page.getByRole('heading', { name: 'Daily tagger' }).waitFor()
-  await button('Secrets').click()
-  await button('Revoke', dialog).click()
-  await dialog.getByText(/Revoked /).waitFor()
-  await button('Close', dialog).click()
-  await button('Delete').click()
+  await summary.click()
+  await row.getByLabel('Enabled').uncheck()
+  await advanced.click()
+  await row.getByLabel('Name', { exact: true }).fill('Daily tagger')
+  await button('Save', row.getByRole('form', { name: 'Configuration' })).click()
+  await summary.getByText('Disabled').waitFor()
+  await advanced.click()
+  await button('Revoke', credentials).click()
+  await credentials.getByText(/Revoked /).waitFor()
+  await button('Delete configuration', row).click()
   assert.equal(configs.length, 1)
   await button('Delete', dialog).click()
-  await page.getByText('No configurations yet.').waitFor()
+  await summary.getByText('Not configured').waitFor()
   runtime.enabled = false
   runtime.mode = 'sidecar'
   await page.reload()
   await page.getByText('PLUGINS_ENABLED=true', { exact: true }).waitFor()
-  await page.getByText('Sidecar socket', { exact: true }).waitFor()
+  await page.getByText('Sidecar', { exact: true }).waitFor()
   await checkPluginLayout(page)
   role = 'manager'
   await page.reload()
@@ -1193,7 +1534,7 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   await page.locator('.reader-foot').waitFor({ state: 'hidden' })
   await page.keyboard.press('Escape')
   await page.locator('.reader-foot').waitFor()
-  assert.deepEqual([...pages].sort(), [1, 2, 3, 4, 5])
+  assert.deepEqual([...pages].sort(), [1, 2, 3, 4, 5, 6])
   assert.deepEqual(writes, [])
   const progressSaved = page.waitForResponse((r) => r.url().endsWith('/progress') && r.ok())
   await page.keyboard.press('ArrowLeft')
@@ -1607,9 +1948,127 @@ test('paged reader scrubs once, offers progress conflict choices and respects ke
   assert.equal(await description.inputValue(), book.description)
 })
 
+test('local progress stays in this browser; double spreads swap together from the decoded cache', async (t) => {
+  const { origin, page } = await setup(t, layoutViewports[1], 'en')
+  const a = {
+    id: 'a',
+    library_id: 'lib',
+    title: 'Atlas',
+    active_revision_id: 'r',
+    page_count: 10,
+    format: 'zip',
+    pages: [],
+    labels: [],
+    current_page: 8,
+    read_status: 'read',
+    created_at: '2024-01-01',
+  }
+  const cloud = []
+  await page.route('**/api/v1/**', (r) => {
+    const req = r.request(),
+      path = new URL(req.url()).pathname.slice(7)
+    let json = { items: [], total: 0 }
+    if (path === '/auth/me') json = { id: 'u', role: 'user' }
+    if (path === '/auth/csrf') json = { csrf_token: 'token' }
+    if (path === '/me/preferences')
+      json = { ...emptyPrefs, reader_settings: { mode: 'double', cover_offset: false } }
+    if (path === '/archives') json = { items: [a], total: 1 }
+    if (path === '/archives/a') json = a
+    if (/\/archives\/a\/(open|progress|read-status)$/.test(path)) {
+      cloud.push(`${req.method()} ${path}`)
+      json = { revision_id: 'r', current_page: 8, read_status: 'read', row_version: 1 }
+    }
+    return r.fulfill({ json })
+  })
+  await page.route('**/reader-settings', archiveSettingsFixture())
+  await page.route('**/media/v1/**', (r) =>
+    r.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"/>',
+    }),
+  )
+  // Hold one half of the next spread *after* the HTTP response is in cache.
+  await page.addInitScript(() => {
+    const decode = HTMLImageElement.prototype.decode
+    window.decoded = []
+    const gate = new Promise((resolve) => {
+      window.releaseDecode = resolve
+    })
+    HTMLImageElement.prototype.decode = async function () {
+      await decode.call(this)
+      window.decoded.push(this)
+      if (/\/pages\/4$/.test(new URL(this.src).pathname)) await gate
+    }
+  })
+  const defaults = origin + '/settings?tab=reader',
+    toggle = page.getByLabel('Keep reading progress in this browser only')
+  await page.goto(defaults)
+  await toggle.check()
+  await page.goto(origin)
+  const card = page.locator('article[data-id="a"]'),
+    bar = card.locator('progress')
+  await card.waitFor()
+  assert.equal(await bar.count(), 0, 'local mode masks cloud position')
+  await card.locator('.cover').click()
+  const slider = page.getByRole('slider'),
+    images = page.locator('.sheets img')
+  assert.equal(await slider.inputValue(), '1')
+  const stage = await page.locator('.stage').elementHandle()
+  await page.waitForFunction(() =>
+    [3, 4].every((n) =>
+      window.decoded.some(
+        (img) => new URL(img.src).pathname.endsWith('/pages/' + n) && img.fetchPriority === 'low',
+      ),
+    ),
+  )
+  await slider.fill('3')
+  const spread = () => images.evaluateAll((imgs) => imgs.map((img) => img.alt))
+  assert.deepEqual(await spread(), ['Page 1', 'Page 2'])
+  // A newer request wins even if the older decode finishes afterwards.
+  await slider.fill('5')
+  await page.getByAltText('Page 5', { exact: true }).waitFor()
+  await page.evaluate(() => window.releaseDecode())
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  )
+  assert.deepEqual(await spread(), ['Page 5', 'Page 6'])
+  assert.ok(await stage.evaluate((el) => el === document.querySelector('.stage')))
+  assert.ok(await images.evaluateAll((imgs) => imgs.every((img) => img.decoding === 'sync')))
+  assert.ok(await page.evaluate(() => window.decoded.every((img) => img.hasAttribute('src'))))
+  assert.equal(
+    await page.evaluate(
+      () => window.decoded.filter((img) => new URL(img.src).pathname.endsWith('/pages/5')).length,
+    ),
+    1,
+  )
+  await settingsButton(page).click()
+  assert.ok(await toggle.isChecked())
+  await page.getByRole('button', { name: 'Mark as read' }).click()
+  await page.getByRole('button', { name: 'Mark as unread' }).click()
+  await page.getByRole('button', { name: 'Mark as read' }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.reader-head a').click()
+  await bar.waitFor()
+  assert.equal(await bar.getAttribute('value'), '5')
+  await page.reload()
+  await card.locator('.cover').click()
+  assert.equal(await slider.inputValue(), '5')
+  await page.goto(defaults)
+  await page.getByRole('button', { name: 'Clear local progress (1)' }).click()
+  assert.ok(await page.getByRole('button', { name: 'Clear local progress (0)' }).isDisabled())
+  await page.goto(origin + '/read/a')
+  assert.equal(await slider.inputValue(), '1')
+  assert.deepEqual(cloud, [])
+  await settingsButton(page).click()
+  // Switching modes remounts the session (including the checkbox).
+  await toggle.click()
+  await page.waitForFunction(() => document.querySelector('input[type=range]')?.value === '8')
+  assert.deepEqual(cloud, ['POST /archives/a/open'])
+})
+
 test('Reader isolates archive overrides; explicit defaults survive CAS contention and restore on another archive', async (t) => {
   const { origin, page } = await setup(t, { width: 1000, height: 800 })
-  let prefs = { ...emptyPrefs, reader_settings: { preload_pages: 4 } }
+  let prefs = { ...emptyPrefs }
   const calls = []
   async function fixture(route) {
     const req = route.request()
@@ -1674,14 +2133,22 @@ test('Reader isolates archive overrides; explicit defaults survive CAS contentio
   await open(page, 'a')
   const preload = page.getByLabel(zhCN['reader.preload'])
   assert.equal(await preload.inputValue(), '4')
-  assert.deepEqual(
-    await preload.locator('option').evaluateAll((opts) => opts.map((o) => Number(o.value))),
-    [0, 1, 2, 3, 4, 5, 8, 12, 20],
-  )
+  assert.equal(await preload.getAttribute('type'), 'number')
+  const preloadWrites = []
+  page.on('request', (req) => {
+    if (req.url().endsWith('/reader-settings') && req.method() === 'PUT')
+      preloadWrites.push(req.postDataJSON().settings.preload_pages)
+  })
+  await preload.fill('25')
+  await page.getByRole('alert').filter({ hasText: zhCN['reader.preload.invalid'] }).waitFor()
+  await preload.fill('')
+  await preload.blur()
+  assert.equal(await preload.inputValue(), '4')
+  assert.deepEqual(preloadWrites, [])
   const offSaved = page.waitForResponse(
     (r) => r.url().endsWith('/reader-settings') && r.request().method() === 'PUT' && r.ok(),
   )
-  await preload.selectOption({ label: zhCN['reader.preload.off'] })
+  await preload.fill('0')
   await offSaved
 
   // Start a fresh document so requests from the original lookahead cannot mask the off setting.
@@ -1696,10 +2163,10 @@ test('Reader isolates archive overrides; explicit defaults survive CAS contentio
   assert.deepEqual(requested, new Set([1]))
   await Promise.all([
     page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/pages/6')),
-    preload.selectOption('5'),
+    preload.fill('6'),
   ])
   await page.waitForLoadState('networkidle')
-  assert.deepEqual(requested, new Set([1, 2, 3, 4, 5, 6]))
+  assert.deepEqual(requested, new Set([1, 2, 3, 4, 5, 6, 7]))
   const mode = page.getByLabel(zhCN['reader.mode'])
   assert.equal(await mode.inputValue(), 'single')
   assert.ok(!calls.some((call) => call.startsWith('PUT')))
@@ -1746,7 +2213,7 @@ test('Reader isolates archive overrides; explicit defaults survive CAS contentio
     fit: 'width',
     preset: 'desktop',
     cover_offset: false,
-    preload_pages: 5,
+    preload_pages: 6,
   })
   assert.deepEqual(prefs.ui_settings, { locale: 'ja' })
 
@@ -1759,7 +2226,7 @@ test('Reader isolates archive overrides; explicit defaults survive CAS contentio
   await open(next, 'b')
   const restoredMode = next.getByLabel(ja['reader.mode'])
   assert.equal(await restoredMode.inputValue(), 'webtoon')
-  assert.equal(await next.getByLabel(ja['reader.preload']).inputValue(), '5')
+  assert.equal(await next.getByLabel(ja['reader.preload']).inputValue(), '6')
   assert.equal(await next.getByLabel(ja['reader.fit']).inputValue(), 'width')
   assert.equal(await next.getByLabel(ja['reader.preset']).inputValue(), 'desktop')
   assert.equal(await next.getByRole('button', { name: ja['reader.ltr'] }).count(), 0)
@@ -2120,7 +2587,7 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
     direction: 'ltr',
     fit: 'width',
     cover_offset: false,
-    preload_pages: 3,
+    preload_pages: 4,
   })
   await page.reload()
   await settingsButton(page).click()
@@ -3841,7 +4308,112 @@ for (const role of ['admin', 'manager']) {
   })
 }
 
-test('manager without manageable libraries does not request cache stats', async (t) => {
+for (const role of ['admin', 'manager']) {
+  test(`Missing Galleries filters, confirms and deletes within ${role} scope`, async (t) => {
+    const { origin, page } = await maintenanceFixture(t, role, maintenanceLibraries.slice(0, 2))
+    const admin = role === 'admin'
+    let items = Array.from({ length: 52 }, (_, i) => ({
+      id: `missing-${i}`,
+      title: `Volume ${i}`,
+      library_id: i === 2 ? 'read' : 'lib',
+      library_name: i === 2 ? 'Read only' : 'Main shelf',
+      last_path: `/shelf/${i < 2 ? 'old-folder' : 'other'}/${'long'.repeat(35)}.cbz`,
+      page_count: 12,
+      label_count: 2,
+      updated_at: '2026-01-01T12:00:00Z',
+    }))
+    const reads = [],
+      writes = []
+    await page.route('**/api/v1/archives/missing**', (route) => {
+      const req = route.request(),
+        url = new URL(req.url())
+      if (req.method() === 'GET') {
+        const { library_id, q = '', offset, limit } = Object.fromEntries(url.searchParams)
+        reads.push({ library_id, q })
+        const rows = items.filter(
+          (item) =>
+            (!library_id || item.library_id === library_id) &&
+            (item.title.includes(q) || item.last_path.includes(q)),
+        )
+        return route.fulfill({
+          json: { items: rows.slice(+offset, +offset + +limit), total: rows.length },
+        })
+      }
+      const body = req.postDataJSON(),
+        before = items.length
+      writes.push([url.pathname, body])
+      items = body.archive_ids
+        ? items.filter((item) => !body.archive_ids.includes(item.id))
+        : items.filter((item) => body.library_id && item.library_id !== body.library_id)
+      return route.fulfill({ json: { deleted: before - items.length } })
+    })
+    await page.goto(origin + '/settings?tab=general')
+    const button = (name) => page.getByRole('button', { name, exact: true })
+    await button('Missing Galleries').click()
+    const scope = page.getByLabel('Library scope'),
+      search = page.getByLabel('Search by title or last path')
+    const row = page.locator('.missing-row')
+    await row.first().waitFor()
+    assert.deepEqual(
+      await scope.locator('option').allTextContents(),
+      admin ? ['All libraries', 'Read only', 'Main shelf'] : ['Main shelf'],
+    )
+    assert.equal(await scope.inputValue(), admin ? '' : 'lib')
+    assert.equal(await row.count(), 50)
+    assert.equal(await row.filter({ hasText: 'Read only' }).count(), admin ? 1 : 0)
+    await checkResponsiveLayout(page)
+    await button('Next page').click()
+    await page.getByText('Volume 51', { exact: true }).waitFor()
+    await button('Previous page').click()
+    await page.getByText('Volume 0', { exact: true }).waitFor()
+    if (admin) await scope.selectOption('lib')
+    await search.fill('old-folder')
+    await page.getByText('2 missing', { exact: true }).waitFor()
+    assert.deepEqual(reads.at(-1), { library_id: 'lib', q: 'old-folder' })
+    assert.ok(await button('Delete selected (0)').isDisabled())
+    await button('Select page').click()
+    assert.equal(await row.locator('input:checked').count(), 2)
+    await button('Clear selection').click()
+    await row.nth(0).getByRole('checkbox').check()
+    await row.nth(1).getByRole('checkbox').check()
+    const dialog = page.getByRole('dialog')
+    await button('Delete selected (2)').click()
+    await dialog.getByText(/metadata, tags and reading progress/).waitFor()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    assert.deepEqual(writes, [])
+    await button('Delete selected (2)').click()
+    await dialog.getByRole('button', { name: 'Confirm' }).click()
+    await page.getByText('Missing galleries deleted: 2.').waitFor()
+    assert.deepEqual(writes, [
+      ['/api/v1/archives/missing/delete', { archive_ids: ['missing-0', 'missing-1'] }],
+    ])
+    assert.ok(await button('Delete selected (0)').isDisabled())
+    if (admin) await scope.selectOption('')
+    await search.fill('Volume 10')
+    await page.getByText('1 missing', { exact: true }).waitFor()
+    await button('Clear all missing').click()
+    await dialog
+      .getByText(
+        admin
+          ? /All libraries, regardless of the search filter/
+          : /Main shelf, regardless of the search filter/,
+      )
+      .waitFor()
+    assert.equal(writes.length, 1)
+    await dialog.getByRole('button', { name: 'Confirm' }).click()
+    await page.getByText(`Missing galleries deleted: ${admin ? 50 : 49}.`).waitFor()
+    assert.deepEqual(writes[1], [
+      '/api/v1/archives/missing/clear',
+      admin ? {} : { library_id: 'lib' },
+    ])
+    assert.ok(await button('Clear all missing').isDisabled())
+    await search.fill('')
+    await page.getByText(/restored automatically/).waitFor()
+    if (!admin) assert.ok(reads.every((r) => r.library_id === 'lib'))
+  })
+}
+
+test('manager without manageable libraries does not request missing archives or cache stats', async (t) => {
   const { origin, page, fixture } = await maintenanceFixture(
     t,
     'manager',
@@ -3849,6 +4421,9 @@ test('manager without manageable libraries does not request cache stats', async 
   )
   await page.goto(origin + '/settings?tab=thumbnails')
   await page.getByText('No libraries to manage.').waitFor()
+  await page.getByRole('button', { name: 'Missing Galleries' }).click()
+  await page.getByText('No libraries to manage.').waitFor()
+  assert.ok(!fixture.requests.includes('/archives/missing'))
   assert.ok(!fixture.requests.includes('/cache/stats'))
   assert.equal(await page.getByRole('button', { name: 'Clear cover cache' }).count(), 0)
 })
@@ -3890,7 +4465,7 @@ test('Backup & Restore shows the database summary and downloads scoped JSON atta
 for (const role of ['user', 'manager', 'admin']) {
   test(`Settings navigation and defaults for ${role}`, async (t) => {
     const { origin, page } = await setup(t, layoutViewports[0], 'en')
-    let prefs = { ...emptyPrefs, reader_settings: { fit: 'original', preload_pages: 7 } }
+    let prefs = { ...emptyPrefs, reader_settings: { fit: 'original' } }
     const adminRequests = []
     await page.route('**/api/v1/**', (route) => {
       const req = route.request(),
@@ -3920,7 +4495,7 @@ for (const role of ['user', 'manager', 'admin']) {
       tabs = ['Appearance & Language', 'Gallery Display', 'Reader Defaults']
     if (role !== 'user') {
       groups.push('Library & Maintenance')
-      tabs.push('Libraries and scans', 'Thumbnails & Cache', 'Background jobs')
+      tabs.push('Libraries and scans', 'Thumbnails & Cache', 'Missing Galleries', 'Background jobs')
     }
     if (role === 'admin') {
       groups.push('Administration')
@@ -3975,7 +4550,14 @@ for (const role of ['user', 'manager', 'admin']) {
     await nav.getByRole('button', { name: tabs[2] }).click()
     const global = page.getByRole('region', { name: 'Global Account Defaults' })
     const device = page.getByRole('region', { name: 'This Device Defaults' })
-    assert.equal(await global.getByLabel('Preload pages').inputValue(), '7')
+    const preload = global.getByRole('spinbutton', { name: 'Preload pages' })
+    assert.equal(await preload.inputValue(), '4')
+    await preload.fill('-1')
+    await global.getByRole('alert').waitFor()
+    await global.getByRole('button', { name: 'Save as global defaults' }).click()
+    await global.getByText('Defaults synced').waitFor()
+    assert.equal(prefs.reader_settings.preload_pages, 4)
+    await preload.fill('6')
     assert.equal(await global.getByLabel('Page scaling').inputValue(), 'original')
     await checkResponsiveLayout(page)
     await global.getByLabel('Reading mode').selectOption('double')
@@ -3992,6 +4574,7 @@ for (const role of ['user', 'manager', 'admin']) {
     assert.equal(JSON.parse(decodeURIComponent(cookie.value)).webtoon_width, '800px')
     await page.reload()
     assert.equal(await global.getByLabel('Reading mode').inputValue(), 'double')
+    assert.equal(await preload.inputValue(), '6')
     assert.equal(await device.getByLabel('Reading mode').inputValue(), 'webtoon')
     await device.getByRole('button', { name: 'Clear device defaults' }).click()
     assert.equal(await device.getByLabel('Reading mode').inputValue(), 'double')

@@ -94,6 +94,7 @@ func (a *API) library(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	a.Watcher.Reload()
 	respond(w, 201, map[string]any{"id": id, "auto_timestamp_new_archives": autoTimestamp})
 	return nil
 }
