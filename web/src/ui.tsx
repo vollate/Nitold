@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { backdropClick } from './backdrop'
 import { Link } from 'react-router-dom'
 import { formatApiError, useI18n } from './i18n'
+import { X } from './ui/Icons'
 
 export function Dialog({
   title,
@@ -14,11 +15,17 @@ export function Dialog({
   busy?: boolean
   children: ReactNode
 }) {
+  const { t } = useI18n()
   const heading = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const d = dialog.current!
     d.showModal()
+    // Keep keyboard entry in the form rather than on the new header button.
+    if (document.activeElement?.matches('.dialog-close'))
+      d.querySelector<HTMLElement>(
+        ':scope > form :is(input:not([type="hidden"]), select, textarea):enabled',
+      )?.focus()
     return () => d.close()
   }, [])
   return (
@@ -34,7 +41,19 @@ export function Dialog({
         else close()
       }}
     >
-      <h2 id={heading}>{title}</h2>
+      <div className="dialog-header flex min-w-0 items-center justify-between gap-2 wrap-anywhere">
+        <h2 id={heading}>{title}</h2>
+        <button
+          type="button"
+          className="icon-btn dialog-close"
+          title={t('common.close')}
+          aria-label={t('common.close')}
+          disabled={busy}
+          onClick={close}
+        >
+          <X />
+        </button>
+      </div>
       {children}
     </dialog>
   )

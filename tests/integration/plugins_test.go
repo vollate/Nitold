@@ -53,6 +53,19 @@ func TestPlugins(t *testing.T) {
 	if len(items["dev_items"].([]any)) != 1 {
 		t.Fatal(items)
 	}
+	// Freshly seeded packages must compare equal in the admin inventory.
+	installed := map[string]any{}
+	for _, item := range items["items"].([]any) {
+		p := item.(obj)
+		installed[p["plugin_key"].(string)] = p["package_sha256"]
+	}
+	for _, item := range items["builtin_items"].([]any) {
+		b := item.(obj)
+		id := b["manifest"].(obj)["id"].(string)
+		if b["package_sha256"] == nil || b["package_sha256"] != installed[id] {
+			t.Fatalf("built-in hash mismatch for %s", id)
+		}
+	}
 	pkg := h.post("admin/plugins", 201, obj{"dev_dir_name": "title-tagger"}, boss)
 	cfgID := h.post("admin/plugin-configs", 201, obj{"plugin_id": pkg["id"], "library_id": lib, "name": "Offline", "enabled": true, "grants": pkg["manifest"].(obj)["capabilities"]}, boss)["id"].(string)
 	configPath := "admin/plugin-configs/" + cfgID
@@ -81,7 +94,7 @@ func TestPlugins(t *testing.T) {
 	assertFields(t, run, obj{"apply_status": "preview", "status": "succeeded", "dry_run": true})
 	before := h.get("archives/"+id, mgr)
 	assertFields(t, before, obj{"title": name})
-	firstLabel(t, before, ":untag")
+	assertUntagged(t, before)
 	runPath := "plugins/runs/" + run["id"].(string)
 	h.post(runPath+"/apply", 403, nil, reader)
 	applied := h.post(runPath+"/apply", 200, nil, mgr)
@@ -90,7 +103,7 @@ func TestPlugins(t *testing.T) {
 		t.Fatal("missing audit id")
 	}
 	after := h.get("archives/"+id, mgr)
-	assertFields(t, after, obj{"title": "New Title"})
+	assertFields(t, after, obj{"title": "New Title", "is_untagged": false})
 	keys := map[string]bool{}
 	for _, label := range after["labels"].([]any) {
 		keys[label.(obj)["normalized_key"].(string)] = true
@@ -100,10 +113,8 @@ func TestPlugins(t *testing.T) {
 			t.Fatalf("missing %s in %v", key, keys)
 		}
 	}
-	for _, label := range after["labels"].([]any) {
-		if label.(obj)["normalized_key"] == ":untag" {
-			t.Fatal("system label retained")
-		}
+	if keys[":untag"] {
+		t.Fatal("system label retained")
 	}
 	var audit bool
 	check(t, app.Pool.QueryRow(t.Context(), `select exists(select from qi.audit_events where action='plugin.apply' and object_id=$1 and actor_user_id=$2)`, id, mgrID).Scan(&audit))

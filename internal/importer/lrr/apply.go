@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -70,19 +71,57 @@ type label struct {
 	N         string    `json:"n"`
 }
 
-func normalize(raw string) (label, bool) {
-	raw = strings.TrimSpace(raw)
+// Legacy LRR tags can mix Unicode with an uploader misread as Latin-1.
+// As in NeoEHentai, require strict UTF-8 yielding only printable ASCII,
+// CJK (including shared punctuation) and fullwidth/halfwidth forms.
+func uploaderName(s string) string {
+	b := make([]byte, 0, len(s))
+	for _, r := range s {
+		if r > 0xff {
+			return s
+		}
+		b = append(b, byte(r))
+	}
+	if len(b) == len(s) || !utf8.Valid(b) {
+		return s
+	}
+	name := string(b)
+	for _, r := range name {
+		if (' ' <= r && r <= '~') || (0x3000 <= r && r <= 0x303f) || r == '・' || r == 'ー' || (0xff01 <= r && r <= 0xffef) {
+			continue
+		}
+		if !unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+			return s
+		}
+	}
+	return name
+}
+
+func normalize(input string) (label, bool) {
+	raw := strings.TrimSpace(input)
 	if len(raw) > 4096 {
 		return label{}, false
 	}
-	ns, n, err := catalog.ParseLabel(raw)
+	text := raw
+	// TrimSpace would discard a final 0x85 or 0xa0. Decode before trimming
+	// or NFKC, but keep the original spelling for import_label_mappings.
+	legacy := strings.Trim(input, " \t\r\n")
+	if ns, value, ok := strings.Cut(legacy, ":"); ok && strings.EqualFold(strings.TrimSpace(ns), "uploader") {
+		if len(legacy) > 4096 {
+			return label{}, false
+		}
+		value = strings.Trim(value, " \t\r\n")
+		if repaired := uploaderName(value); repaired != value {
+			raw, text = legacy, ns+":"+repaired
+		}
+	}
+	ns, n, err := catalog.ParseLabel(text)
 	if err != nil || ns+":"+n == ":untag" {
 		return label{}, false
 	}
-	namespace, name, ok := strings.Cut(raw, ":")
+	namespace, name, ok := strings.Cut(text, ":")
 	if !ok {
-		namespace = ""
-		name = raw
+		namespace, name = "", text
 	}
 	namespace, name = strings.TrimSpace(namespace), strings.TrimSpace(name)
 	if utf8.RuneCountInString(namespace) > 128 || utf8.RuneCountInString(name) > 500 {

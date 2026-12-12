@@ -1,7 +1,7 @@
 import { type SyntheticEvent, useEffect, useId, useRef, useState } from 'react'
 import { api } from './api/client'
 import type { Label } from './api/types'
-import { labelTerm } from './browser/tagSearch'
+import { isUserLabel, labelTerm } from './browser/tagSearch'
 import { useI18n } from './i18n'
 import { editingTerm } from './filters'
 import { ErrorBox } from './ui'
@@ -45,7 +45,8 @@ export default function LabelSearch({
     const timer = window.setTimeout(async () => {
       try {
         const { items } = await api.searchLabels(prefix, libraryId, controller.signal)
-        if (!controller.signal.aborted) setResult({ prefix, libraryId, items })
+        if (!controller.signal.aborted)
+          setResult({ prefix, libraryId, items: items.filter(isUserLabel) })
       } catch (error) {
         if (!controller.signal.aborted) setResult({ prefix, libraryId, items: [], error })
       }

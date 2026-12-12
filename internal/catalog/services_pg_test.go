@@ -131,6 +131,19 @@ func TestCatalogReaderPostgres(t *testing.T) {
 	if r.Total != 1 || len(r.Items) != 1 || !r.Items[0].IsNew || r.Items[0].CanManage {
 		t.Fatal(r)
 	}
+	if !r.Items[0].IsUntagged || len(r.Items[0].Labels) != 0 {
+		t.Fatal(r.Items[0])
+	}
+	for _, q := range []string{"", "untag", ":untag"} {
+		labels, err := cs.SuggestLabels(ctx, rp, &lib, q, 10)
+		ok(err)
+		if len(labels) != 0 {
+			t.Fatalf("SuggestLabels(%q) exposed internal labels: %+v", q, labels)
+		}
+	}
+	if r := find(rp, "-untag OR :unt*", 0); r.Total != 0 {
+		t.Fatal(r)
+	}
 	id := r.Items[0].ID
 	rev := r.Items[0].ActiveRevisionID
 	if r := find(rp, "", 24); r.Total != 1 || len(r.Items) != 0 {
@@ -138,7 +151,7 @@ func TestCatalogReaderPostgres(t *testing.T) {
 	}
 	d, err := cs.GetArchive(ctx, reader, rp, id)
 	ok(err)
-	if d.Title != "夏日 Book" || d.PageCount != 2 || len(d.Pages) != 2 || len(d.Labels) != 1 || !d.Labels[0].IsSystem || d.RowVersion != 0 {
+	if d.Title != "夏日 Book" || d.PageCount != 2 || len(d.Pages) != 2 || len(d.Labels) != 0 || !d.IsUntagged || d.RowVersion != 0 {
 		t.Fatal(d)
 	}
 	path, key, format, active, err := cs.ResolveArchiveSource(ctx, rp, id, rev)
@@ -156,7 +169,7 @@ func TestCatalogReaderPostgres(t *testing.T) {
 	expect(patch(catalog.UpdateArchiveInput{RemoveLabels: []string{":UNTAG"}}), catalog.ErrSystemLabelImmutable)
 	d, err = cs.GetArchive(ctx, manager, mp, id)
 	ok(err)
-	if !d.CanManage || len(d.Labels) != 1 || d.Labels[0].NormalizedKey != "artist:alice" {
+	if !d.CanManage || d.IsUntagged || len(d.Labels) != 1 || d.Labels[0].NormalizedKey != "artist:alice" {
 		t.Fatal(d)
 	}
 	if d.Description != description || d.SourceURL == nil || *d.SourceURL != sourceURL || d.CoverPageNo == nil || *d.CoverPageNo != page {
@@ -179,9 +192,19 @@ func TestCatalogReaderPostgres(t *testing.T) {
 		t.Fatalf("mixed label/alias fragments matched: %+v", mixed)
 	}
 	ok(patch(catalog.UpdateArchiveInput{RemoveLabels: []string{"artist:a"}}))
-	if r := find(rp, "untag", 0); r.Total != 1 {
+	if r := find(rp, "untag", 0); r.Total != 1 || !r.Items[0].IsUntagged || len(r.Items[0].Labels) != 0 {
 		t.Fatal(r)
 	}
+	// Filtering on the flag must not bypass the internal :untag Gate.
+	sql(`INSERT INTO qi.label_gates(label_id) SELECT id FROM qi.labels WHERE normalized_key=':untag'`)
+	gated, err := loader.Load(ctx, reader)
+	ok(err)
+	if r := find(gated, "untag", 0); r.Total != 0 {
+		t.Fatal(r)
+	}
+	_, err = cs.GetArchive(ctx, reader, gated, id)
+	expect(err, pgx.ErrNoRows)
+	sql(`DELETE FROM qi.label_gates WHERE label_id=(SELECT id FROM qi.labels WHERE normalized_key=':untag')`)
 	ok(patch(catalog.UpdateArchiveInput{AddLabels: []string{"artist:a"}}))
 	if r := find(rp, "artist:a -untag", 0); r.Total != 1 {
 		t.Fatal(r)

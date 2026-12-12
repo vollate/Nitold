@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import ArchiveEditor, { SourceLink, type MetadataDraft } from '../archive/ArchiveEditor'
-import { Bookmarks, PersonalNote } from '../reader/PersonalTabs'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
 import type { ArchiveDetail, Label, User } from '../api/types'
-import { AddToCategory } from '../browser/MembershipPicker'
-import { tagSearchHref } from '../browser/tagSearch'
+import { ArchiveCategories } from '../browser/MembershipPicker'
+import { isUserLabel, tagSearchHref } from '../browser/tagSearch'
+import { useTagStyle } from '../browser/preferences'
 import Favorite from '../Favorite'
 import { useI18n } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
@@ -23,10 +23,9 @@ export default function Overview({ role }: Props) {
   return <ArchiveOverview key={archiveId} archiveId={archiveId} role={role} />
 }
 
-const sections = ['overview.pages', 'overview.personal', 'overview.edit'] as const
+const sections = ['overview.pages', 'overview.edit'] as const
 function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
-  const { state } = useLocation(),
-    navigate = useNavigate()
+  const { state } = useLocation()
   const [tab, setTab] = useState<(typeof sections)[number]>('overview.pages'),
     [draft, setDraft] = useState<MetadataDraft>({})
   const back = catalogBack(state?.back),
@@ -35,6 +34,7 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
   const key = ['archive', archiveId]
   const detail = useQuery({ queryKey: key, queryFn: () => api.detail(archiveId) })
   const { t, locale } = useI18n()
+  const tagStyle = useTagStyle()
   const a = detail.data,
     readPath = '/read/' + encodeURIComponent(archiveId),
     readerState = { back, queue, from: '/archives/' + encodeURIComponent(archiveId) },
@@ -42,6 +42,7 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
     update = (next: ArchiveDetail) => client.setQueryData(key, next)
   const groups = new Map<string, Label[]>()
   for (const l of a?.labels ?? []) {
+    if (!isUserLabel(l)) continue
     if (!groups.has(l.namespace)) groups.set(l.namespace, [])
     groups.get(l.namespace)!.push(l)
   }
@@ -107,13 +108,13 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
                   }
                 />
                 {a.can_manage && <RunPluginButton key={a.id} archive={a} role={role} />}
-                <AddToCategory withIcon archiveId={a.id} libraryId={a.library_id} />
                 <a className="button ghost btn-compact" href={media.download(a.id)} download>
                   <Download /> {t('drawer.download')}
                 </a>
               </div>
               <SourceLink value={a.source_url} />
               {a.description && <p className="desc">{a.description}</p>}
+              <ArchiveCategories archiveId={a.id} libraryId={a.library_id} />
               {groups.size > 0 && (
                 <div>
                   {[...groups].map(([ns, labels]) => (
@@ -122,7 +123,8 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
                       <div className="pills">
                         {labels.map((l) => (
                           <Link
-                            className="pill tag-link"
+                            className="pill tag tag-link"
+                            style={tagStyle(l)}
                             key={l.id}
                             to={tagSearchHref(l, catalogLibrary || a.library_id)}
                             title={t('browser.filter', { label: l.normalized_key })}
@@ -138,10 +140,9 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
             </div>
           </section>
           <section className="stack">
-            <nav className="tabs" aria-label={t('browser.overview')}>
-              {sections
-                .filter((s) => s !== 'overview.edit' || a.can_manage)
-                .map((s) => (
+            {a.can_manage && (
+              <nav className="tabs" aria-label={t('browser.overview')}>
+                {sections.map((s) => (
                   <button
                     key={s}
                     aria-label={t(s)}
@@ -151,22 +152,9 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
                     {t(`${s}.short`)}
                   </button>
                 ))}
-            </nav>
-            {tab === 'overview.pages' && (
-              <PageGrid a={a} back={back} queue={queue} update={update} />
+              </nav>
             )}
-            {tab === 'overview.personal' && (
-              <>
-                <Bookmarks
-                  id={a.id}
-                  rid={a.active_revision_id}
-                  page={a.current_page || 1}
-                  jump={(n) => navigate(`${readPath}?page=${n}`, { state: readerState })}
-                />
-                <PersonalNote id={a.id} />
-              </>
-            )}
-            {tab === 'overview.edit' && a.can_manage && (
+            {tab === 'overview.edit' && a.can_manage ? (
               <ArchiveEditor
                 a={a}
                 searchLibraryId={catalogLibrary || a.library_id}
@@ -174,6 +162,8 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
                 draft={draft}
                 setDraft={setDraft}
               />
+            ) : (
+              <PageGrid a={a} back={back} queue={queue} update={update} />
             )}
           </section>
         </>

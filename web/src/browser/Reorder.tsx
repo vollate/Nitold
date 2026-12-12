@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import type { Archive } from '../api/types'
 import { useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading } from '../ui'
+import { ArrowDown, ArrowUp, GripVertical } from '../ui/Icons'
 
 export function Reorder({ id, close }: { id: string; close: () => void }) {
   const { t } = useI18n(),
@@ -47,47 +48,65 @@ export function Reorder({ id, close }: { id: string; close: () => void }) {
       ) : source.isPending ? (
         <Loading />
       ) : (
-        <fieldset disabled={save.isPending}>
+        <div className="reorder-body stack">
           <ol className="order-list">
             {rows.map((a, i) => (
               <li
                 key={a.id}
-                draggable
+                draggable={!save.isPending}
                 onDragStart={() => setDrag(a.id)}
-                onDragOver={(e) => e.preventDefault()}
+                onDragEnd={() => setDrag(undefined)}
+                onDragOver={(e) => {
+                  if (drag && !save.isPending) e.preventDefault()
+                }}
                 onDrop={(e) => {
                   e.preventDefault()
+                  if (!drag || save.isPending) return
                   move(
                     rows.findIndex((x) => x.id === drag),
                     i,
                   )
                 }}
               >
+                <GripVertical size={16} className="drag-handle" />
                 <span>{a.title}</span>
                 <button
+                  type="button"
+                  className="icon-btn"
                   aria-label={t('gallery.up', { title: a.title })}
-                  disabled={!i}
+                  disabled={save.isPending || i === 0}
                   onClick={() => move(i, i - 1)}
                 >
-                  ↑
+                  <ArrowUp size={15} />
                 </button>
                 <button
+                  type="button"
+                  className="icon-btn"
                   aria-label={t('gallery.down', { title: a.title })}
-                  disabled={i === rows.length - 1}
+                  disabled={save.isPending || i === rows.length - 1}
                   onClick={() => move(i, i + 1)}
                 >
-                  ↓
+                  <ArrowDown size={15} />
                 </button>
               </li>
             ))}
           </ol>
           {oversized && <p>{t('gallery.orderLimit')}</p>}
-          <button disabled={!suffix.length || oversized} onClick={() => save.mutate()}>
-            {t('common.save')}
-          </button>
-          <button onClick={close}>{t('common.cancel')}</button>
           {save.error && <ErrorBox error={save.error} />}
-        </fieldset>
+          <div className="actions dialog-actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={save.isPending || !suffix.length || oversized}
+              onClick={() => save.mutate()}
+            >
+              {t('common.save')}
+            </button>
+            <button type="button" disabled={save.isPending} onClick={close}>
+              {t('common.cancel')}
+            </button>
+          </div>
+        </div>
       )}
     </Dialog>
   )

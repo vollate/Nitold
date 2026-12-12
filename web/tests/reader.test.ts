@@ -2,11 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter } from 'react-router-dom'
+import { createMemoryRouter, MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createServer } from 'vite'
 import { spread, lookahead, readerPreset } from '../src/reader/pages.ts'
 import { ProgressWriter } from '../src/reader/sync.ts'
+import { inQueueNext, inQueuePrev } from '../src/reader/nextArchive.ts'
 test('oversized pages always use streaming originals', () => {
   assert.equal(readerPreset('desktop', { original_only: true }), 'original')
   assert.equal(readerPreset('desktop', {}), 'desktop')
@@ -30,7 +31,7 @@ test('reader starts with both bars visible and only the header offers fullscreen
     optimizeDeps: { noDiscovery: true },
   })
   t.after(() => vite.close())
-  const { Viewport } = await vite.ssrLoadModule('/src/reader/Reader.tsx')
+  const { Viewport, navigateArchive } = await vite.ssrLoadModule('/src/reader/Reader.tsx')
   const { default: Drawer } = await vite.ssrLoadModule('/src/reader/Drawer.tsx')
   const { I18nProvider } = await vite.ssrLoadModule('/src/i18n/index.tsx')
   const a = {
@@ -42,12 +43,16 @@ test('reader starts with both bars visible and only the header offers fullscreen
     page_count: 4,
     pages: [],
   }
-  const render = (child: ReturnType<typeof h>) =>
+  const render = (child: ReturnType<typeof h>, state?: unknown) =>
     renderToStaticMarkup(
       h(
         QueryClientProvider,
         { client: new QueryClient() },
-        h(MemoryRouter, null, h(I18nProvider, null, child)),
+        h(
+          MemoryRouter,
+          { initialEntries: [{ pathname: '/read/a', state }] },
+          h(I18nProvider, null, child),
+        ),
       ),
     )
   const html = render(
@@ -60,13 +65,91 @@ test('reader starts with both bars visible and only the header offers fullscreen
   assert.match(html, /data-bars-visible="true"/)
   assert.doesNotMatch(html, /data-immersive|chrome-toggle|\binert=/)
   const header = html.match(/<header.*?<\/header>/s)![0]
-  assert.equal(header.match(/icon-btn/g)?.length, 6)
+  assert.equal(header.match(/icon-btn/g)?.length, 7)
+  assert.match(header, /href="\/media\/v1\/archives\/a\/download" download=""/)
   assert.match(header, /aria-keyshortcuts="Shift\+F" aria-pressed="false"/)
   assert.match(header, /aria-keyshortcuts="F" aria-pressed="false"/)
   const footer = html.match(/<footer.*?<\/footer>/s)![0]
   assert.doesNotMatch(footer, /aria-keyshortcuts|fullscreen/i)
   assert.match(footer, /class="reader-nav" dir="rtl"/)
   assert.match(footer, /type="range".*3 \/ 4/s)
+
+  const back = '/?q=sky&limit=2&offset=2'
+  const items = [
+    { id: 'a', title: 'Atlas' },
+    { id: 'b', title: 'Book B' },
+    { id: 'c', title: 'Book C' },
+  ]
+  const queue = { back, items, offset: 0, nextOffset: 4, total: 3, limit: 2 }
+
+  await t.test(
+    'both directions replace the reader entry and preserve its original exit',
+    async () => {
+      for (const from of [null, '/archives/a']) {
+        const router = createMemoryRouter([{ path: '*' }], {
+          initialEntries: [back, ...(from ? [from] : []), '/read/a'],
+        })
+        const exit = { back, from }
+        await navigateArchive(router.navigate, inQueueNext(queue, 'a'), exit)
+        assert.equal(router.state.historyAction, 'REPLACE')
+        assert.equal(router.state.location.pathname, '/read/b')
+        await navigateArchive(router.navigate, inQueueNext(queue, 'b'), exit)
+        assert.equal(router.state.location.pathname, '/read/c')
+        assert.deepEqual(router.state.location.state, { ...exit, queue })
+        await navigateArchive(router.navigate, inQueuePrev(queue, 'c'), exit)
+        assert.equal(router.state.historyAction, 'REPLACE')
+        assert.equal(router.state.location.pathname, '/read/b')
+        assert.equal(router.state.location.search, '')
+        assert.deepEqual(router.state.location.state, { ...exit, queue, startAt: 'end' })
+        await router.navigate(-1)
+        const { pathname, search } = router.state.location
+        assert.equal(pathname + search, from ?? back)
+        router.dispose()
+      }
+    },
+  )
+
+  await t.test(
+    'first page exposes the previous work and reverse entry opens the final spread',
+    () => {
+      const reader = (id: string, mode: string, state: object) =>
+        render(
+          h(Viewport, {
+            initial: {
+              a: { ...a, id },
+              open: { ...initial, current_page: 1 },
+              archivePrefs: { settings: { mode, cover_offset: false }, row_version: 0 },
+            },
+            preferences: {},
+          }),
+          { back, queue, ...state },
+        )
+      const first = reader('b', 'single', { from: '/archives/a' })
+      assert.match(first, /href="\/archives\/a"/)
+      assert.match(first, /class="zone right" aria-label=/) // RTL previous zone is enabled
+      assert.match(
+        first,
+        /class="icon-btn" data-work-step="prev" aria-label="[^"]*Atlas[^"]*" title="[^"]*Atlas/,
+      )
+      const end = reader('a', 'double', { startAt: 'end' })
+      assert.match(end, /type="range"[^>]*value="4"/)
+      assert.match(end, /3–4 \/ 4/)
+      assert.match(end, /class="icon-btn" data-work-step="next"[^>]*aria-label="[^"]*Book B/)
+      assert.match(end, /href="\/\?q=sky&amp;limit=2&amp;offset=2"/)
+      const strip = reader('a', 'webtoon', { startAt: 'end' })
+      assert.match(strip, /4 \/ 4/)
+    },
+  )
+
+  await t.test('drawer omits language controls and only managers can remove tags', () => {
+    for (const can_manage of [false, true]) {
+      const drawer = render(h(Drawer, { a: { ...a, can_manage }, back: '/', draft: {} }))
+      assert.match(drawer, /<aside role="dialog" aria-modal="false" class="drawer"/)
+      assert.doesNotMatch(drawer, /locale-switcher|locale-control|<nav|download/)
+      assert.equal(drawer.includes('aria-label="Run plugin"'), can_manage)
+      assert.equal(drawer.includes('class="pill-remove"'), can_manage)
+    }
+  })
 
   await t.test('drawer tag links use the catalog library or fall back to the work', () => {
     const drawer = (back: string) => render(h(Drawer, { a, back, draft: {} }))

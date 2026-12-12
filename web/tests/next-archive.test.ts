@@ -4,8 +4,10 @@ import type { Archive, Search } from '../src/api/types.ts'
 import {
   catalogQueue,
   inQueueNext,
+  inQueuePrev,
   parseCatalogParams,
   resolveNextArchive,
+  resolvePrevArchive,
   withCatalogOffset,
 } from '../src/reader/nextArchive.ts'
 
@@ -95,6 +97,8 @@ test('catalog queue rejects malformed history state', () => {
       { items: [{ ...a, title: 3 }] },
       { items: [{ ...a, id: ' ' }] },
       { offset: -1 },
+      { nextOffset: 0 },
+      { nextOffset: '4' },
       { limit: -2 },
       { limit: 0 },
       { total: -1 },
@@ -113,6 +117,11 @@ test('same-page and end-of-list decisions make no requests', async () => {
   assert.equal(inQueueNext(null, 'a'), null)
   assert.deepEqual(await resolveNextArchive({ ...opts, currentId: 'a' }), target)
   assert.equal(await resolveNextArchive({ ...opts, queue: { ...queue, total: 2 } }), null)
+  assert.deepEqual(inQueuePrev(queue, 'b'), { prev: a, queue, back })
+  assert.equal(inQueuePrev(queue, 'missing'), null)
+  assert.equal(inQueuePrev(null, 'b'), null)
+  assert.deepEqual(await resolvePrevArchive(opts), { prev: a, queue, back })
+  assert.equal(await resolvePrevArchive({ ...opts, currentId: 'a' }), null)
 })
 
 test('boundary uses the queue URL, skips stale duplicates, and carries the new page', async () => {
@@ -130,13 +139,18 @@ test('boundary uses the queue URL, skips stale duplicates, and carries the new p
       return result([a, c], 3)
     },
   })
-  const nextBack = withCatalogOffset(back, 2, 2)
   assert.equal(calls, 1)
   assert.deepEqual(target, {
     next: c,
-    back: nextBack,
-    queue: { back: nextBack, items: [c], limit: 2, offset: 2, total: 3 },
+    back,
+    queue: { ...queue, items: [a, b, c], nextOffset: 4, total: 3 },
   })
+  const reverse = await resolvePrevArchive({
+    ...opts,
+    currentId: 'c',
+    queue: catalogQueue(target.queue),
+  })
+  assert.deepEqual(reverse?.prev, b)
   assert.equal(
     await resolveNextArchive({ ...opts, fetchCategoryArchives: async () => result([a, b], 4) }),
     null,
@@ -180,6 +194,68 @@ test('fallback at a page boundary only fetches one more page', async () => {
     },
   })
   assert.deepEqual(offsets, [0, 2])
-  assert.deepEqual(target?.queue.items, [c])
-  assert.equal(target?.queue.offset, 2)
+  assert.deepEqual(target?.queue.items, [a, b, c])
+  assert.equal(target?.queue.offset, 0)
+  assert.equal(target?.queue.nextOffset, 4)
+})
+
+test('previous category page is prepended; turning back across it needs no network', async () => {
+  const origin = withCatalogOffset(back, 2, 2)
+  const signal = new AbortController().signal
+  const target = await resolvePrevArchive({
+    ...opts,
+    currentId: 'c',
+    back: origin,
+    queue: { ...queue, back: origin, items: [c], offset: 2, total: 3 },
+    signal,
+    fetchCategoryArchives: async (id, params, s) => {
+      assert.equal(id, 'shelf')
+      assert.deepEqual(params, { offset: 0, limit: 2 })
+      assert.equal(s, signal)
+      return result([a, b], 3)
+    },
+  })
+  assert.deepEqual(target, {
+    prev: b,
+    back: origin,
+    queue: { ...queue, back: origin, items: [a, b, c], nextOffset: 4, total: 3 },
+  })
+  const cached = { ...opts, back: origin, queue: catalogQueue(target.queue) }
+  assert.deepEqual((await resolveNextArchive(cached))?.next, c)
+  assert.deepEqual((await resolvePrevArchive(cached))?.prev, a)
+  assert.equal(await resolvePrevArchive({ ...cached, currentId: 'a' }), null)
+  assert.equal(await resolveNextArchive({ ...cached, currentId: 'c' }), null)
+})
+
+test('search fallback keeps both page cursors after overlapping rows and direction changes', async () => {
+  const origin = '/?q=sky&sort=title&order=asc&limit=2&offset=4'
+  const d = { id: 'd', title: 'D' },
+    e = { id: 'e', title: 'E' }
+  const offsets: number[] = []
+  const lookup = {
+    ...opts,
+    back: origin,
+    fetchArchives: async (params: Search) => {
+      assert.equal(params.q, 'sky')
+      assert.equal(params.order, 'asc')
+      assert.equal(params.sort, 'title')
+      assert.equal(params.limit, 2)
+      offsets.push(params.offset!)
+      return result([[a, b], [b, c], [c, d], [e]][params.offset! / 2], 7)
+    },
+  }
+  const prev = await resolvePrevArchive({ ...lookup, currentId: 'c', queue: null })
+  assert.deepEqual(prev?.prev, b)
+  assert.deepEqual(offsets, [4, 2])
+  const first = await resolvePrevArchive({ ...lookup, queue: catalogQueue(prev?.queue) })
+  assert.deepEqual(first?.prev, a)
+  const last = await resolveNextArchive({
+    ...lookup,
+    currentId: 'd',
+    queue: catalogQueue(first?.queue),
+  })
+  assert.deepEqual(last?.next, e)
+  assert.deepEqual(offsets, [4, 2, 0, 6])
+  assert.deepEqual(last?.queue.items, [a, b, c, d, e])
+  assert.equal(last?.back, origin)
 })

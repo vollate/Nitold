@@ -88,7 +88,7 @@ export default function Browser({
     })
   }
   function clearFilters() {
-    clear()
+    exitSelection()
     setJumpInput('')
     setText('')
     setParams((prev) => {
@@ -186,26 +186,29 @@ export default function Browser({
     setParams(p, { replace: true })
   }, [books.data, page, end, params, limit, setParams])
   const [selected, setSelected] = useState<Selection>(new Map()),
-    [multi, setMulti] = useState(false),
+    [selecting, setSelecting] = useState(false),
     [tooMany, setTooMany] = useState(false),
     anchor = useRef('')
-  const selecting = multi || selected.size > 0
   const scope = selectionScope(catalog, q)
   const [previousScope, setPreviousScope] = useState(scope)
   if (previousScope !== scope) {
     setPreviousScope(scope)
-    clear()
+    exitSelection()
   }
   function select(rows: Archive[], toggle = false) {
     const next = selectItems(selected, rows, toggle)
-    setTooMany(next.size > 200)
-    if (next.size <= 200) setSelected(next)
+    setSelecting(true)
+    setTooMany(!next)
+    if (next) setSelected(next)
   }
-  function clear() {
+  function clearSelection() {
     setSelected(new Map())
-    setMulti(false)
     setTooMany(false)
     anchor.current = ''
+  }
+  function exitSelection() {
+    clearSelection()
+    setSelecting(false)
   }
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -215,8 +218,8 @@ export default function Browser({
         document.querySelector('dialog[open],:popover-open')
       )
         return
-      if (e.key === 'Escape') {
-        clear()
+      if (e.key === 'Escape' && selecting) {
+        exitSelection()
         return
       }
       if (
@@ -237,7 +240,7 @@ export default function Browser({
     return () => window.removeEventListener('keydown', handler)
   })
   return (
-    <main className={'shell' + (selected.size ? ' with-selection' : '')}>
+    <main className="shell">
       <div className="catalog-layout">
         <CategoriesSidebar
           libraryId={library_id}
@@ -331,6 +334,31 @@ export default function Browser({
                 }
               </code>
             </div>
+            <DisplayPanel
+              settings={settings}
+              change={change}
+              limit={limit}
+              resize={(n) => update('limit', String(n))}
+            />
+          </section>
+          {selecting ? (
+            <BatchBar
+              userId={userId}
+              selected={selected}
+              visibleIds={new Set(items.map((a) => a.id))}
+              category={category}
+              clear={clearSelection}
+              exit={exitSelection}
+              remove={(id) => {
+                const next = new Map(selected)
+                next.delete(id)
+                setSelected(next)
+                setTooMany(false)
+              }}
+              all={() => select(items)}
+              invert={() => select(items, true)}
+            />
+          ) : (
             <div className="utility-row">
               <span className="result-count">
                 {books.data ? t('browser.count', { count: count.toLocaleString(locale) }) : '···'}
@@ -359,27 +387,13 @@ export default function Browser({
                 {order === 'desc' ? '↓' : '↑'}
               </button>
               <DisplayControls settings={settings} change={change}>
-                <button
-                  aria-pressed={selecting}
-                  onClick={() => (selecting ? clear() : setMulti(true))}
-                >
-                  {t('gallery.multi')}
-                </button>
-                {multi && !selected.size && (
-                  <button onClick={() => select(items)}>{t('gallery.all')}</button>
-                )}
+                <button onClick={() => setSelecting(true)}>{t('gallery.multi')}</button>
                 {categoryOnly && category && (
                   <button onClick={() => setOrdering(true)}>{t('gallery.order')}</button>
                 )}
               </DisplayControls>
             </div>
-            <DisplayPanel
-              settings={settings}
-              change={change}
-              limit={limit}
-              resize={(n) => update('limit', String(n))}
-            />
-          </section>
+          )}
           {creating && (
             <CreateCategory
               role={role}
@@ -450,23 +464,6 @@ export default function Browser({
             </div>
           )}
           {count > 0 && end > 1 && <Pager position="bottom" {...pager} />}
-          {selected.size > 0 && (
-            <BatchBar
-              userId={userId}
-              selected={selected}
-              visibleIds={new Set(items.map((a) => a.id))}
-              category={category}
-              clear={clear}
-              remove={(id) => {
-                const next = new Map(selected)
-                next.delete(id)
-                setSelected(next)
-                setTooMany(false)
-              }}
-              all={() => select(items)}
-              invert={() => select(items, true)}
-            />
-          )}
         </div>
       </div>
     </main>

@@ -41,7 +41,7 @@ export function CreateCategory({
     <Dialog title={t('categories.new')} close={close} busy={create.isPending}>
       <form
         {...fieldMessages}
-        className="stack"
+        className="category-form stack"
         onSubmit={(e) => {
           e.preventDefault()
           const data = new FormData(e.currentTarget)
@@ -55,6 +55,10 @@ export function CreateCategory({
         }}
       >
         <label>
+          {t('common.name')}
+          <input required maxLength={300} name="name" />
+        </label>
+        <label>
           {t('categories.library')}
           <select required value={lib} onChange={(e) => setLib(e.target.value)}>
             <option value="">{t('categories.chooseLibrary')}</option>
@@ -66,10 +70,6 @@ export function CreateCategory({
           </select>
         </label>
         {libs.error && <ErrorBox error={libs.error} retry={libs.refetch} />}
-        <label>
-          {t('common.name')}
-          <input required maxLength={300} name="name" />
-        </label>
         <label>
           {t('categories.visibility')}
           <select key={lib} name="scope">
@@ -102,9 +102,6 @@ export function CreateCategory({
         <div className="actions">
           <button className="primary" disabled={create.isPending}>
             {t('common.create')}
-          </button>
-          <button type="button" disabled={create.isPending} onClick={close}>
-            {t('common.close')}
           </button>
         </div>
       </form>
@@ -145,58 +142,70 @@ function EditCategory({
     <Dialog title={t('categories.edit', { name: c.name })} close={close} busy={busy}>
       <form
         {...fieldMessages}
+        className="category-form stack"
         onSubmit={(e) => {
           e.preventDefault()
-          if (!confirming) update.mutate()
+          if (!busy && !confirming) update.mutate()
         }}
       >
-        <fieldset className="stack" disabled={busy}>
+        <label>
+          {t('common.name')}
+          <input
+            required
+            disabled={busy}
+            maxLength={300}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        {c.kind === 'dynamic' && (
           <label>
-            {t('common.name')}
+            {t('categories.query')}
             <input
               required
-              maxLength={300}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
+              disabled={busy}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
             />
           </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
-            />
-            {t('categories.enabled')}
-          </label>
-          {c.kind === 'dynamic' && (
-            <label>
-              {t('categories.query')}
-              <input required value={query} onChange={(e) => setQuery(e.target.value)} />
-            </label>
-          )}
-          {update.error && <ErrorBox error={update.error} />}
-          {remove.error && <ErrorBox error={remove.error} />}
-          <div className="actions">
-            {!confirming && (
-              <button
-                className="primary"
-                disabled={!name.trim() || (c.kind === 'dynamic' && !query.trim())}
-              >
-                {t('common.save')}
-              </button>
-            )}
+        )}
+        <label className="check">
+          <input
+            type="checkbox"
+            disabled={busy}
+            checked={enabled}
+            onChange={(e) => setEnabled(e.target.checked)}
+          />
+          {t('categories.enabled')}
+        </label>
+        {update.error && <ErrorBox error={update.error} />}
+        {remove.error && <ErrorBox error={remove.error} />}
+        <div className="actions">
+          <button
+            type="button"
+            className="danger ghost"
+            disabled={busy}
+            onClick={() => (confirming ? remove.mutate() : setConfirming(true))}
+          >
+            {t(confirming ? 'common.confirmDelete' : 'common.delete')}
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            disabled={busy}
+            onClick={() => (confirming ? setConfirming(false) : close())}
+          >
+            {t('common.cancel')}
+          </button>
+          {!confirming && (
             <button
-              type="button"
-              className="danger"
-              onClick={() => (confirming ? remove.mutate() : setConfirming(true))}
+              className="primary"
+              disabled={busy || !name.trim() || (c.kind === 'dynamic' && !query.trim())}
             >
-              {t(confirming ? 'common.confirmDelete' : 'common.delete')}
+              {t('common.save')}
             </button>
-            <button type="button" onClick={() => (confirming ? setConfirming(false) : close())}>
-              {t('common.cancel')}
-            </button>
-          </div>
-        </fieldset>
+          )}
+        </div>
       </form>
     </Dialog>
   )

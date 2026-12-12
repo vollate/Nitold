@@ -18,6 +18,7 @@ import Plugins from '../console/Plugins'
 import System from '../console/System'
 import { GalleryDefaults } from '../browser/Controls'
 import ReaderDefaults from './ReaderDefaults'
+import TagColorsPanel from './TagColorsPanel'
 
 const groups = [
   { name: 'personal', tabs: ['general', 'display', 'reader'] },
@@ -78,7 +79,12 @@ export default function Settings({
     (user.role === 'user' ? 'general' : 'libraries')
   const panels = {
     general: <General user={user} />,
-    display: <GalleryDefaults {...display} />,
+    display: (
+      <div className="stack">
+        <GalleryDefaults {...display} />
+        <TagColorsPanel {...display} />
+      </div>
+    ),
     reader: <ReaderDefaults userId={user.id} preferences={preferences} />,
     libraries: user.role === 'admin' ? <AdminLibraries /> : <ManagerLibraries />,
     missing: <MissingGalleries isAdmin={user.role === 'admin'} />,

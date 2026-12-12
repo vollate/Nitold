@@ -1,4 +1,5 @@
 import type { Label } from '../api/types'
+import { normalizeTagColors, type TagColors } from './tagColors.ts'
 
 export const defaultPriority = [
   'artist',
@@ -21,6 +22,7 @@ export type ViewMode = (typeof viewModes)[number]
 export const defaults = {
   viewMode: 'thumbnail' as ViewMode,
   priority: defaultPriority,
+  tagColors: {} as TagColors,
   maxTags: 3,
   hideTime: true,
   perPage: 24,
@@ -52,6 +54,7 @@ export function displaySettings(raw: unknown): DisplaySettings {
   return {
     viewMode: v.viewMode && viewModes.includes(v.viewMode) ? v.viewMode : defaults.viewMode,
     priority: Array.isArray(v.priority) ? namespaceOrder(v.priority) : defaultPriority,
+    tagColors: normalizeTagColors(v.tagColors),
     maxTags:
       Number.isInteger(v.maxTags) && v.maxTags! >= 0 && v.maxTags! <= maxCardTags
         ? v.maxTags!
@@ -85,9 +88,9 @@ export function cardLabels(labels: Label[], settings: DisplaySettings) {
 
 // A single missing page is always shown as a number rather than an ellipsis.
 export function pageNumbers(current: number, end: number): (number | '…')[] {
-  if (end <= 7) return Array.from({ length: end }, (_, i) => i + 1)
-  const start = Math.max(2, Math.min(current - 1, end - 4))
-  const stop = Math.min(end - 1, Math.max(current + 1, 5))
+  if (end <= 9) return Array.from({ length: end }, (_, i) => i + 1)
+  const start = Math.max(2, Math.min(current - 2, end - 5))
+  const stop = Math.min(end - 1, Math.max(current + 2, 6))
   return [
     1,
     ...(start === 3 ? [2] : start > 2 ? ['…' as const] : []),

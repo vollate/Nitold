@@ -26,6 +26,23 @@ func TestBindLiteralAndEmptyScope(t *testing.T) {
 	}
 }
 
+func TestUntagUsesArchiveFlag(t *testing.T) {
+	for q, want := range map[string]string{
+		"untag":  "a.is_untagged",
+		":untag": "a.is_untagged",
+		"-untag": "(NOT (a.is_untagged))",
+	} {
+		ast, err := Parse(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := CompileExpr(ast.Root, 4)
+		if err != nil || f.SQL != want || len(f.Args) != 0 {
+			t.Errorf("compile %q = %+v, %v; want %s without parameters", q, f, err, want)
+		}
+	}
+}
+
 func TestParameterizedWildcardsAndCategoryCompiler(t *testing.T) {
 	a, err := Parse(`NOT artist:Ali%_\\* OR (favorite:true category:"Picks")`)
 	if err != nil {

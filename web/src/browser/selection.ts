@@ -1,5 +1,6 @@
 import type { Archive } from '../api/types'
 import type { parseCatalogParams } from '../reader/nextArchive'
+import { isUserLabel } from './tagSearch.ts'
 
 export function selectionScope(
   catalog: ReturnType<typeof parseCatalogParams>,
@@ -15,7 +16,11 @@ export type Selected = Pick<
   'id' | 'library_id' | 'can_manage' | 'labels' | 'title' | 'active_revision_id' | 'page_count'
 >
 export type Selection = Map<string, Selected>
-export function selectItems(previous: Selection, items: Selected[], toggle = false): Selection {
+export function selectItems(
+  previous: Selection,
+  items: Selected[],
+  toggle = false,
+): Selection | null {
   const next = new Map(previous)
   for (const a of items) {
     if (toggle && next.has(a.id)) next.delete(a.id)
@@ -30,7 +35,8 @@ export function selectItems(previous: Selection, items: Selected[], toggle = fal
         labels: a.labels ?? [],
       })
   }
-  return next
+  // Check the final set: inversion may remove items after adding others.
+  return next.size <= 200 ? next : null
 }
 export function range<T extends { id: string }>(page: T[], anchor: string, id: string) {
   const to = page.findIndex((x) => x.id === id),
@@ -49,9 +55,6 @@ export function byLibrary<T extends { id: string; library_id: string }>(items: T
 }
 export function commonLabels(items: Selected[]) {
   return (items[0]?.labels ?? []).filter(
-    (l) =>
-      !l.is_system &&
-      l.normalized_key !== ':untag' &&
-      items.every((a) => a.labels.some((x) => x.id === l.id)),
+    (l) => isUserLabel(l) && items.every((a) => a.labels.some((x) => x.id === l.id)),
   )
 }

@@ -1,5 +1,10 @@
 import type { Label } from '../api/types'
 
+// Older cached responses can contain the internal Gate association.
+export function isUserLabel(l: Label) {
+  return !l.is_system && l.normalized_key !== ':untag'
+}
+
 export function labelTerm(l: Label) {
   if (l.normalized_key === ':untag') return 'untag'
   const [ns, ...parts] = l.normalized_key.split(':'),

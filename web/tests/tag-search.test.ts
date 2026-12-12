@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Label } from '../src/api/types.ts'
-import { labelTerm, tagSearchHref } from '../src/browser/tagSearch.ts'
+import { isUserLabel, labelTerm, tagSearchHref } from '../src/browser/tagSearch.ts'
 
 function label(normalized_key: string): Label {
   const [namespace, ...parts] = normalized_key.split(':')
@@ -13,6 +13,18 @@ function label(normalized_key: string): Label {
     is_system: normalized_key === ':untag',
   }
 }
+
+test('cached Gate labels are hidden without dropping dates or namespaced user tags', () => {
+  const labels = [
+    label(':untag'),
+    { ...label(':untag'), is_system: false },
+    { ...label(':internal'), is_system: true },
+    label('timestamp:1'),
+    label('date_added:2'),
+    label('artist:untag'),
+  ]
+  assert.deepEqual(labels.filter(isUserLabel), labels.slice(3))
+})
 
 test('tag terms preserve namespaces, special labels and quoted names', () => {
   assert.equal(labelTerm(label(':untag')), 'untag')

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { useI18n, type MessageKey } from './i18n'
 import { Dialog, ErrorBox, useRequiredFieldMessages } from './ui'
+import { Pencil } from './ui/Icons'
 
 export default function Rename({
   value,
@@ -29,7 +30,7 @@ export default function Rename({
         setDraft(value)
       }}
     >
-      {compact ? '✎' : t('common.rename')}
+      {compact ? <Pencil size={15} /> : t('common.rename')}
     </button>
   )
   if (draft === null) return trigger
@@ -55,7 +56,9 @@ export default function Rename({
       </label>
       {rename.error && <ErrorBox error={rename.error} />}
       <div className="actions">
-        <button disabled={rename.isPending || !name || name === value}>{t('common.save')}</button>
+        <button className="primary" disabled={rename.isPending || !name || name === value}>
+          {t('common.save')}
+        </button>
         <button type="button" disabled={rename.isPending} onClick={() => setDraft(null)}>
           {t('common.cancel')}
         </button>

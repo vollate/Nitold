@@ -4,7 +4,8 @@ import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import { externalSource } from '../api/links'
 import type { ArchiveDetail, ArchivePatch } from '../api/types'
-import { tagSearchHref } from '../browser/tagSearch'
+import { isUserLabel, tagSearchHref } from '../browser/tagSearch'
+import { useTagStyle } from '../browser/preferences'
 import LabelSearch from '../LabelSearch'
 import { useI18n } from '../i18n'
 import { ErrorBox, useRequiredFieldMessages } from '../ui'
@@ -30,14 +31,17 @@ export default function ArchiveEditor({
   draft,
   setDraft,
   searchLibraryId,
+  showDescription = true,
 }: {
   a: ArchiveDetail
   searchLibraryId?: string
+  showDescription?: boolean
   update: (next: ArchiveDetail) => void
   draft: MetadataDraft
   setDraft: Dispatch<SetStateAction<MetadataDraft>>
 }) {
   const { t } = useI18n()
+  const tagStyle = useTagStyle()
   const client = useQueryClient(),
     tagId = useId(),
     fieldMessages = useRequiredFieldMessages()
@@ -47,7 +51,7 @@ export default function ArchiveEditor({
     [error, setError] = useState<unknown>()
   const title = draft.title ?? a.title,
     description = draft.description ?? (a.description || '')
-  const dirty = title !== a.title || description !== (a.description || '')
+  const dirty = title !== a.title || (showDescription && description !== (a.description || ''))
   async function patch(data: ArchivePatch) {
     if (busy || !a.can_manage) return
     setError(null)
@@ -79,8 +83,8 @@ export default function ArchiveEditor({
     <section>
       <h3>{t('drawer.tags')}</h3>
       <div className="pills">
-        {(a.labels || []).map((l) => (
-          <span key={l.id} className="pill">
+        {(a.labels ?? []).filter(isUserLabel).map((l) => (
+          <span key={l.id} className="pill tag" style={tagStyle(l)}>
             <Link
               className="tag-link"
               to={tagSearchHref(l, searchLibraryId || a.library_id)}
@@ -88,16 +92,16 @@ export default function ArchiveEditor({
             >
               {l.normalized_key}
             </Link>
-            {a.can_manage && !l.is_system && l.normalized_key !== ':untag' && (
+            {a.can_manage && (
               <button
                 type="button"
-                className="icon-btn"
+                className="pill-remove"
                 aria-label={t('drawer.removeTag', { label: l.normalized_key })}
                 title={t('drawer.removeTag', { label: l.normalized_key })}
                 disabled={busy}
                 onClick={() => patch({ remove_labels: [l.normalized_key] })}
               >
-                <X size={14} />
+                <X size={12} />
               </button>
             )}
           </span>
@@ -125,7 +129,7 @@ export default function ArchiveEditor({
             className="stack"
             onSubmit={(e) => {
               e.preventDefault()
-              void patch({ title: title.trim(), description })
+              void patch({ title: title.trim(), ...(showDescription ? { description } : {}) })
             }}
           >
             <h3>{t('drawer.edit')}</h3>
@@ -141,18 +145,20 @@ export default function ArchiveEditor({
                 }}
               />
             </label>
-            <label>
-              {t('drawer.description')}
-              <textarea
-                rows={5}
-                disabled={busy}
-                value={description}
-                onChange={(e) => {
-                  setSaved(false)
-                  setDraft({ ...draft, description: e.target.value })
-                }}
-              />
-            </label>
+            {showDescription && (
+              <label>
+                {t('drawer.description')}
+                <textarea
+                  rows={5}
+                  disabled={busy}
+                  value={description}
+                  onChange={(e) => {
+                    setSaved(false)
+                    setDraft({ ...draft, description: e.target.value })
+                  }}
+                />
+              </label>
+            )}
             {dirty && <small className="badge">{t('personal.unsavedDraft')}</small>}
             <button className="primary" disabled={busy || !title.trim() || !dirty}>
               {t('drawer.save')}

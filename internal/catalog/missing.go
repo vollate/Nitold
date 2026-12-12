@@ -62,7 +62,8 @@ func (s *Service) ListMissingArchives(ctx context.Context, p *authz.UserPolicy, 
  ), page AS (SELECT * FROM matches ORDER BY updated_at DESC,id LIMIT $3 OFFSET $4), details AS (
  SELECT a.id,a.library_id,l.name AS library_name,a.title,a.updated_at,coalesce(r.page_count,0) AS page_count,
  coalesce((SELECT object_key FROM qi.archive_locations x WHERE x.archive_id=a.id ORDER BY last_verified_at DESC NULLS LAST,is_primary DESC,id LIMIT 1),'') AS last_path,
- (SELECT count(*) FROM qi.archive_labels al WHERE al.archive_id=a.id) AS label_count FROM page a JOIN qi.libraries l ON l.id=a.library_id LEFT JOIN qi.archive_revisions r ON r.id=a.active_revision_id)
+ (SELECT count(*) FROM qi.archive_labels al JOIN qi.labels lb ON lb.id=al.label_id WHERE al.archive_id=a.id AND NOT lb.is_system) AS label_count
+ FROM page a JOIN qi.libraries l ON l.id=a.library_id LEFT JOIN qi.archive_revisions r ON r.id=a.active_revision_id)
  SELECT coalesce(jsonb_agg(details ORDER BY updated_at DESC,id),'[]'),(SELECT count(*) FROM matches) FROM details`, ids, query, limit, offset).Scan(&items, &total)
 	return items, total, err
 }

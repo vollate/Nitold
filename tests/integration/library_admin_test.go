@@ -89,6 +89,7 @@ func TestLibraryAdmin(t *testing.T) {
 	alice, aliceID := create("alice", "user")
 	mgr, mgrID := create("manager", "manager")
 	_, cbz := comics(t, t.TempDir())
+	untag := h.untagLabelID(boss)
 	seed := func(name string) libraryFixture {
 		t.Helper()
 		dir := filepath.Join(cfg.LibraryRoot, name)
@@ -111,7 +112,7 @@ func TestLibraryAdmin(t *testing.T) {
 		check(t, a.Pool.QueryRow(ctx, `SELECT a.id,r.id FROM qi.archives a JOIN qi.archive_revisions r ON r.id=a.active_revision_id
 			WHERE a.library_id=$1 AND a.status='ready' AND r.status='ready'`, lib).Scan(&arc, &rev))
 		res := "archives/" + arc
-		untag := firstLabel(t, h.get(res, boss), ":untag")["id"]
+		assertUntagged(t, h.get(res, boss))
 		// The assigned label deliberately has no explicit rule: its visibility
 		// must track the PATCHed default, independent of the seeded :untag ACLs.
 		h.mutate("PATCH", res, 200, obj{"add_labels": []string{"artist:test"}}, boss)

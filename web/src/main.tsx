@@ -16,12 +16,11 @@ import { api } from './api/client'
 import type { User } from './api/types'
 import { Brand, ErrorBox, Loading } from './ui'
 import { I18nProvider, LocaleSwitcher, useI18n } from './i18n'
-import { useBrowserPreferences } from './browser/preferences'
+import { TagColorsContext, useBrowserPreferences } from './browser/preferences'
 import { ReaderPreferences } from './reader/preferences'
 import { ThemeProvider, ThemeSwitcher } from './theme'
 import Auth from './Auth'
 import Browser from './Browser'
-import MyBookmarks from './browser/MyBookmarks'
 import './styles.css'
 
 const Reader = lazy(() => import('./reader/Reader'))
@@ -47,8 +46,7 @@ function Header({ user }: { user: User }) {
     enabled: pathname === '/',
   })
   const [err, setError] = useState<unknown>(),
-    [busy, setBusy] = useState(false),
-    [showMarks, setShowMarks] = useState(false)
+    [busy, setBusy] = useState(false)
   const params = new URLSearchParams(search)
   const name = user.name || user.login || t(`shell.role.${user.role}`)
   return (
@@ -117,14 +115,6 @@ function Header({ user }: { user: User }) {
               </Link>
               <hr />
               <button
-                onClick={(e) => {
-                  e.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()
-                  setShowMarks(true)
-                }}
-              >
-                {t('shell.myBookmarks')}
-              </button>
-              <button
                 className="ghost danger"
                 disabled={busy}
                 onClick={async () => {
@@ -145,7 +135,6 @@ function Header({ user }: { user: User }) {
           </div>
         </div>
       </header>
-      {showMarks && <MyBookmarks close={() => setShowMarks(false)} />}
       {err ? (
         <ErrorBox error={err} />
       ) : libraries.error && pathname === '/' ? (
@@ -154,9 +143,17 @@ function Header({ user }: { user: User }) {
     </>
   )
 }
-function ReaderRoute({ userId, preferences }: { userId: string; preferences: ReaderPreferences }) {
+function ReaderRoute({ user, preferences }: { user: User; preferences: ReaderPreferences }) {
   const { archiveId = '' } = useParams()
-  return <Reader key={archiveId} userId={userId} id={archiveId} preferences={preferences} />
+  return (
+    <Reader
+      key={archiveId}
+      userId={user.id}
+      role={user.role}
+      id={archiveId}
+      preferences={preferences}
+    />
+  )
 }
 function Private() {
   const me = useQuery({
@@ -200,7 +197,7 @@ function PrivateRoutes({ user }: { user: User }) {
     // Resume a save interrupted by a full navigation, even on the catalog route.
     void preferences.flush().catch(() => {})
   }, [preferences])
-  return (
+  const routes = (
     <Suspense fallback={<Loading />}>
       <Routes>
         <Route
@@ -238,12 +235,13 @@ function PrivateRoutes({ user }: { user: User }) {
         />
         <Route
           path="/read/:archiveId"
-          element={<ReaderRoute userId={user.id} preferences={preferences} />}
+          element={<ReaderRoute user={user} preferences={preferences} />}
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>
   )
+  return <TagColorsContext value={display.settings.tagColors}>{routes}</TagColorsContext>
 }
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={queries}>

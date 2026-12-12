@@ -44,6 +44,7 @@ type ArchiveSummary struct {
 	CreatedAt        time.Time    `json:"created_at"`
 	UpdatedAt        time.Time    `json:"updated_at"`
 	IsNew            bool         `json:"is_new"`
+	IsUntagged       bool         `json:"is_untagged"`
 	IsFavorite       bool         `json:"is_favorite"`
 	ReadStatus       string       `json:"read_status"`
 	CurrentPage      *int         `json:"current_page"`

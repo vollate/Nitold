@@ -197,6 +197,10 @@ function PluginRow({
     [deleting, setDeleting] = useState<PluginConfig>()
   const own = configs.filter((c) => c.plugin_id === installed?.id),
     active = own.filter((c) => c.enabled).length
+  const builtinDiffers =
+    builtin?.package_sha256 &&
+    installed?.version === builtin.manifest.version &&
+    installed.package_sha256 !== builtin.package_sha256
   const level = accessLevel(manifest.capabilities)
   const access = t(`plugin.access.${level}`)
   const scopes = [{ id: '', name: t('categories.global') }, ...libraries]
@@ -288,7 +292,11 @@ function PluginRow({
           {own.some((c) => c.enabled && c.hook_events?.includes('archive.imported')) && (
             <span className="badge">{t('plugin.autoBadge')}</span>
           )}
-          {builtin && <span className="badge">{t('plugin.builtinBadge')}</span>}
+          {builtin && (
+            <span className="badge">
+              {t(builtinDiffers ? 'plugin.builtinDiffers' : 'plugin.builtinBadge')}
+            </span>
+          )}
           {dev && <span className="badge">{t('plugin.devBadge')}</span>}
           {manifest.types.map((type) => (
             <span className="badge" key={type}>
@@ -311,6 +319,7 @@ function PluginRow({
       </summary>
       {visited && (
         <div className="plugin-row-body stack">
+          {builtinDiffers && <small>{t('plugin.resyncHint')}</small>}
           {manifest.description && (
             <small className="plugin-description" title={manifest.description}>
               {manifest.description}

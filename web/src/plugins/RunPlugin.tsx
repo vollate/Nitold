@@ -66,17 +66,36 @@ export function useRunDecision(done?: (run: PluginRun) => void) {
       const keys: string[][] = [['plugin-runs']]
       if (run.apply_status === 'applied')
         keys.push(['archive', run.archive_id], ['archives'], ['categories'], ['libraries'])
-      await Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })))
+      // The reader holds its own snapshot; refresh it alongside the active queries.
+      const refresh = Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })))
       done?.(run)
+      await refresh
     },
   })
 }
 
 type Target = Pick<Archive, 'id' | 'library_id'>
 type Props =
-  { archive: Target; role?: User['role']; batch?: never } | { batch: Target[]; archive?: never }
-// Mounted only for manageable works. Library-scoped configs must cover the entire selection.
+  | {
+      archive: Target
+      role?: User['role']
+      batch?: never
+      iconOnly?: boolean
+      onApplied?: () => void
+    }
+  | { batch: Target[]; archive?: never }
 export function RunPluginButton(props: Props) {
+  const { button, dialog } = useRunPlugin(props)
+  return (
+    <>
+      {button}
+      {dialog}
+    </>
+  )
+}
+
+// The batch trigger lives in a popover, but its dialog must be rendered outside it.
+export function useRunPlugin(props: Props) {
   const { t } = useI18n(),
     [open, setOpen] = useState(false),
     [applied, setApplied] = useState(false)
@@ -84,19 +103,25 @@ export function RunPluginButton(props: Props) {
   const configs = useQuery({
     queryKey: ['plugin-configs', library ?? 'all'],
     queryFn: () => api.pluginConfigs(library),
-    enabled: open || !!props.batch,
+    enabled: props.batch ? props.batch.length > 0 : open,
     // Refresh runtime availability and input schemas on each manual invocation.
     ...(props.archive && { staleTime: 0 }),
   })
   const targets = props.batch ?? [props.archive]
   const eligible = (configs.data?.items ?? []).filter(
-    (c) => c.enabled && (!c.library_id || targets.every((a) => a.library_id === c.library_id)),
+    (c) =>
+      c.enabled &&
+      !c.types?.includes('login') &&
+      (!c.library_id || targets.every((a) => a.library_id === c.library_id)),
   )
-  if (props.batch && !eligible.length) return null
+  if (props.batch && (!targets.length || !eligible.length)) return { button: null, dialog: null }
   const runtime = configs.data?.runtime
   const title = t('plugin.run')
+  const iconOnly = props.archive && props.iconOnly
   function close(run?: PluginRun) {
-    setApplied(run?.apply_status === 'applied')
+    const success = run?.apply_status === 'applied'
+    if (success && props.archive) props.onApplied?.()
+    setApplied(success)
     setOpen(false)
   }
   let status
@@ -126,30 +151,38 @@ export function RunPluginButton(props: Props) {
         )}
       </div>
     )
-  return (
+  const button = (
+    <button
+      type="button"
+      className={iconOnly ? 'icon-btn' : props.archive ? 'btn-compact' : undefined}
+      aria-label={title}
+      title={title}
+      onClick={() => {
+        setApplied(false)
+        setOpen(true)
+      }}
+    >
+      {props.archive ? (
+        <>
+          <Puzzle />
+          {!iconOnly && t('plugin.run.short')}
+        </>
+      ) : (
+        title
+      )}
+    </button>
+  )
+  const dialog = (
     <>
-      <button
-        type="button"
-        className={props.archive ? 'btn-compact' : undefined}
-        aria-label={title}
-        title={title}
-        onClick={() => {
-          setApplied(false)
-          setOpen(true)
-        }}
-      >
-        {props.archive ? (
-          <>
-            <Puzzle /> {t('plugin.run.short')}
-          </>
-        ) : (
-          title
-        )}
-      </button>
-      {applied && <small role="status">{t('plugin.applySuccess')}</small>}
+      {applied && (
+        <small className={iconOnly ? 'sr-only' : undefined} role="status">
+          {t('plugin.applySuccess')}
+        </small>
+      )}
       {open && <RunPluginDialog {...props} configs={eligible} status={status} close={close} />}
     </>
   )
+  return { button, dialog }
 }
 
 function TemporaryInputs({ schema }: { schema: RunInputSchema }) {
@@ -243,15 +276,13 @@ function RunPluginDialog({
   })
   const failed = preview?.status === 'failed'
   const canStart = (!preview || failed) && !job
+  const canDecide = !failed && preview?.apply_status === 'preview'
   const decision = useRunDecision(close),
     busy = start.isPending || decision.isPending
   if (status && !preview && !job && !busy)
     return (
       <Dialog title={t('plugin.run')} close={close}>
-        <div className="plugin-form stack">
-          {status}
-          <button onClick={() => close()}>{t('common.close')}</button>
-        </div>
+        <div className="plugin-form stack">{status}</div>
       </Dialog>
     )
   return (
@@ -326,33 +357,32 @@ function RunPluginDialog({
             </>
           )}
           {(start.error || decision.error) && <ErrorBox error={start.error || decision.error} />}
-          <div className="actions">
-            {canStart && (
-              <button type="submit" className="primary" disabled={!config}>
-                {t(batch ? 'plugin.startBatch' : failed ? 'common.retry' : 'plugin.dry')}
-              </button>
-            )}
-            {!failed && preview?.apply_status === 'preview' && (
-              <>
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => decision.mutate({ id: preview.id, apply: true })}
-                >
-                  {t('plugin.apply')}
+          {(canStart || canDecide) && (
+            <div className="actions">
+              {canStart && (
+                <button type="submit" className="primary" disabled={!config}>
+                  {t(batch ? 'plugin.startBatch' : failed ? 'common.retry' : 'plugin.dry')}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => decision.mutate({ id: preview.id, apply: false })}
-                >
-                  {t('plugin.discard')}
-                </button>
-              </>
-            )}
-            <button type="button" onClick={() => close()}>
-              {t('common.close')}
-            </button>
-          </div>
+              )}
+              {canDecide && (
+                <>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => decision.mutate({ id: preview.id, apply: true })}
+                  >
+                    {t('plugin.apply')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => decision.mutate({ id: preview.id, apply: false })}
+                  >
+                    {t('plugin.discard')}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </fieldset>
       </form>
     </Dialog>

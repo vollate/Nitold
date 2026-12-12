@@ -126,6 +126,69 @@ test('NeoEHentai fetches gdata directly and constructs a deduplicated, namespace
     ],
   )
 })
+test('NeoEHentai repairs only whole, reversible Latin-1 misreads of CJK uploader names', async () => {
+  const misread = (name: string) => Buffer.from(name, 'utf8').toString('latin1')
+  async function uploader(value: string) {
+    setup([response({ gmetadata: [{ uploader: value, title: 'å£°', tags: ['artist:å£°'] }] })])
+    const patch = await neo({ config: { includeSourceTag: false }, input: { url: '123/abc' } })
+    assert.equal(patch.title, 'å£°')
+    assert.deepEqual(patch.addLabels[0], { namespace: 'artist', value: 'å£°' })
+    return patch.addLabels[1].value
+  }
+  for (const name of [
+    '横声在中央',
+    '桜声',
+    '中',
+    '声',
+    '한글',
+    'FR春風',
+    '你',
+    '内',
+    '情',
+    'ラーメン',
+    'ユーザー',
+    'スター',
+    '桜・声',
+    '【汉化】',
+    '「桜声」',
+    '（中文）',
+    '『桜』〜〆　声',
+    'ＡＢＣ',
+    '１２３',
+    'ﾕｰｻﾞｰ',
+    '人',
+    '赵',
+    '麺',
+    '說',
+    '庵',
+    '媪',
+    'FR人',
+  ]) {
+    assert.equal(await uploader(name), name)
+    assert.equal(await uploader(misread(name)), name)
+    assert.equal(await uploader(`\t\r\n ${misread(name)} \t\r\n`), name)
+  }
+  for (const name of [
+    'Café',
+    'Müller',
+    'Björk',
+    'über',
+    'éäöå',
+    'Ã©',
+    misread('声\tA'),
+    'æ ̈å£°å ̈ä ̧æå ̈',
+    'å£°æ',
+    'å£°猫',
+    'å£°À¯',
+    'å£°í\u00a0\u0080',
+    misread('声�'),
+    misread('\ufeff声'),
+    '%E4%B8%AD',
+    'A&amp;B',
+  ])
+    assert.equal(await uploader(name), name)
+})
+
 test('NeoEHentai recognizes explicit short URLs and existing archive references without searching', async () => {
   const url = 'exhentai.org/g/123/abc'
   for (const [input, meta] of [

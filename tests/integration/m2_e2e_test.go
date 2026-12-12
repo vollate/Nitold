@@ -428,7 +428,8 @@ func TestM2E2E(t *testing.T) {
 		headers, raw := h.fetch("/media/v1/archives/"+byName[d.name]["id"].(string)+"/download", d.viewer, 200, "")
 		want, e := os.ReadFile(filepath.Join(cfg.LibraryRoot, "main", d.name+d.extension))
 		check(t, e)
-		if !bytes.Equal(raw, want) || headers.Get("Content-Type") != d.mime || !strings.HasSuffix(headers.Get("Content-Disposition"), d.extension+`"`) {
+		assertDownloadName(t, headers, d.name+d.extension)
+		if !bytes.Equal(raw, want) || headers.Get("Content-Type") != d.mime {
 			t.Fatal("raw download", headers)
 		}
 	}
@@ -488,7 +489,9 @@ func TestM2E2E(t *testing.T) {
 		t.Fatal(disabled, progress)
 	}
 	assertFields(t, h.get("admin/imports/lrr/runs?library_id="+lib, boss)["items"].([]any)[0].(obj), obj{"status": "succeeded"})
-	for _, l := range h.get(res, reader)["labels"].([]any) {
+	imported := h.get(res, reader)
+	assertFields(t, imported, obj{"is_untagged": false})
+	for _, l := range imported["labels"].([]any) {
 		if l.(obj)["normalized_key"] == ":untag" {
 			t.Fatal("untag remained")
 		}

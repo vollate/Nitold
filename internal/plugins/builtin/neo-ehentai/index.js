@@ -74,6 +74,17 @@ async function search(c, host, title) {
   return c.searchByCoverFirst ? await byCover() || await byTitle() : await byTitle() || await byCover();
 }
 
+// gdata normally returns Unicode. Only undo a whole, lossless Latin-1
+// misread of a CJK handle, never a substring, a Latin word or a URL escape.
+function uploaderName(s) {
+  if (/[^\x00-\xff]/.test(s) || !/[\x80-\xff]/.test(s)) return s;
+  const bytes = Uint8Array.from(s, c => c.charCodeAt(0));
+  try {
+    const name = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return /^[ -~\u3000-\u303f・ー\uff01-\uffef\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+$/u.test(name) ? name : s;
+  } catch { return s; }
+}
+
 function metadata(g, c, path) {
   const patch = { sourceUrl: `https://${path}/`, addLabels: [] };
   const title = (c.useJapaneseTitle && g.title_jpn) || g.title;
@@ -83,7 +94,11 @@ function metadata(g, c, path) {
   }
   const seen = new Set();
   function add(namespace, value) {
-    namespace = namespace.trim().toLowerCase(); value = String(value).trim();
+    namespace = namespace.trim().toLowerCase();
+    value = String(value);
+    // U+0085 and U+00A0 may still represent UTF-8 continuation bytes.
+    if (namespace === 'uploader') value = uploaderName(value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''));
+    value = value.trim();
     const key = `${namespace}:${value.toLowerCase()}`;
     if (value && namespaces.has(namespace) && !seen.has(key)) { seen.add(key); patch.addLabels.push({ namespace, value }); }
   }

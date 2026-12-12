@@ -29,6 +29,8 @@ function icon(children: ReactNode) {
 }
 
 export const ArrowLeft = icon(<path d="M20 12H4m7-7-7 7 7 7" />)
+export const ArrowUp = icon(<path d="M12 20V4m-7 7 7-7 7 7" />)
+export const ArrowDown = icon(<path d="M12 4v16m-7-7 7 7 7-7" />)
 export const ChevronLeft = icon(<path d="m15 6-6 6 6 6" />)
 export const ChevronRight = icon(<path d="m9 6 6 6-6 6" />)
 export const ChevronsLeft = icon(<path d="m18 6-6 6 6 6M11 6l-6 6 6 6" />)
@@ -79,6 +81,18 @@ export const Puzzle = icon(
 export const FolderPlus = icon(
   <path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM9 13h6m-3-3v6" />,
 )
+export const Pencil = icon(<path d="m3 21 1-5L16.5 3.5a2.83 2.83 0 0 1 4 4L8 20zM14 6l4 4" />)
+export const GripVertical = icon(
+  <>
+    <circle cx="9" cy="5" r="0.8" />
+    <circle cx="15" cy="5" r="0.8" />
+    <circle cx="9" cy="12" r="0.8" />
+    <circle cx="15" cy="12" r="0.8" />
+    <circle cx="9" cy="19" r="0.8" />
+    <circle cx="15" cy="19" r="0.8" />
+  </>,
+)
+export const Trash2 = icon(<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />)
 export const Download = icon(<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />)
 export const X = icon(<path d="M5 5l14 14M19 5 5 19" />)
 export const Refresh = icon(

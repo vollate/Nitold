@@ -6,9 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -89,6 +94,88 @@ func (p *streamingProbe) OpenRaw(context.Context) (io.ReadCloser, int64, string,
 	p.opens++
 	return io.NopCloser(p), 2, ".cbz", nil
 }
+
+func TestDownloadDisposition(t *testing.T) {
+	id := uuid.New()
+	for _, tc := range []struct{ name, title, ext, want string }{
+		{"Chinese", "星空 第 1 卷 (上)", ".zip", "星空 第 1 卷 (上).zip"},
+		{"Japanese", "猫の冒険 （かな）", ".cbz", "猫の冒険 （かな）.cbz"},
+		{"suffix", " Book.RAR . ", ".rar", "Book.rar"},
+		{"compound suffix", "作品.Tar.GZ", ".tar.gz", "作品.tar.gz"},
+		{"different suffix", "Vol.2", ".7z", "Vol.2.7z"},
+		{"punctuation", "A+B 100% #1; 'x' &=@", ".pdf", "A+B 100% #1; 'x' &=@.pdf"},
+		{"paths and quotes", `../a/b\c:d*e?f"g<h>i|j...`, ".cbz", "a b c d e f g h i j.cbz"},
+		{"controls", "\u3000..\x00a\tb\x7f\u0085\r\nX-Test:bad\u202e\u2028. \u3000", ".zip", "abX-Test bad.zip"},
+		{"device", "Nul.txt", ".zip", "_Nul.txt.zip"},
+		{"device after truncation", "CON" + strings.Repeat(" ", 260) + "a", ".zip", "_CON.zip"},
+		{"device at byte limit", "COM1." + strings.Repeat("a", 246), ".zip", "_COM1." + strings.Repeat("a", 245) + ".zip"},
+		{"empty", "", ".pdf", id.String() + ".pdf"},
+		{"empty after cleaning", " ..\\/\r\n\x00:*?\"<>| . ", ".zip", id.String() + ".zip"},
+		{"extension only", ".cbz", ".cbz", id.String() + ".cbz"},
+		{"rune boundary", strings.Repeat("汉かな", 100) + ".tar.gz", ".tar.gz", strings.Repeat("汉かな", 27) + "汉.tar.gz"},
+		{"trim after truncation", strings.Repeat("a", 249) + ". 猫", ".zip", strings.Repeat("a", 249) + ".zip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := location{archive: id, title: tc.title}
+			header := l.downloadDisposition(tc.ext)
+			fallback, encoded, ok := strings.Cut(header, `"; filename*=UTF-8''`)
+			ascii, quoted := strings.CutPrefix(fallback, `attachment; filename="`)
+			if !ok || !quoted || !strings.HasSuffix(ascii, tc.ext) || len(ascii) <= len(tc.ext) || strings.ContainsAny(ascii, `/\:*?"<>|%`) {
+				t.Fatalf("invalid filename fallback: %q", header)
+			}
+			if strings.IndexFunc(header, func(r rune) bool { return r < ' ' || r > '~' }) >= 0 || strings.ContainsAny(encoded, ` +"'();=@`) {
+				t.Fatalf("unsafe or incorrectly encoded header: %q", header)
+			}
+			kind, params, err := mime.ParseMediaType(header)
+			got := params["filename"]
+			if err != nil || kind != "attachment" || !utf8.ValidString(got) || len(got) > 255 || got != tc.want {
+				t.Fatalf("got %q, want %q (header %q, err %v)", got, tc.want, header, err)
+			}
+		})
+	}
+}
+
+func TestRawDownloadHTTPHeaders(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	// The stored filename is unrelated to the title. Keep the detected CBZ alias.
+	const key = "opaque.cbz"
+	data := "PK\x05\x06" + strings.Repeat("\x00", 18)
+	if err := os.WriteFile(filepath.Join(dir, key), []byte(data), 0400); err != nil {
+		t.Fatal(err)
+	}
+	file, err := source.OpenRawArchive(t.Context(), root, key, media.FormatZIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	digest := sha256.Sum256([]byte(data))
+	l := location{archive: uuid.New(), title: "海 と空 (1)+100%\r\nX-Injected:yes", sourceBytes: int64(len(data)), sourceDigest: digest[:]}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := streamRawDownload(w, r, l, file, w); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	res, err := srv.Client().Get(srv.URL + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != 200 || string(body) != data || res.Header.Get("ETag") != fmt.Sprintf(`"%x"`, digest) {
+		t.Fatalf("status=%d headers=%v body=%q err=%v", res.StatusCode, res.Header, body, err)
+	}
+	const want = `attachment; filename="_ __ (1)+100_X-Injected yes.cbz"; filename*=UTF-8''%E6%B5%B7%20%E3%81%A8%E7%A9%BA%20%281%29%2B100%25X-Injected%20yes.cbz`
+	if res.Header.Get("Content-Disposition") != want || res.Header.Get("X-Injected") != "" {
+		t.Fatalf("unexpected response headers: %v", res.Header)
+	}
+}
+
 func TestFastDownloadETagTracksRevision(t *testing.T) {
 	req := httptest.NewRequest("GET", "/download", nil)
 	l := location{fast: true, revision: uuid.New()}

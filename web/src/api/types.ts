@@ -58,7 +58,7 @@ export interface InstalledPlugin {
   installed_at: string
 }
 export interface PluginInventory extends Items<InstalledPlugin> {
-  builtin_items?: { builtin_name: string; manifest: PluginManifest }[]
+  builtin_items?: { builtin_name: string; manifest: PluginManifest; package_sha256: string }[]
   dev_items: { dev_dir_name: string; manifest: PluginManifest }[]
   runtime: {
     enabled: boolean
@@ -281,6 +281,7 @@ export interface Archive {
   can_manage: boolean
   is_favorite: boolean
   is_new: boolean
+  is_untagged?: boolean
   read_status: ReadStatus
   current_page: number | null
   furthest_page: number | null
@@ -430,27 +431,6 @@ export interface CategoryDTO extends Omit<CategoryInput, 'query'> {
   can_edit: boolean
   row_version: number
   created_at: string
-}
-export interface BookmarkInput {
-  revision_id: string
-  page_no: number
-  note?: string
-}
-export interface BookmarkDTO extends BookmarkInput {
-  id: string
-  archive_id: string
-  note: string
-  row_version: number
-  created_at: string
-}
-export interface BookmarkWithArchiveDTO extends BookmarkDTO {
-  archive: Archive
-}
-export interface NoteDTO {
-  archive_id: string
-  body: string
-  row_version: number
-  updated_at?: string
 }
 export type Settings = Record<string, unknown>
 export interface Preferences {

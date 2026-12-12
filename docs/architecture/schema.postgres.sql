@@ -10,9 +10,9 @@
 --   manager : read + manage within granted libraries (can_manage=true) & visible labels
 --   admin   : full control (unrestricted content access & system administration)
 --
--- System 'untag' label:
---   Canonical key ':untag' (is_system=true). Automatically attached when an archive has
---   0 non-system labels, and automatically removed as soon as any non-system label is added.
+-- Untagged state:
+--   archives.is_untagged is true when no non-system labels other than timestamp/date_added
+--   are attached. The internal ':untag' association mirrors it for existing ACLs only.
 --   Per-user 'new' state is separate: user_archive_state.seen_revision_id IS DISTINCT FROM active_revision_id.
 
 BEGIN;
@@ -398,6 +398,7 @@ CREATE TABLE archives (
   active_revision_id uuid,
   active_revision_state revision_status GENERATED ALWAYS AS ('ready'::revision_status) STORED,
   cover_page_no integer CHECK (cover_page_no > 0),
+  is_untagged boolean NOT NULL DEFAULT true,
   labels_version bigint NOT NULL DEFAULT 1 CHECK (labels_version > 0),
   metadata_version bigint NOT NULL DEFAULT 1 CHECK (metadata_version > 0),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -496,36 +497,36 @@ CREATE INDEX archive_labels_label_archive_idx ON archive_labels (label_id, archi
 
 CREATE INDEX archives_library_title_idx ON archives (library_id, title_sort, id) WHERE status = 'ready';
 CREATE INDEX archives_library_created_idx ON archives (library_id, created_at DESC, id DESC) WHERE status = 'ready';
+CREATE INDEX archives_untagged_idx ON archives (library_id, id) WHERE is_untagged;
 CREATE INDEX archives_title_trgm_idx ON archives USING gin (title_sort public.gin_trgm_ops);
 CREATE INDEX archives_search_idx ON archives USING gin (search_document);
 CREATE INDEX archive_revisions_archive_created_idx ON archive_revisions (archive_id, created_at DESC);
 CREATE INDEX archive_revisions_source_hash_idx ON archive_revisions (source_sha256) WHERE source_sha256 IS NOT NULL;
 
--- Automatically maintain the system ':untag' label:
---   - New archive starts with ':untag'
---   - Adding any non-system label removes ':untag'
---   - Removing all non-system labels re-attaches ':untag'
 CREATE FUNCTION reconcile_archive_untag(p_archive uuid) RETURNS void
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, qi AS $$
 DECLARE
   untag_id bigint;
-  has_real boolean;
+  untagged boolean;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM qi.archives WHERE id = p_archive) THEN
-    RETURN;
-  END IF;
-  SELECT id INTO STRICT untag_id FROM qi.labels WHERE normalized_key = ':untag';
-  SELECT EXISTS (
-    SELECT 1 FROM qi.archive_labels al
-    JOIN qi.labels l ON l.id = al.label_id
+  -- Serialize concurrent edits before reading the archive's final label set.
+  PERFORM FROM qi.archives WHERE id = p_archive FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  SELECT NOT EXISTS (
+    SELECT 1 FROM qi.archive_labels al JOIN qi.labels l ON l.id = al.label_id
     WHERE al.archive_id = p_archive AND NOT l.is_system
-  ) INTO has_real;
-  IF has_real THEN
-    DELETE FROM qi.archive_labels WHERE archive_id = p_archive AND label_id = untag_id;
-  ELSE
+      AND l.namespace_key NOT IN ('timestamp', 'date_added')
+  ) INTO untagged;
+  UPDATE qi.archives SET is_untagged = untagged
+    WHERE id = p_archive AND is_untagged <> untagged;
+
+  -- Existing label and namespace Gates still evaluate this internal association.
+  SELECT id INTO STRICT untag_id FROM qi.labels WHERE normalized_key = ':untag';
+  IF untagged THEN
     INSERT INTO qi.archive_labels (archive_id, label_id, source)
-    VALUES (p_archive, untag_id, 'system')
-    ON CONFLICT DO NOTHING;
+    VALUES (p_archive, untag_id, 'system') ON CONFLICT DO NOTHING;
+  ELSE
+    DELETE FROM qi.archive_labels WHERE archive_id = p_archive AND label_id = untag_id;
   END IF;
 END $$;
 

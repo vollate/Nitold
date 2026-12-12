@@ -16,7 +16,7 @@ import { ArrowLeft, BookNext, Refresh } from '../ui/Icons'
 
 export interface StripHandle {
   jump(page: number): void
-  scrollStep(direction: 1 | -1): void
+  scrollStep(direction: 1 | -1): boolean
 }
 
 function StripImage({ url, alt, style }: { url: string; alt: string; style?: CSSProperties }) {
@@ -100,11 +100,14 @@ export default function Webtoon({
       jump,
       scrollStep(direction) {
         const r = root.current
-        if (r)
-          r.scrollBy({
-            top: direction * r.clientHeight * 0.85,
-            behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
-          })
+        // Shift+Space should leave the work only when already at the top,
+        // not halfway through a tall first page.
+        if (!r || (direction < 0 && r.scrollTop <= 0)) return false
+        r.scrollBy({
+          top: direction * r.clientHeight * 0.85,
+          behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+        })
+        return true
       },
     }),
     [],

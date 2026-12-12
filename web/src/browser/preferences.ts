@@ -1,6 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { api, ApiError } from '../api/client'
 import { displaySettings, type DisplaySettings } from './display'
+import { normalizeTagColors, resolveTagColor, type TagColors } from './tagColors'
+
+export const TagColorsContext = createContext<TagColors>({})
+
+export function useTagStyle() {
+  const colors = useContext(TagColorsContext)
+  return (label: { normalized_key: string }) =>
+    ({ '--tag-color': resolveTagColor(label, colors) }) as CSSProperties
+}
 
 type Patch = Partial<DisplaySettings>
 
@@ -112,6 +121,7 @@ export function useBrowserPreferences(userId: string) {
     }
   }, [key])
   function change(patch: Patch) {
+    if ('tagColors' in patch) patch = { ...patch, tagColors: normalizeTagColors(patch.tagColors) }
     pending.current = { ...pending.current, ...patch }
     publish({ ...settings, ...pending.current })
     if (session.current) flush(session.current.signal)

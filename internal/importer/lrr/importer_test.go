@@ -67,6 +67,57 @@ func TestParser(t *testing.T) {
 		t.Fatal("duplicate ID accepted", err)
 	}
 }
+
+func TestUploaderEncoding(t *testing.T) {
+	// Synthetic example, not a guess at the original handle. Its old key
+	// looks exactly like the report when C1 controls are not rendered.
+	const data = `{"archives":[{"arcid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tags":"artist:猫, uploader:æ\u009c¨å£°å\u009c¨ä¸\u0096æ\u0083\u0085å\u009c¨"}]}`
+	b, err := ParseBackup(iotest.OneByteReader(strings.NewReader(data)))
+	check(t, err)
+	_, raw, _ := strings.Cut(b.Archives[0].Tags, ", ")
+	oldKey := catalog.NormalizeKey(raw)
+	visible := strings.Map(func(r rune) rune {
+		if r >= 0x80 && r <= 0x9f {
+			return -1
+		}
+		return r
+	}, oldKey)
+	if visible != "uploader:æ ̈å£°å ̈ä ̧æå ̈" || visible == oldKey {
+		t.Fatalf("unexpected projection: %q from %q", visible, oldKey)
+	}
+	l, ok := normalize(raw)
+	if !ok || l.Raw != raw || l.Name != "木声在世情在" || l.N != l.Name || l.NS != "uploader" {
+		t.Fatalf("%+q", l)
+	}
+	for _, name := range []string{
+		"横声在中央", "桜声", "中", "声", "한글", "FR春風", "你", "内", "情",
+		"ラーメン", "ユーザー", "スター", "桜・声", "【汉化】", "「桜声」", "（中文）",
+		"『桜』〜〆　声", "ＡＢＣ", "１２３", "ﾕｰｻﾞｰ", "人", "赵", "麺", "說", "庵", "媪", "FR人",
+	} {
+		var latin strings.Builder
+		for _, v := range []byte(name) {
+			latin.WriteRune(rune(v))
+		}
+		for _, input := range []string{name, latin.String()} {
+			for _, prefix := range []string{"Uploader:", "uploader:\t\r\n "} {
+				raw := prefix + input
+				l, ok := normalize(" " + raw + " \t\r\n")
+				if !ok || l.Raw != raw || l.Name != name || l.N != catalog.NormalizeKey(name) {
+					t.Errorf("%q: %+q", raw, l)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"Café", "Müller", "Björk", "über", "éäöå", "Ã©", "å£°\tA", "ï»¿å£°", "å£°æ", "æ ̈å£°å ̈ä ̧æå ̈", "å£°猫", "å£°ï¿½", "å£°À¯", "å£°í\u00a0\u0080"} {
+		if l, ok := normalize("uploader:" + name); !ok || l.Name != name {
+			t.Errorf("unexpected change: %q -> %q", name, l.Name)
+		}
+	}
+	if l, ok := normalize("artist:å£°"); !ok || l.Name != "å£°" {
+		t.Fatal(l)
+	}
+}
+
 func TestIdentityAndCategoryConversion(t *testing.T) {
 	for raw, want := range map[string]string{" ＡrTiSt:  猫 ": "artist:猫", "Language:Chinese": "language:chinese", "Full Color": ":full color", "类别:中文": "类别:中文", "date_added:1": "date_added:1", "ns:a:b": "ns:a:b"} {
 		l, ok := normalize(raw)
@@ -243,6 +294,19 @@ func TestPreviewApply(t *testing.T) {
 	only, err := s.Preview(ctx, admin, lib, "cached", strings.NewReader(fmt.Sprintf(`{"archives":[{"arcid":%q}]}`, zid)))
 	check(t, err)
 	check(t, s.DiscardPreview(ctx, admin, only.RunID))
+	t.Run("uploader legacy keys resolve to the same searchable label", func(t *testing.T) {
+		input := fmt.Sprintf(`{"archives":[{"arcid":%q,"tags":"uploader:æ¡\u009cå£°, uploader:桜声"}]}`, zid)
+		p, err := s.Preview(ctx, admin, lib, "uploader", strings.NewReader(input))
+		check(t, err)
+		a, err := s.Apply(ctx, admin, p.RunID, ApplyOptions{})
+		check(t, err)
+		q, err := search.Parse(`uploader:"桜声"`)
+		check(t, err)
+		if p.Labels != 1 || a.LabelsAdded != 1 || count(`SELECT count(*) FROM qi.import_label_mappings m
+			JOIN qi.labels l ON l.id=m.label_id WHERE m.source_id=$1 AND l.normalized_key=$2 AND l.name='桜声'`, p.SourceID, q.Terms[0].Value) != 2 {
+			t.Fatal(p, a)
+		}
+	})
 	t.Run("personal categories belong to the importing admin", func(t *testing.T) {
 		input := fmt.Sprintf(`{"archives":[{"arcid":%q}],"categories":[{"catid":"p","name":"Private shelf","archives":[%q]}]}`, zid, zid)
 		p, err := s.Preview(ctx, admin, lib, "personal", strings.NewReader(input))

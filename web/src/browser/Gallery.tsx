@@ -1,14 +1,16 @@
-import { useId, useRef, useState, type SyntheticEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { useId, useLayoutEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
 import type { Archive, Label } from '../api/types'
+import { filterTerms } from '../filters'
 import { useI18n } from '../i18n'
 import { cardLabels, type DisplaySettings } from './display'
+import { useTagStyle } from './preferences'
 import { AddToCategory } from './MembershipPicker'
 import Favorite from '../Favorite'
 import Rename from '../Rename'
-import { labelTerm } from './tagSearch'
+import { isUserLabel, labelTerm } from './tagSearch'
 
 import type { CatalogQueue } from '../reader/nextArchive'
 
@@ -17,49 +19,40 @@ type Filter = (term: string) => void
 function TagPill({
   label,
   filter,
+  terms,
   nameOnly = false,
 }: {
   label: Label
   filter: Filter
+  terms: string[]
   nameOnly?: boolean
 }) {
   const { t } = useI18n(),
-    key = labelTerm(label),
-    exclude = t('browser.exclude', { label: label.normalized_key })
+    tagStyle = useTagStyle(),
+    key = labelTerm(label)
   return (
-    <span className="pill">
-      <button
-        title={t('browser.filter', { label: label.normalized_key })}
-        onContextMenu={(e) => {
-          e.preventDefault()
-          filter('-' + key)
-        }}
-        onClick={(e) => filter((e.altKey ? '-' : '') + key)}
-      >
-        {label.namespace && !nameOnly ? label.normalized_key : label.name}
-      </button>
-      <button aria-label={exclude} title={exclude} onClick={() => filter('-' + key)}>
-        −
-      </button>
-    </span>
+    <button
+      type="button"
+      className="pill tag"
+      style={tagStyle(label)}
+      aria-pressed={terms.includes(key)}
+      aria-description={t('browser.filter', { label: label.normalized_key })}
+      title={label.normalized_key}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        filter('-' + key)
+      }}
+      onClick={(e) => filter((e.altKey ? '-' : '') + key)}
+    >
+      {label.namespace && !nameOnly ? label.normalized_key : label.name}
+    </button>
   )
 }
-function Tools({ a, state, quickRead }: { a: Archive; state: CatalogState; quickRead?: boolean }) {
+function Tools({ a, state }: { a: Archive; state: CatalogState }) {
   const { t } = useI18n()
   const client = useQueryClient()
   return (
     <div className="actions card-tools">
-      {quickRead && (
-        <Link
-          className="button ghost"
-          aria-label={t('browser.read', { title: a.title })}
-          title={t('browser.read', { title: a.title })}
-          to={'/read/' + encodeURIComponent(a.id)}
-          state={state}
-        >
-          ▶
-        </Link>
-      )}
       <Link
         className="button ghost"
         aria-label={t('browser.overview')}
@@ -89,28 +82,64 @@ function CardLabels({
   visible,
   rest,
   filter,
+  terms,
+  nameOnly,
 }: {
   visible: Label[]
   rest: Label[]
+  nameOnly?: boolean
   filter: Filter
+  terms: string[]
 }) {
   const { t } = useI18n(),
     id = useId(),
+    row = useRef<HTMLDivElement>(null),
     ref = useRef<HTMLDivElement>(null),
-    [open, setOpen] = useState(false)
+    [open, setOpen] = useState(false),
+    [limit, setLimit] = useState(visible.length)
+
+  // Fit two lines including +N. Retry all configured tags when more space is available.
+  useLayoutEffect(() => setLimit(visible.length), [visible])
+  useLayoutEffect(() => {
+    const el = row.current
+    if (!el || visible.length < 2) return
+    const fit = () => {
+      const buttons = el.querySelectorAll<HTMLButtonElement>(':scope > button')
+      if (buttons.length < 3) return
+      const first = buttons[0]
+      if (!first.offsetHeight) return
+      const thirdLine = first.offsetTop + 2 * first.offsetHeight
+      const overflow = Array.from(buttons).findIndex((b) => b.offsetTop >= thirdLine)
+      if (overflow !== -1) setLimit(Math.min(overflow, limit - 1))
+    }
+    fit()
+    let width = el.clientWidth
+    const observer = new ResizeObserver(() => {
+      const nextWidth = el.clientWidth
+      if (nextWidth === width) return
+      if (nextWidth > width && limit < visible.length) setLimit(visible.length)
+      else fit()
+      width = nextWidth
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [visible, rest, limit])
+
+  const more = limit < visible.length ? [...visible.slice(limit), ...rest] : rest
+  if (!visible.length && !rest.length) return null
   return (
-    <div className="pills card-labels">
-      {visible.map((l) => (
-        <TagPill key={l.id} label={l} filter={filter} />
+    <div className="pills card-labels" ref={row}>
+      {visible.slice(0, limit).map((l) => (
+        <TagPill key={l.id} label={l} filter={filter} terms={terms} nameOnly={nameOnly} />
       ))}
-      {rest.length > 0 && (
+      {more.length > 0 && (
         <>
           <button
             className="more-tags"
             popoverTarget={id}
-            aria-label={t('browser.moreTags', { count: rest.length })}
+            aria-label={t('browser.moreTags', { count: more.length })}
           >
-            +{rest.length}
+            +{more.length}
           </button>
           <div
             popover="auto"
@@ -119,13 +148,15 @@ function CardLabels({
             className="display-panel panel"
             onToggle={(e) => setOpen(e.newState === 'open')}
           >
-            <strong>{t('browser.moreTags', { count: rest.length })}</strong>
+            <strong>{t('browser.moreTags', { count: more.length })}</strong>
             {open && (
               <div className="pills">
-                {rest.map((l) => (
+                {more.map((l) => (
                   <TagPill
                     key={l.id}
                     label={l}
+                    nameOnly={nameOnly}
+                    terms={terms}
                     filter={(s) => {
                       ref.current?.hidePopover()
                       filter(s)
@@ -165,8 +196,10 @@ export function Gallery({
     thumbnail = mode === 'thumbnail',
     extended = mode === 'extended',
     compact = mode === 'compact',
-    labels = a.labels ?? [],
-    { visible, rest } = cardLabels(labels, settings)
+    labels = useMemo(() => (a.labels ?? []).filter(isUserLabel), [a.labels]),
+    { visible, rest } = useMemo(() => cardLabels(labels, settings), [labels, settings]),
+    [params] = useSearchParams(),
+    terms = filterTerms(params.get('q') ?? '')
   const to = '/read/' + encodeURIComponent(a.id),
     state = { back, queue },
     done = Math.min(a.current_page ?? 0, a.page_count),
@@ -183,9 +216,6 @@ export function Gallery({
   const flags = (
     <span className="flags">
       {a.is_new && <b className="flag new">{t('browser.flag.new')}</b>}
-      {labels.some((l) => l.normalized_key === ':untag') && (
-        <b className="flag">{t('browser.flag.untag')}</b>
-      )}
       {labels.some((l) => l.normalized_key === 'rating:r18') && (
         <b className="flag rating">{t('browser.flag.r18')}</b>
       )}
@@ -220,7 +250,12 @@ export function Gallery({
     </Link>
   )
   const startPreview = (e: SyntheticEvent<HTMLSpanElement>) => {
-    if (!thumbnail && !extended && matchMedia('(hover:hover) and (pointer:fine)').matches) {
+    if (
+      !selecting &&
+      !thumbnail &&
+      !extended &&
+      matchMedia('(hover:hover) and (pointer:fine)').matches
+    ) {
       // The 7rem-wide cover has a 3:4 aspect ratio.
       const height = (parseFloat(getComputedStyle(document.documentElement).fontSize) * 7 * 4) / 3
       setPreview(
@@ -246,7 +281,7 @@ export function Gallery({
       >
         {a.title}
       </Link>
-      {preview && !thumbnail && !extended && (
+      {preview && !selecting && !thumbnail && !extended && (
         <img
           className={preview === 'up' ? 'hover-cover hover-cover-up' : 'hover-cover'}
           alt=""
@@ -268,12 +303,7 @@ export function Gallery({
       data-selected={selected}
       className={(thumbnail ? 'book' : 'gallery-row ' + mode) + (selecting ? ' multi' : '')}
       onClickCapture={(e) => {
-        const target = e.target as HTMLElement
-        if (
-          !selecting ||
-          target.closest('button,input,select,textarea,form,dialog,[popover],label')
-        )
-          return
+        if (!selecting || (e.target as Element).closest('.work-check')) return
         e.preventDefault()
         e.stopPropagation()
         pick(e.shiftKey)
@@ -289,10 +319,12 @@ export function Gallery({
             {title}
             <div className="book-meta">
               {format}
-              <span title={pages}>{pages}</span>
+              <span title={pages}>
+                {done} / {a.page_count}
+              </span>
               <Tools a={a} state={state} />
             </div>
-            <CardLabels visible={visible} rest={rest} filter={filter} />
+            <CardLabels nameOnly visible={visible} rest={rest} filter={filter} terms={terms} />
           </div>
         </>
       ) : (
@@ -313,17 +345,17 @@ export function Gallery({
               <time title={t('browser.sort.created_at')} dateTime={a.created_at}>
                 {Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString(locale)}
               </time>
-              <Tools a={a} state={state} quickRead={!extended} />
+              <Tools a={a} state={state} />
             </div>
-            {compact && <CardLabels visible={visible} rest={rest} filter={filter} />}
+            {compact && <CardLabels visible={visible} rest={rest} filter={filter} terms={terms} />}
             {extended && (
               <>
                 {[...groups].map(([ns, tags]) => (
                   <div className="tag-group" key={ns}>
-                    <strong>{ns || t('gallery.general')}</strong>
+                    <strong title={ns}>{ns || t('gallery.general')}</strong>
                     <div className="pills">
                       {tags.map((l) => (
-                        <TagPill nameOnly key={l.id} label={l} filter={filter} />
+                        <TagPill nameOnly key={l.id} label={l} filter={filter} terms={terms} />
                       ))}
                     </div>
                   </div>

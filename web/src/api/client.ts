@@ -25,10 +25,6 @@ import type {
   BatchResult,
   CategoryInput,
   Pagination,
-  BookmarkInput,
-  BookmarkDTO,
-  BookmarkWithArchiveDTO,
-  NoteDTO,
   Preferences,
   ArchiveReaderSettings,
   ImportPreviewDTO,
@@ -281,16 +277,6 @@ export const api = {
   setFavorite: (id: string, value: boolean) =>
     request<{ is_favorite: boolean }>(archive(id) + '/favorite', value ? 'PUT' : 'DELETE'),
   listFavorites: (params: Pagination = {}) => request<ArchiveList>('/me/favorites' + query(params)),
-  listBookmarks: (id: string) => list<BookmarkDTO>(archive(id) + '/bookmarks'),
-  addBookmark: (id: string, data: BookmarkInput) =>
-    request<BookmarkDTO>(archive(id) + '/bookmarks', 'POST', data),
-  deleteBookmark: (id: string) => request<void>('/bookmarks/' + enc(id), 'DELETE'),
-  listMyBookmarks: (params: Pagination = {}) =>
-    list<BookmarkWithArchiveDTO>('/me/bookmarks' + query(params)),
-  getNote: (id: string) => request<NoteDTO>(archive(id) + '/note'),
-  saveNote: (id: string, data: { body: string; row_version?: number }) =>
-    request<NoteDTO>(archive(id) + '/note', 'PUT', data),
-  deleteNote: (id: string) => request<void>(archive(id) + '/note', 'DELETE'),
   getPreferences: () => request<Preferences>('/me/preferences'),
   savePreferences: (data: Partial<Preferences>, keepalive = false, signal?: AbortSignal) =>
     request<Preferences>('/me/preferences', 'PUT', data, { keepalive, signal }),

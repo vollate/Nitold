@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQueryClient, useMutation } from '@tanstack/react-query'
 import { api, media } from '../api/client'
@@ -20,8 +20,22 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
   const { t } = useI18n()
   const client = useQueryClient()
   const [slice, setSlice] = useState(() => sliceFor(current ?? 1))
-  const [changing, setChanging] = useState(false),
-    top = useRef<HTMLDivElement>(null)
+  const [picking, setPicking] = useState(false)
+  const changing = a.can_manage && picking
+  const top = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!changing) return
+    function cancel(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
+      const dialog = e.target instanceof Element && e.target.closest('dialog')
+      if (dialog && !dialog.contains(top.current)) return
+      // Consume the first Escape before the native overview dialog closes.
+      e.preventDefault()
+      setPicking(false)
+    }
+    window.addEventListener('keydown', cancel)
+    return () => window.removeEventListener('keydown', cancel)
+  }, [changing])
   const end = sliceFor(a.page_count)
   function go(n: number) {
     setSlice(n)
@@ -33,11 +47,12 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
   const cover = useMutation({
     mutationFn: (n: number) => api.patch(a.id, { cover_page_no: n }),
     onSuccess: (detail) => {
-      setChanging(false)
+      setPicking(false)
       update(detail)
       return client.invalidateQueries({ queryKey: ['archives'] })
     },
   })
+  const selectPage = changing ? cover.mutate : choose
   const pager = (position: 'top' | 'bottom') =>
     end > 1 && (
       <nav className="pager overview-pager" aria-label={t(`gallery.${position}`)}>
@@ -72,25 +87,34 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
     <div ref={top} className="thumbnail-browser">
       {a.can_manage && (
         <div className="actions">
+          {changing && (
+            <small role="status" className="max-w-fit flex-1">
+              {t('overview.pickCoverHint')}
+            </small>
+          )}
           <button
-            aria-pressed={changing}
+            type="button"
+            className="btn-compact"
             disabled={cover.isPending}
             onClick={() => {
               cover.reset()
-              setChanging(!changing)
+              setPicking(!changing)
             }}
           >
-            {t('overview.changeCover')}
+            {t(changing ? 'common.cancel' : 'overview.changeCover')}
           </button>
           {cover.isSuccess && <small role="status">{t('overview.coverSaved')}</small>}
         </div>
       )}
       {pager('top')}
-      {cover.error && <ErrorBox error={cover.error} />}
-      <div className="page-grid">
+      {changing && cover.error && <ErrorBox error={cover.error} />}
+      <div className="page-grid" data-picking-cover={changing ? 'true' : undefined}>
         {thumbnailPages(slice, a.page_count).map((n) => {
           const isCover = n === (a.cover_page_no ?? 1)
-          const attrs = { className: 'page-thumb', 'aria-label': t('reader.page', { page: n }) }
+          const attrs = {
+            className: changing ? 'page-thumb group' : 'page-thumb',
+            'aria-label': t('reader.page', { page: n }),
+          }
           const frame = (
             <>
               {!a.pages[n - 1]?.original_only && (
@@ -107,13 +131,24 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
           )
           return (
             <div className="page-tile" key={n}>
-              {choose ? (
+              {selectPage ? (
                 <button
                   {...attrs}
+                  type="button"
                   aria-current={n === current ? 'page' : undefined}
-                  onClick={() => choose(n)}
+                  title={changing ? t(isCover ? 'overview.cover' : 'overview.setCover') : undefined}
+                  disabled={changing && (isCover || cover.isPending)}
+                  onClick={() => selectPage(n)}
                 >
                   {frame}
+                  {changing && !isCover && (
+                    <span
+                      aria-hidden="true"
+                      className="cover-hint pointer-events-none absolute inset-x-0 top-0 bg-black/70 py-1 text-xs text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                    >
+                      {t('overview.setCover')}
+                    </span>
+                  )}
                 </button>
               ) : (
                 <Link
@@ -123,15 +158,6 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
                 >
                   {frame}
                 </Link>
-              )}
-              {changing && !isCover && a.can_manage && (
-                <button
-                  className="choose-cover ghost"
-                  disabled={cover.isPending}
-                  onClick={() => cover.mutate(n)}
-                >
-                  {t('overview.setCover')}
-                </button>
               )}
             </div>
           )

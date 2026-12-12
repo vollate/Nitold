@@ -7,12 +7,16 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -50,6 +54,7 @@ type location struct {
 	mtime             *int64
 	cover             int
 	library, key      string
+	title             string
 	format            media.Format
 	archive, revision uuid.UUID
 }
@@ -77,11 +82,11 @@ func (a *API) location(r *http.Request, rid uuid.UUID) (loc location, err error)
 		return
 	}
 	var sha []byte
-	err = a.Pool.QueryRow(r.Context(), `SELECT r.manifest_sha256,coalesce(a.cover_page_no,1),r.source_sha256,r.source_bytes,x.source_mtime_ns,
+	err = a.Pool.QueryRow(r.Context(), `SELECT r.manifest_sha256,a.title,coalesce(a.cover_page_no,1),r.source_sha256,r.source_bytes,x.source_mtime_ns,
  coalesce(r.source_fingerprint->>'hash_mode'='prefix512k',false) OR
  (r.format='folder' AND EXISTS (SELECT FROM qi.archive_pages p WHERE p.revision_id=r.id AND p.archive_id=a.id AND p.page_no=1 AND p.content_sha256 IS NULL))
  FROM qi.archive_revisions r JOIN qi.archives a ON a.id=r.archive_id JOIN qi.archive_locations x ON x.revision_id=r.id AND x.archive_id=a.id
- WHERE r.id=$1 AND a.id=$2 AND x.storage_root=$3 AND x.object_key=$4 AND x.available`, loc.revision, id, loc.library, loc.key).Scan(&sha, &loc.cover, &loc.sourceDigest, &loc.sourceBytes, &loc.mtime, &loc.fast)
+ WHERE r.id=$1 AND a.id=$2 AND x.storage_root=$3 AND x.object_key=$4 AND x.available`, loc.revision, id, loc.library, loc.key).Scan(&sha, &loc.title, &loc.cover, &loc.sourceDigest, &loc.sourceBytes, &loc.mtime, &loc.fast)
 	if err != nil {
 		return
 	}
@@ -452,13 +457,66 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// Windows reserves device names even when followed by an extension.
+var downloadDeviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)`)
+
+func (l location) downloadDisposition(ext string) string {
+	stem := strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r), r == '\u2028', r == '\u2029':
+			return -1
+		case strings.ContainsRune(`/\:*?"<>|`, r):
+			return ' '
+		}
+		return r
+	}, l.title)
+	edge := func(r rune) bool { return r == '.' || unicode.IsSpace(r) }
+	stem = strings.TrimRightFunc(stem, edge)
+	if i := len(stem) - len(ext); i >= 0 && strings.EqualFold(stem[i:], ext) {
+		stem = stem[:i]
+	}
+	// Reserve space for the detected extension within a 255-byte path component.
+	truncate := func(s string) string {
+		n := 255 - len(ext)
+		if len(s) <= n {
+			return s
+		}
+		for !utf8.RuneStart(s[n]) {
+			n--
+		}
+		return strings.TrimRightFunc(s[:n], edge)
+	}
+	stem = truncate(strings.TrimFunc(stem, edge))
+	// Truncation and trimming can expose a previously hidden device name.
+	if downloadDeviceName.MatchString(stem) {
+		stem = truncate("_" + stem)
+	}
+	if stem == "" {
+		stem = l.archive.String()
+	}
+
+	// Some clients interpret percent escapes even in the quoted fallback.
+	ascii := strings.Map(func(r rune) rune {
+		if r >= utf8.RuneSelf || r == '%' {
+			return '_'
+		}
+		return r
+	}, stem)
+	if strings.Trim(ascii, " ._") == "" {
+		ascii = "archive"
+	}
+	// RFC 5987 uses percent-encoded UTF-8, not form-encoded '+' for spaces.
+	encoded := strings.ReplaceAll(url.QueryEscape(stem+ext), "+", "%20")
+	return `attachment; filename="` + ascii + ext + `"; filename*=UTF-8''` + encoded
+}
+
 func downloadHeaders(w http.ResponseWriter, r *http.Request, l location, ext, mime string) bool {
 	tag := strconv.Quote(hex.EncodeToString(l.sourceDigest))
 	if l.fast || l.format == media.FormatFolder {
 		// A fast prefix can match across different published revisions.
 		tag = "W/" + strconv.Quote(l.revision.String())
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="`+l.archive.String()+ext+`"`)
+	w.Header().Set("Content-Disposition", l.downloadDisposition(ext))
 	if notModified(w, r, mime, tag) {
 		return true
 	}

@@ -56,12 +56,16 @@ func TestArchiveDate(t *testing.T) {
 		t.Helper()
 		d, err := service.GetArchive(ctx, admin, p, id)
 		must(err)
-		has := false
 		for _, l := range d.Labels {
-			has = has || l.NormalizedKey == ":untag"
+			if l.IsSystem || l.NormalizedKey == ":untag" {
+				t.Fatalf("internal label exposed: %+v", l)
+			}
 		}
-		if !d.CreatedAt.Equal(want) || has != untag {
-			t.Fatalf("created=%v labels=%v, want %v untag=%v", d.CreatedAt, d.Labels, want, untag)
+		var gate bool
+		must(pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM qi.archive_labels al JOIN qi.labels l ON l.id=al.label_id
+ WHERE al.archive_id=$1 AND l.normalized_key=':untag' AND l.is_system)`, id).Scan(&gate))
+		if !d.CreatedAt.Equal(want) || d.IsUntagged != untag || gate != untag {
+			t.Fatalf("created=%v is_untagged=%v gate=%v labels=%v, want %v untag=%v", d.CreatedAt, d.IsUntagged, gate, d.Labels, want, untag)
 		}
 	}
 	patch := func(add, remove []string) {
@@ -76,7 +80,9 @@ func TestArchiveDate(t *testing.T) {
 	checkDate(mtime, true) // enabling the option is not retroactive
 	patch([]string{"timestamp:-1", "timestamp:0", "timestamp:nan", "timestamp:99999999999999999999999"}, nil)
 	checkDate(mtime, true)
-	patch([]string{"date_added:9", "timestamp:1700000000123", "artist:test"}, nil)
+	patch([]string{"date_added:9", "timestamp:1700000000123"}, nil)
+	checkDate(time.UnixMilli(1700000000123), true)
+	patch([]string{"artist:test"}, nil)
 	checkDate(time.UnixMilli(1700000000123), false)
 	patch([]string{"timestamp:17"}, nil)
 	checkDate(time.Unix(17, 0), false)
@@ -93,17 +99,17 @@ func TestArchiveDate(t *testing.T) {
 	must(pool.QueryRow(ctx, `SELECT id FROM qi.archives WHERE title='b'`).Scan(&id))
 	d, err := service.GetArchive(ctx, admin, p, id)
 	must(err)
-	if d.CreatedAt.Unix() < start || d.CreatedAt.Unix() > time.Now().Unix() || len(d.Labels) != 2 {
+	tag := fmt.Sprintf("date_added:%d", d.CreatedAt.Unix())
+	if d.CreatedAt.Unix() < start || d.CreatedAt.Unix() > time.Now().Unix() || len(d.Labels) != 1 || d.Labels[0].NormalizedKey != tag {
 		t.Fatal(d.CreatedAt, d.Labels)
 	}
-	tag := fmt.Sprintf("date_added:%d", d.CreatedAt.Unix())
 	checkDate(time.Unix(d.CreatedAt.Unix(), 0), true)
 	patch(nil, []string{tag})
 	scan(sc, 0) // even an explicitly removed stamp stays removed
 	d, err = service.GetArchive(ctx, admin, p, id)
 	must(err)
-	if len(d.Labels) != 1 || !d.Labels[0].IsSystem {
-		t.Fatal(d.Labels)
+	if len(d.Labels) != 0 || !d.IsUntagged {
+		t.Fatal(d.Labels, d.IsUntagged)
 	}
 
 	// Real folder discovery uses the latest image mtime, not the scan time.

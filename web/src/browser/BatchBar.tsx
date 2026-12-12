@@ -1,13 +1,14 @@
-import { useId, useState } from 'react'
+import { useId, useState, type MouseEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
 import type { CategoryDTO } from '../api/types'
 import { useI18n } from '../i18n'
 import { isLocalProgressEnabled, markLocalReadStatus } from '../reader/localProgress'
 import { Dialog, ErrorBox } from '../ui'
-import { RunPluginButton } from '../plugins/RunPlugin'
+import { useRunPlugin } from '../plugins/RunPlugin'
 import LabelSearch from '../LabelSearch'
-import { MembershipPicker } from './MembershipPicker'
+import { MembershipFields } from './MembershipPicker'
+import { useTagStyle } from './preferences'
 import { commonLabels, type Selection, type Selected } from './selection'
 
 function EditLabels({
@@ -23,6 +24,7 @@ function EditLabels({
     [text, setText] = useState(''),
     [added, setAdded] = useState<string[]>([]),
     [remove, setRemove] = useState<string[]>([])
+  const tagStyle = useTagStyle()
   const manageable = items.filter((a) => a.can_manage)
   const add = (value: string) => {
     const tag = value.trim()
@@ -59,7 +61,12 @@ function EditLabels({
         </button>
         <div className="pills">
           {added.map((v) => (
-            <button key={v} onClick={() => setAdded(added.filter((x) => x !== v))}>
+            <button
+              key={v}
+              className="pill tag"
+              style={tagStyle({ normalized_key: v.includes(':') ? v : ':' + v })}
+              onClick={() => setAdded(added.filter((x) => x !== v))}
+            >
               {v} ×
             </button>
           ))}
@@ -96,11 +103,16 @@ function EditLabels({
     </Dialog>
   )
 }
+function closeMenu(e: MouseEvent<HTMLDivElement>) {
+  if ((e.target as Element).closest('button')) e.currentTarget.hidePopover()
+}
+
 export function BatchBar({
   userId,
   selected,
   visibleIds,
   clear,
+  exit,
   remove,
   category,
   all,
@@ -110,6 +122,7 @@ export function BatchBar({
   selected: Selection
   visibleIds: Set<string>
   clear: () => void
+  exit: () => void
   remove: (id: string) => void
   category?: CategoryDTO
   all: () => void
@@ -118,18 +131,24 @@ export function BatchBar({
   const { t } = useI18n(),
     id = useId(),
     [tray, setTray] = useState(false),
-    [editing, setEditing] = useState(false),
+    [dialog, setDialog] = useState<'categories' | 'labels' | null>(null),
     client = useQueryClient()
-  const libs = useQuery({ queryKey: ['libraries'], queryFn: api.libraries }),
+  const libs = useQuery({
+      queryKey: ['libraries'],
+      queryFn: api.libraries,
+      enabled: tray && selected.size > 0,
+    }),
     items = [...selected.values()],
     ids = items.map((a) => a.id),
     other = ids.filter((id) => !visibleIds.has(id)).length,
     manageable = items.filter((a) => a.can_manage),
     local = items.filter((a) => a.library_id === category?.library_id)
+  const plugin = useRunPlugin({ batch: manageable })
+  const close = () => setDialog(null)
   const saved = () => {
     for (const key of ['archives', 'categories', 'memberships', 'libraries'])
       void client.invalidateQueries({ queryKey: [key] })
-    clear()
+    exit()
   }
   async function mark(status: 'read' | 'unread') {
     if (!isLocalProgressEnabled(userId)) return api.batchReadStatus(ids, status)
@@ -137,11 +156,40 @@ export function BatchBar({
       markLocalReadStatus(userId, a.id, a.active_revision_id, status, a.page_count)
   }
   const action = useMutation({ mutationFn: (f: () => Promise<unknown>) => f(), onSuccess: saved })
+  const empty = !items.length
+  const summary = t(other ? 'gallery.selectedOffPage' : 'gallery.selected', {
+    n: ids.length,
+    other,
+  })
+  const selection = (
+    <>
+      <button onClick={all}>{t('gallery.all')}</button>
+      <button onClick={invert}>{t('gallery.invert')}</button>
+      <button disabled={empty} onClick={clear}>
+        {t('gallery.clear')}
+      </button>
+    </>
+  )
+  const primary = (
+    <>
+      <button disabled={empty} onClick={() => setDialog('categories')}>
+        {t('gallery.batchCategories')}
+      </button>
+      <button disabled={!manageable.length} onClick={() => setDialog('labels')}>
+        {t('gallery.labels')}
+        {manageable.length > 0 && manageable.length !== items.length && (
+          <span className="batch-ratio">{` (${manageable.length}/${items.length})`}</span>
+        )}
+      </button>
+    </>
+  )
+  const caret = <span aria-hidden="true"> ▾</span>
   return (
-    <aside className="batch-bar panel">
-      <fieldset disabled={action.isPending} className="actions">
-        <button popoverTarget={id} aria-expanded={tray}>
-          {t(other ? 'gallery.selectedOffPage' : 'gallery.selected', { n: ids.length, other })} ▴
+    <aside className="batch-bar" aria-label={t('gallery.multi')}>
+      <fieldset disabled={action.isPending} className="batch-row">
+        <button className="batch-count" popoverTarget={id} aria-expanded={tray} title={summary}>
+          <span>{summary}</span>
+          {caret}
         </button>
         <div
           id={id}
@@ -149,6 +197,10 @@ export function BatchBar({
           className="display-panel panel selected-tray"
           onToggle={(e) => setTray(e.newState === 'open')}
         >
+          {tray && <strong>{summary}</strong>}
+          {tray && !empty && (
+            <p>{t('gallery.manageable', { n: manageable.length, total: items.length })}</p>
+          )}
           {tray &&
             items.map((a) => (
               <div key={a.id}>
@@ -168,44 +220,68 @@ export function BatchBar({
               </div>
             ))}
         </div>
-        <button onClick={all}>{t('gallery.all')}</button>
-        <button onClick={invert}>{t('gallery.invert')}</button>
-        <button onClick={clear}>{t('gallery.clear')}</button>
-        <MembershipPicker items={items} batch />
-        {manageable.length > 0 && <RunPluginButton batch={manageable} />}
-        {category && local.length > 0 && (
-          <button
-            onClick={() =>
-              action.mutate(() =>
-                api.removeCategoryArchives(
-                  category.id,
-                  local.map((a) => a.id),
-                ),
-              )
-            }
-          >
-            {t('gallery.removeCategory')}
+        <div className="batch-group">
+          <div className="batch-wide">{selection}</div>
+          <button className="batch-narrow" popoverTarget={id + '-select'}>
+            {t('gallery.selectionMenu')}
+            {caret}
           </button>
-        )}
-        {manageable.length > 0 && (
-          <button onClick={() => setEditing(true)}>
-            {t('gallery.labels')}
-            {manageable.length !== items.length && ` (${manageable.length}/${items.length})`}
+          <div id={id + '-select'} popover="auto" className="batch-menu panel" onClick={closeMenu}>
+            {selection}
+          </div>
+        </div>
+        <div className="batch-group">
+          <div className="batch-wide">{primary}</div>
+          <button disabled={empty} popoverTarget={id + '-actions'}>
+            <span className="batch-wide">{t('gallery.more')}</span>
+            <span className="batch-narrow">{t('gallery.actionsMenu')}</span>
+            {caret}
           </button>
-        )}
-        <button onClick={() => action.mutate(() => api.batchFavorite(ids, true))}>
-          {t('gallery.fav')}
-        </button>
-        <button onClick={() => action.mutate(() => api.batchFavorite(ids, false))}>
-          {t('gallery.unfav')}
-        </button>
-        <button onClick={() => action.mutate(() => mark('read'))}>{t('reader.markRead')}</button>
-        <button onClick={() => action.mutate(() => mark('unread'))}>
-          {t('reader.markUnread')}
-        </button>
+          <div id={id + '-actions'} popover="auto" className="batch-menu panel" onClick={closeMenu}>
+            <div className="batch-narrow">{primary}</div>
+            <button onClick={() => action.mutate(() => api.batchFavorite(ids, true))}>
+              {t('gallery.fav')}
+            </button>
+            <button onClick={() => action.mutate(() => api.batchFavorite(ids, false))}>
+              {t('gallery.unfav')}
+            </button>
+            <button onClick={() => action.mutate(() => mark('read'))}>
+              {t('reader.markRead')}
+            </button>
+            <button onClick={() => action.mutate(() => mark('unread'))}>
+              {t('reader.markUnread')}
+            </button>
+            {category && local.length > 0 && (
+              <button
+                onClick={() =>
+                  action.mutate(() =>
+                    api.removeCategoryArchives(
+                      category.id,
+                      local.map((a) => a.id),
+                    ),
+                  )
+                }
+              >
+                {t('gallery.removeCategory')}
+              </button>
+            )}
+            {plugin.button}
+          </div>
+        </div>
+        <div className="batch-group">
+          <button onClick={exit}>{t('gallery.exit')}</button>
+        </div>
       </fieldset>
       {action.error && <ErrorBox error={action.error} />}
-      {editing && <EditLabels items={items} close={() => setEditing(false)} saved={saved} />}
+      {dialog === 'categories' && (
+        <Dialog title={t('gallery.batchCategories')} close={close}>
+          <div className="category-picker stack">
+            <MembershipFields items={items} />
+          </div>
+        </Dialog>
+      )}
+      {dialog === 'labels' && <EditLabels items={items} close={close} saved={saved} />}
+      {plugin.dialog}
     </aside>
   )
 }

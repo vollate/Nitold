@@ -105,6 +105,9 @@ func (c *compiler) term(t TermExpr) (string, error) {
 		}
 		return col + op + c.bind(n) + "::bigint", nil
 	case Label:
+		if t.Value == ":untag" {
+			return "a.is_untagged", nil
+		}
 		op := "="
 		v := t.Value
 		if strings.ContainsAny(v, "*?") {
@@ -112,7 +115,7 @@ func (c *compiler) term(t TermExpr) (string, error) {
 			v = labelLike.Replace(v)
 		}
 		k := op + c.bind(v)
-		return `EXISTS(SELECT FROM qi.archive_labels al JOIN qi.labels l ON l.id=al.label_id WHERE al.archive_id=a.id AND (l.normalized_key` + k + ` OR EXISTS(SELECT FROM qi.label_aliases x WHERE x.label_id=l.id AND x.normalized_key` + k + `)))`, nil
+		return `EXISTS(SELECT FROM qi.archive_labels al JOIN qi.labels l ON l.id=al.label_id WHERE al.archive_id=a.id AND NOT l.is_system AND (l.normalized_key` + k + ` OR EXISTS(SELECT FROM qi.label_aliases x WHERE x.label_id=l.id AND x.normalized_key` + k + `)))`, nil
 	case Text, Phrase, Title:
 		p := "a.title_sort LIKE " + c.bind(pattern(catalog.NormalizeKey(t.Value)))
 		if t.Kind != Title {

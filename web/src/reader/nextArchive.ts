@@ -76,11 +76,14 @@ export type QueueItem = { id: string; title: string }
 export type CatalogQueue = {
   back: string
   items: QueueItem[]
+  // Catalog window boundaries, independent of how many duplicate rows were skipped.
   offset: number
+  nextOffset?: number
   limit: number
   total: number
 }
 export type NextTarget = { next: QueueItem; back: string; queue: CatalogQueue }
+export type PrevTarget = { prev: QueueItem; back: string; queue: CatalogQueue }
 
 function record(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -90,7 +93,7 @@ function count(v: unknown): v is number {
 }
 export function catalogQueue(raw: unknown): CatalogQueue | null {
   if (!record(raw)) return null
-  const { back, items, offset, limit, total } = raw
+  const { back, items, offset, nextOffset, limit, total } = raw
   if (
     back !== catalogBack(back) ||
     typeof back !== 'string' ||
@@ -98,6 +101,7 @@ export function catalogQueue(raw: unknown): CatalogQueue | null {
     !items.length ||
     !validLimit(limit) ||
     !count(offset) ||
+    (nextOffset !== undefined && (!count(nextOffset) || nextOffset <= offset)) ||
     !count(total)
   )
     return null
@@ -113,7 +117,14 @@ export function catalogQueue(raw: unknown): CatalogQueue | null {
       return null
     rows.push({ id: item.id, title: item.title })
   }
-  return { back, items: rows, offset, limit, total }
+  return {
+    back,
+    items: rows,
+    offset,
+    limit,
+    total,
+    ...(nextOffset !== undefined && { nextOffset }),
+  }
 }
 
 export function inQueueNext(queue: CatalogQueue | null, currentId: string): NextTarget | null {
@@ -122,6 +133,12 @@ export function inQueueNext(queue: CatalogQueue | null, currentId: string): Next
   return idx >= 0 && idx + 1 < queue.items.length
     ? { next: queue.items[idx + 1], back: queue.back, queue }
     : null
+}
+
+export function inQueuePrev(queue: CatalogQueue | null, currentId: string): PrevTarget | null {
+  if (!queue) return null
+  const idx = queue.items.findIndex((item) => item.id === currentId)
+  return idx > 0 ? { prev: queue.items[idx - 1], back: queue.back, queue } : null
 }
 
 type Fetchers = {
@@ -139,18 +156,30 @@ export function fetchCatalogPage(
     : fetchers.fetchArchives(searchParams, signal)
 }
 
-export async function resolveNextArchive(
-  opts: Fetchers & {
-    currentId: string
-    libraryId: string
-    back: string
-    queue: CatalogQueue | null
-    signal?: AbortSignal
-  },
-): Promise<NextTarget | null> {
+export type ArchiveLookup = Fetchers & {
+  currentId: string
+  libraryId: string
+  back: string
+  queue: CatalogQueue | null
+  signal?: AbortSignal
+}
+
+export function resolveNextArchive(opts: ArchiveLookup) {
+  return resolveAdjacentArchive(opts, 1, inQueueNext)
+}
+
+export function resolvePrevArchive(opts: ArchiveLookup) {
+  return resolveAdjacentArchive(opts, -1, inQueuePrev)
+}
+
+async function resolveAdjacentArchive<T>(
+  opts: ArchiveLookup,
+  step: 1 | -1,
+  inQueue: (queue: CatalogQueue | null, currentId: string) => T | null,
+): Promise<T | null> {
   const { currentId, libraryId, back, signal } = opts
   let queue = opts.queue
-  const known = inQueueNext(queue, currentId)
+  const known = inQueue(queue, currentId)
   if (known) return known
   // A direct reader link has no catalog URL; scope its default list to this library.
   const scoped = (url: string) =>
@@ -165,20 +194,24 @@ export async function resolveNextArchive(
     const items = res.items.map(row)
     if (!items.some((item) => item.id === currentId)) return null
     queue = { back, items, offset: params.offset, limit: params.limit, total: res.total }
-    const next = inQueueNext(queue, currentId)
-    if (next) return next
+    const adjacent = inQueue(queue, currentId)
+    if (adjacent) return adjacent
   }
-  if (queue.offset + queue.items.length >= queue.total) return null
-  const offset = queue.offset + queue.limit,
-    limit = queue.limit
-  const nextBack = withCatalogOffset(scoped(queue.back), offset, limit)
-  const res = await fetchPage(parseCatalogParams(nextBack, limit))
+  const { offset, limit, nextOffset = offset + limit } = queue
+  if (step < 0 ? offset === 0 : nextOffset >= queue.total) return null
+  const pageOffset = step < 0 ? Math.max(0, offset - limit) : nextOffset
+  // Fetch with a temporary offset; back always points to the original catalog.
+  const url = withCatalogOffset(scoped(queue.back), pageOffset, limit)
+  const res = await fetchPage(parseCatalogParams(url, limit))
   const seen = new Set(queue.items.map((item) => item.id))
   const items = res.items.filter((item) => !seen.has(item.id)).map(row)
   if (!items.length) return null
-  return {
-    next: items[0],
-    back: nextBack,
-    queue: { back: nextBack, items, offset, limit, total: res.total },
+  const merged = {
+    ...queue,
+    items: step < 0 ? [...items, ...queue.items] : [...queue.items, ...items],
+    offset: step < 0 ? pageOffset : offset,
+    nextOffset: step < 0 ? nextOffset : pageOffset + limit,
+    total: res.total,
   }
+  return inQueue(merged, currentId)
 }

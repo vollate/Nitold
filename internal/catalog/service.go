@@ -73,6 +73,7 @@ type publicMetadata struct {
 	Cover       *int       `json:"cover_page_no"`
 	Count       int        `json:"page_count"`
 	Labels      []LabelDTO `json:"labels"`
+	IsUntagged  bool       `json:"is_untagged"`
 	SourceURL   *string    `json:"source_url"`
 }
 
@@ -90,7 +91,7 @@ func (s *Service) GetArchive(ctx context.Context, userID uuid.UUID, p *authz.Use
 	})
 	if err == nil {
 		if s.shared != nil {
-			m := publicMetadata{Title: d.Title, Description: d.Description, Cover: d.CoverPageNo, Count: d.PageCount, Labels: d.Labels, SourceURL: d.SourceURL}
+			m := publicMetadata{Title: d.Title, Description: d.Description, Cover: d.CoverPageNo, Count: d.PageCount, Labels: d.Labels, IsUntagged: d.IsUntagged, SourceURL: d.SourceURL}
 			_ = s.shared.SetJSON(ctx, s.shared.ArchiveMetaKey(id, version), m, cache.ArchiveMetaTTL)
 		}
 		d.CanManage = p.HasLibraryManage(d.LibraryID)
@@ -132,7 +133,7 @@ func (s *Service) SuggestLabels(ctx context.Context, p *authz.UserPolicy, librar
 	norm, tokens := labelSuggestionTerms(prefix)
 	f := authz.BuildArchiveSQL(*p, libs, false, 4)
 	rows, err := s.pool.Query(ctx, `SELECT l.id,n.name,l.name,l.normalized_key,l.is_system,count(*) FROM qi.archives a JOIN qi.archive_labels al ON al.archive_id=a.id JOIN qi.labels l ON l.id=al.label_id JOIN qi.namespaces n ON n.id=l.namespace_id
- WHERE (starts_with(l.normalized_key,$1) OR starts_with(l.name_key,$1)
+ WHERE NOT l.is_system AND (starts_with(l.normalized_key,$1) OR starts_with(l.name_key,$1)
    OR (length($1)>=3 AND l.name_key OPERATOR(public.%) $1)
    OR (cardinality($3::text[]) > 1 AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) tok WHERE strpos(l.normalized_key,tok) = 0))
    OR EXISTS (SELECT 1 FROM qi.label_aliases x WHERE x.label_id=l.id AND (

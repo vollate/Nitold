@@ -271,7 +271,7 @@ export function Pager({
   return (
     <nav className="pager pager-bottom" aria-label={t(`gallery.${position}`)}>
       <button disabled={page <= 1} onClick={() => go(page - 1)}>
-        ← {t('common.previous')}
+        ← <span className="max-sm:sr-only">{t('common.previous')}</span>
       </button>
       {pageNumbers(page, end).map((n, i) =>
         n === '…' ? (
@@ -283,7 +283,7 @@ export function Pager({
         ),
       )}
       <button disabled={page >= end} onClick={() => go(page + 1)}>
-        {t('common.next')} →
+        <span className="max-sm:sr-only">{t('common.next')}</span> →
       </button>
       <form
         onSubmit={(e) => {

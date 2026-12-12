@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { MetadataDraft } from '../archive/ArchiveEditor'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { api } from '../api/client'
-import type { ArchiveDetail, ArchiveReaderSettings, Progress, Preferences } from '../api/types'
+import { Link, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
+import { api, media } from '../api/client'
+import type {
+  ArchiveDetail,
+  ArchiveReaderSettings,
+  Progress,
+  Preferences,
+  Role,
+} from '../api/types'
 import { formatApiError, useI18n } from '../i18n'
-import { ErrorBox, Loading } from '../ui'
+import { Dialog, ErrorBox, Loading } from '../ui'
 import {
   ArrowLeft,
   BookNext,
@@ -13,6 +19,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Download,
   ExitNativeFullscreen,
   ExitWebFullscreen,
   Grid,
@@ -33,7 +40,16 @@ import {
 } from './localProgress'
 import { spread } from './pages'
 import PagedStage from './PagedStage'
-import { catalogQueue, inQueueNext, resolveNextArchive, type NextTarget } from './nextArchive'
+import {
+  catalogQueue,
+  inQueueNext,
+  inQueuePrev,
+  resolveNextArchive,
+  resolvePrevArchive,
+  type ArchiveLookup,
+  type NextTarget,
+  type PrevTarget,
+} from './nextArchive'
 import { ProgressWriter } from './sync'
 import { ArchivePreferences, type ReaderPreferences } from './preferences'
 import { readerSettings, settingChange, validOverrides, type ReaderSettings } from './settings'
@@ -60,21 +76,40 @@ function useReaderExit() {
   const { state } = useLocation()
   const back = catalogBack(state?.back)
   const from = returnTarget(state?.from)
-  return {
-    back,
-    from,
-    options: { replace: !from, state: from ? { back, queue: state?.queue } : undefined },
-  }
+  // The fallback '/' is a destination, not evidence of a catalog history entry.
+  return { ...(state?.back === back && { back }), from }
+}
+
+export function navigateArchive(
+  nav: NavigateFunction,
+  target: NextTarget | PrevTarget,
+  exit: ReturnType<typeof useReaderExit>,
+) {
+  const previous = 'prev' in target
+  const item = previous ? target.prev : target.next
+  return nav('/read/' + encodeURIComponent(item.id), {
+    replace: true,
+    state: { ...exit, queue: target.queue, ...(previous && { startAt: 'end' }) },
+  })
 }
 
 function ReturnLink() {
-  const { from, back, options } = useReaderExit()
+  const { from, back } = useReaderExit()
+  const nav = useNavigate()
   const { t } = useI18n()
   const label = t(from ? 'browser.overview' : 'reader.library')
   return (
     <Link
-      to={from ?? back}
-      {...options}
+      to={from ?? back ?? '/'}
+      replace
+      onClick={(e) => {
+        // Catalog and overview links pushed the one reader entry. Pop it rather
+        // than pushing a duplicate overview that would lead back to the reader.
+        if ((!from && !back) || !(window.history.state?.idx > 0)) return
+        if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+        e.preventDefault()
+        nav(-1)
+      }}
       className="button icon-btn"
       aria-label={label}
       title={label}
@@ -84,14 +119,15 @@ function ReturnLink() {
   )
 }
 
-type ReaderProps = { id: string; userId: string; preferences: ReaderPreferences }
+type Panel = 'info' | 'overview' | 'settings' | null
+type ReaderProps = { id: string; userId: string; role: Role; preferences: ReaderPreferences }
 
 export default function Reader(props: ReaderProps) {
   const local = useLocalProgressMode(props.userId)
   return <ReaderSession key={`${props.userId}:${local}`} {...props} local={local} />
 }
 
-function ReaderSession({ id, userId, preferences, local }: ReaderProps & { local: boolean }) {
+function ReaderSession({ id, userId, role, preferences, local }: ReaderProps & { local: boolean }) {
   const { t } = useI18n()
   const [session, setSession] = useState<Session>(),
     [error, setError] = useState<unknown>(),
@@ -143,6 +179,7 @@ function ReaderSession({ id, userId, preferences, local }: ReaderProps & { local
     <Viewport
       key={epoch}
       userId={userId}
+      role={role}
       local={local}
       initial={session}
       preferences={preferences}
@@ -159,14 +196,56 @@ function ReaderSession({ id, userId, preferences, local }: ReaderProps & { local
     </main>
   )
 }
+function useArchiveTarget<T>(
+  opts: ArchiveLookup,
+  near: boolean,
+  inQueue: (queue: ArchiveLookup['queue'], id: string) => T | null,
+  resolve: (opts: ArchiveLookup) => Promise<T | null>,
+) {
+  // undefined = unresolved (including failed prefetch); null = confirmed boundary.
+  const [target, setTarget] = useState<T | null | undefined>(
+    () => inQueue(opts.queue, opts.currentId) ?? undefined,
+  )
+  const pending = useRef<{
+    controller: AbortController
+    result: Promise<T | null>
+  } | null>(null)
+  const lookup = useCallback(() => {
+    if (target !== undefined) return Promise.resolve(target)
+    if (pending.current) return pending.current.result
+    const controller = new AbortController()
+    const result = resolve({ ...opts, signal: controller.signal })
+      .then((found) => {
+        controller.signal.throwIfAborted()
+        setTarget(found)
+        return found
+      })
+      .finally(() => {
+        if (pending.current?.controller === controller) pending.current = null
+      })
+    pending.current = { controller, result }
+    return result
+  }, [opts, resolve, target])
+  useEffect(() => {
+    if (near && target === undefined) void lookup().catch(() => {})
+    return () => {
+      pending.current?.controller.abort()
+      pending.current = null
+    }
+  }, [near, target, lookup])
+  return [target, lookup] as const
+}
+
 export function Viewport({
   userId,
+  role,
   local,
   initial,
   preferences,
   restart,
 }: {
   userId: string
+  role: Role
   local: boolean
   initial: Session
   preferences: ReaderPreferences
@@ -174,8 +253,13 @@ export function Viewport({
 }) {
   const { t } = useI18n()
   const loc = useLocation()
-  const { back } = useReaderExit()
-  const [jump] = useState(() => requestedPage(loc.search, initial.a.page_count))
+  const exit = useReaderExit()
+  const { back = '/' } = exit
+  const [jump] = useState(() =>
+    loc.state?.startAt === 'end'
+      ? initial.a.page_count
+      : requestedPage(loc.search, initial.a.page_count),
+  )
   const [a, setArchive] = useState(initial.a),
     [page, setPage] = useState(jump ?? (initial.open.current_page || 1)),
     [status, setStatus] = useState(initial.open.read_status)
@@ -197,24 +281,48 @@ export function Viewport({
   const rtl = settings.direction === 'rtl'
   const navRtl = mode !== 'webtoon' && rtl
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'deviceSaved'>('idle'),
-    [settingsOpen, setSettingsOpen] = useState(false),
     settingsButton = useRef<HTMLButtonElement>(null),
+    infoButton = useRef<HTMLButtonElement>(null),
     [archiveError, setArchiveError] = useState<unknown>(),
     [metadata, setMetadata] = useState<MetadataDraft>({}),
     [scrubPage, setScrubPage] = useState<number | null>(null),
     [scrubbing, setScrubbing] = useState(false),
     [jumpInput, setJumpInput] = useState<string | null>(null),
     jumpField = useRef<HTMLInputElement>(null),
-    [dialog, setDialog] = useState<'info' | 'overview' | null>(null)
+    [dialog, setDialog] = useState<Panel>(null),
+    [pendingPanel, setPendingPanel] = useState<Panel>()
+  const settingsOpen = dialog === 'settings'
+  function showPanel(next: Panel) {
+    setPendingPanel(undefined)
+    if (dialog === 'info' && next === null) infoButton.current?.focus()
+    setDialog(next)
+  }
+  function requestPanel(next: Panel) {
+    if (dialog === 'info' && metadata.title !== undefined && metadata.title !== a.title)
+      setPendingPanel(next)
+    else showPanel(next)
+  }
+  const toggleInfo = () => requestPanel(dialog === 'info' ? null : 'info')
   const [syncError, setSyncError] = useState<unknown>(),
     [cloudPage, setCloudPage] = useState<number>(),
     currentPage = useRef(page),
     [busy, setBusy] = useState(false),
     [error, setError] = useState<unknown>(initial.prefsError)
   const readerRef = useRef<HTMLElement>(null)
+  const headRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const reader = readerRef.current!
+    const head = headRef.current!
+    const syncHeight = () =>
+      reader.style.setProperty('--reader-head-height', `${head.getBoundingClientRect().height}px`)
+    syncHeight()
+    const observer = new ResizeObserver(syncHeight)
+    observer.observe(head, { box: 'border-box' })
+    return () => observer.disconnect()
+  }, [])
   const display = useReaderDisplay({
     readerRef,
-    locked: settingsOpen || dialog !== null || jumpInput !== null || scrubbing,
+    locked: dialog !== null || jumpInput !== null || scrubbing,
     onError: setError,
   })
   const web = display.mode === 'web-fullscreen'
@@ -288,14 +396,17 @@ export function Viewport({
   }, [userId, id, total, local])
   useEffect(() => {
     const params = new URLSearchParams(loc.search)
-    if (jump === null || !params.has('page')) return
+    const atEnd = loc.state?.startAt === 'end'
+    if (jump === null || (!atEnd && !params.has('page'))) return
     if (jump !== initial.open.current_page) {
       writer.turn(jump)
     }
     params.delete('page')
+    const state = atEnd ? { ...loc.state } : loc.state
+    if (atEnd) delete state.startAt
     nav(
       { pathname: loc.pathname, search: params.toString(), hash: loc.hash },
-      { replace: true, state: loc.state },
+      { replace: true, state },
     )
   }, [writer, jump, initial.open.current_page, nav, loc])
   useEffect(() => {
@@ -313,62 +424,38 @@ export function Viewport({
   const pages = useMemo(() => spread(page, total, double, offset), [page, total, double, offset]),
     first = pages[0],
     last = pages[pages.length - 1]
-  const [initialQueue] = useState(() => catalogQueue(loc.state?.queue))
-  // undefined = not resolved; null = confirmed end of list.
-  const [nextTarget, setNextTarget] = useState<NextTarget | null | undefined>(
-    () => inQueueNext(initialQueue, id) ?? undefined,
+  const [catalog] = useState(() => ({
+    currentId: id,
+    libraryId: a.library_id,
+    back,
+    queue: catalogQueue(loc.state?.queue),
+    fetchArchives: api.archives,
+    fetchCategoryArchives: api.listCategoryArchives,
+  }))
+  const [prevTarget, lookupPrev] = useArchiveTarget(
+    catalog,
+    Boolean(catalog.queue) && first <= 2,
+    inQueuePrev,
+    resolvePrevArchive,
+  )
+  const [nextTarget, lookupNext] = useArchiveTarget(
+    catalog,
+    last >= total - 1,
+    inQueueNext,
+    resolveNextArchive,
   )
   const [navigating, setNavigating] = useState(false),
     navigatingRef = useRef(false)
-  const pending = useRef<{
-    controller: AbortController
-    result: Promise<NextTarget | null>
-  } | null>(null)
-  const lookup = useCallback(() => {
-    if (pending.current) return pending.current.result
-    const controller = new AbortController()
-    const result = resolveNextArchive({
-      currentId: id,
-      libraryId: a.library_id,
-      back,
-      queue: initialQueue,
-      fetchArchives: api.archives,
-      fetchCategoryArchives: api.listCategoryArchives,
-      signal: controller.signal,
-    })
-      .then((target) => {
-        controller.signal.throwIfAborted()
-        setNextTarget(target)
-        return target
-      })
-      .finally(() => {
-        if (pending.current?.controller === controller) pending.current = null
-      })
-    pending.current = { controller, result }
-    return result
-  }, [id, a.library_id, back, initialQueue])
-  const nearEnd = last >= Math.max(1, total - 1)
-  useEffect(() => {
-    if (nearEnd && nextTarget === undefined) void lookup().catch(() => {}) // retry on explicit advance
-    return () => {
-      pending.current?.controller.abort()
-      pending.current = null
-    }
-  }, [nearEnd, nextTarget, lookup])
-  async function goNextArchive() {
+  async function goArchive(forward: boolean) {
     if (busy || navigatingRef.current) return
     navigatingRef.current = true
     setNavigating(true)
     try {
-      const target = nextTarget === undefined ? await lookup() : nextTarget
-      if (!mounted.current) return
-      if (!target) return
-      if (page < total) writer.turn(total)
+      const target = await (forward ? lookupNext() : lookupPrev())
+      if (!mounted.current || !target) return
+      if (forward && page < total) writer.turn(total)
       await writer.flush(true).catch(() => {})
-      if (mounted.current)
-        nav('/read/' + encodeURIComponent(target.next.id), {
-          state: { back: target.back, queue: target.queue },
-        })
+      if (mounted.current) navigateArchive(nav, target, exit)
     } catch (e) {
       if (mounted.current && !(e instanceof DOMException && e.name === 'AbortError')) setError(e)
     } finally {
@@ -376,6 +463,12 @@ export function Viewport({
       if (mounted.current) setNavigating(false)
     }
   }
+  const goNextArchive = () => goArchive(true)
+  const goPrevArchive = () => goArchive(false)
+  const prevTitle =
+    first === 1 && prevTarget
+      ? t('reader.prevArchiveTitle', { title: prevTarget.prev.title })
+      : undefined
   const nextTitle =
     last === total && nextTarget
       ? t('reader.nextArchiveTitle', { title: nextTarget.next.title })
@@ -392,8 +485,9 @@ export function Viewport({
   function move(forward: boolean) {
     if (forward) {
       if (last < total) turn(last + 1)
-      else if (last === total) void goNextArchive()
+      else if (last === total && nextTarget !== null) void goNextArchive()
     } else if (first > 1) turn(spread(first - 1, total, double, offset)[0])
+    else if (first === 1 && prevTarget !== null) void goPrevArchive()
   }
   useEffect(() => {
     if (!settingsOpen) return
@@ -406,7 +500,7 @@ export function Viewport({
       // Release the header's focus lock before unmounting a focused setting.
       const active = document.activeElement
       if (active instanceof HTMLElement && active.closest('.reader-settings-panel')) active.blur()
-      setSettingsOpen(false)
+      setDialog(null)
     }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('focusin', outside)
@@ -422,25 +516,27 @@ export function Viewport({
   }
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.defaultPrevented) return
+      if (e.defaultPrevented || e.isComposing) return
+      // Native popovers and nested dialogs own their shortcuts and Escape.
+      if (dialog === 'info' && readerRef.current?.querySelector(':modal, :popover-open')) return
       if (e.key === 'Tab' && !display.barsVisible && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
         display.revealForTab(e.shiftKey)
         return
       }
       if (e.key === 'Escape') {
-        // Let the topmost dialog handle cancel, including unsaved draft confirmation.
-        if (dialog !== null) return
-        if (jumpInput !== null) closeJump()
+        if (dialog === 'overview') return
+        if (dialog === 'info') requestPanel(null)
+        else if (jumpInput !== null) closeJump()
         else if (settingsOpen) {
-          setSettingsOpen(false)
+          setDialog(null)
           settingsButton.current?.focus()
         } else if (web) display.exitWebFullscreen()
         else return
         e.preventDefault()
         return
       }
-      if (settingsOpen || dialog === 'info' || e.ctrlKey || e.metaKey || e.altKey) return
+      if (settingsOpen || e.ctrlKey || e.metaKey || e.altKey) return
       const key = e.key.toLowerCase()
       if (
         e.target instanceof HTMLElement &&
@@ -450,10 +546,16 @@ export function Viewport({
         return
       if (key === 'o') {
         e.preventDefault()
-        if (!e.repeat) setDialog((open) => (open === 'overview' ? null : 'overview'))
+        if (!e.repeat) requestPanel(dialog === 'overview' ? null : 'overview')
         return
       }
       if (dialog === 'overview') return
+      if (key === 'i') {
+        e.preventDefault()
+        if (!e.repeat) toggleInfo()
+        return
+      }
+      if (dialog === 'info') return
       switch (key) {
         case 'home':
           turn(1)
@@ -471,17 +573,14 @@ export function Viewport({
           break
         case ' ':
           if (!e.shiftKey && e.target instanceof HTMLElement && e.target.closest('button,a')) return
-          if (mode === 'webtoon') strip.current?.scrollStep(e.shiftKey ? -1 : 1)
-          else move(!e.shiftKey)
+          if (mode !== 'webtoon' || !strip.current?.scrollStep(e.shiftKey ? -1 : 1))
+            move(!e.shiftKey)
           break
         case 'f':
           if (!e.repeat) {
             if (e.shiftKey) void display.toggleWebFullscreen()
             else void display.toggleNativeFullscreen()
           }
-          break
-        case 'i':
-          if (!e.repeat) setDialog('info')
           break
         default:
           return
@@ -564,7 +663,12 @@ export function Viewport({
       onPointerMove={display.onPointerMove}
       onPointerLeave={display.onPointerLeave}
     >
-      <header className="reader-head" inert={!display.barsVisible} {...display.barHoverHandlers}>
+      <header
+        ref={headRef}
+        className="reader-head"
+        inert={!display.barsVisible}
+        {...display.barHoverHandlers}
+      >
         <ReturnLink />
         <div className="reader-title">
           <h1 title={a.title}>{a.title}</h1>
@@ -594,15 +698,26 @@ export function Viewport({
           className="icon-btn"
           title={t('reader.overviewTitle')}
           aria-label={t('reader.overviewTitle')}
-          onClick={() => setDialog('overview')}
+          onClick={() => requestPanel('overview')}
         >
           <Grid />
         </button>
+        <a
+          className="button icon-btn"
+          href={media.download(a.id)}
+          download
+          title={t('drawer.download')}
+          aria-label={t('drawer.download')}
+        >
+          <Download />
+        </a>
         <button
+          ref={infoButton}
           className="icon-btn"
           title={t('reader.infoTitle')}
           aria-label={t('reader.infoTitle')}
-          onClick={() => setDialog('info')}
+          aria-pressed={dialog === 'info'}
+          onClick={toggleInfo}
         >
           <Info />
         </button>
@@ -613,7 +728,7 @@ export function Viewport({
           title={t('reader.settings')}
           aria-controls="reader-settings"
           aria-expanded={settingsOpen}
-          onClick={() => setSettingsOpen(!settingsOpen)}
+          onClick={() => requestPanel(settingsOpen ? null : 'settings')}
         >
           <Settings />
         </button>
@@ -637,7 +752,7 @@ export function Viewport({
           />
         )}
       </header>
-      <div className="canvas">
+      <div className="canvas" inert={dialog === 'info'}>
         {mode === 'webtoon' ? (
           <Webtoon
             archive={a}
@@ -668,13 +783,17 @@ export function Viewport({
             fit={fit}
             preset={preset}
             preload={settings.preload_pages}
-            previous={!busy && !navigating && first > 1}
+            previous={!busy && !navigating && (first > 1 || prevTarget !== null)}
             next={!busy && !navigating && (last < total || nextTarget !== null)}
             move={move}
           />
         )}
       </div>
-      <footer className="reader-foot" inert={!display.barsVisible} {...display.barHoverHandlers}>
+      <footer
+        className="reader-foot"
+        inert={!display.barsVisible || dialog === 'info'}
+        {...display.barHoverHandlers}
+      >
         {error ? <ErrorBox error={error} /> : null}
         {archiveError ? <ErrorBox error={archiveError} retry={() => changeArchive({})} /> : null}
         <div className="reader-nav" dir={navRtl ? 'rtl' : 'ltr'}>
@@ -689,12 +808,19 @@ export function Viewport({
           </button>
           <button
             className="icon-btn"
-            aria-label={t('common.previous')}
-            title={t('common.previous')}
-            disabled={busy || navigating || first === 1}
+            data-work-step={prevTitle ? 'prev' : undefined}
+            aria-label={prevTitle ?? t('common.previous')}
+            title={prevTitle ?? t('common.previous')}
+            disabled={busy || navigating || (first === 1 && prevTarget === null)}
             onClick={() => move(false)}
           >
-            {navRtl ? <ChevronRight /> : <ChevronLeft />}
+            {prevTitle ? (
+              <BookNext className={navRtl ? undefined : '-scale-x-100'} />
+            ) : navRtl ? (
+              <ChevronRight />
+            ) : (
+              <ChevronLeft />
+            )}
           </button>
           <input
             type="range"
@@ -716,6 +842,7 @@ export function Viewport({
           {jumpInput === null ? (
             <button
               className="page-readout"
+              data-width-sample={double ? `${total}–${total} / ${total}` : `${total} / ${total}`}
               dir="ltr"
               title={t('reader.jump')}
               onClick={() => setJumpInput(String(page))}
@@ -748,17 +875,15 @@ export function Viewport({
             </form>
           )}
           <button
-            className={nextTitle ? 'reader-next-archive' : 'icon-btn'}
+            className="icon-btn"
+            data-work-step={nextTitle ? 'next' : undefined}
             disabled={busy || navigating || (last === total && nextTarget === null)}
             title={nextTitle ?? t('common.next')}
             aria-label={nextTitle ?? t('common.next')}
             onClick={() => move(true)}
           >
             {nextTitle ? (
-              <>
-                <BookNext className={navRtl ? '-scale-x-100' : undefined} />
-                <bdi>{t('reader.nextArchive')}</bdi>
-              </>
+              <BookNext className={navRtl ? '-scale-x-100' : undefined} />
             ) : navRtl ? (
               <ChevronLeft />
             ) : (
@@ -826,13 +951,29 @@ export function Viewport({
           back={back}
           draft={metadata}
           setDraft={setMetadata}
-          page={page}
-          jump={turn}
+          role={role}
           a={a}
           update={updateArchive}
-          openOverview={() => setDialog('overview')}
-          close={() => setDialog(null)}
+          close={() => requestPanel(null)}
         />
+      )}
+      {pendingPanel !== undefined && (
+        <Dialog title={t('drawer.discardChanges')} close={() => setPendingPanel(undefined)}>
+          <div className="actions">
+            <button autoFocus onClick={() => setPendingPanel(undefined)}>
+              {t('common.cancel')}
+            </button>
+            <button onClick={() => showPanel(pendingPanel)}>{t('drawer.keepDraft')}</button>
+            <button
+              onClick={() => {
+                setMetadata({})
+                showPanel(pendingPanel)
+              }}
+            >
+              {t('personal.discardDraft')}
+            </button>
+          </div>
+        </Dialog>
       )}
     </main>
   )

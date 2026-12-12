@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -125,6 +126,16 @@ func (h apiTest) fetch(path string, s session, status int, etag string) (http.He
 	}
 	return res.Header, data
 }
+
+func assertDownloadName(t *testing.T, headers http.Header, want string) {
+	t.Helper()
+	value := headers.Get("Content-Disposition")
+	kind, params, err := mime.ParseMediaType(value)
+	if err != nil || kind != "attachment" || params["filename"] != want || !strings.Contains(value, `filename*=UTF-8''`) {
+		t.Fatalf("download name: want %q, got %q (%v)", want, value, err)
+	}
+}
+
 func assertFields(t *testing.T, v, want obj) {
 	t.Helper()
 	for k, x := range want {
@@ -133,14 +144,37 @@ func assertFields(t *testing.T, v, want obj) {
 		}
 	}
 }
+
+func assertUntagged(t *testing.T, archive obj) {
+	t.Helper()
+	assertFields(t, archive, obj{"is_untagged": true})
+	if labels, ok := archive["labels"].([]any); !ok || len(labels) != 0 {
+		t.Fatalf("expected labels: [], got %v", archive["labels"])
+	}
+}
+
+func (h apiTest) untagLabelID(boss session) float64 {
+	h.t.Helper()
+	for _, item := range h.get("admin/labels", boss)["items"].([]any) {
+		label := item.(obj)
+		if label["normalized_key"] == ":untag" {
+			assertFields(h.t, label, obj{"is_system": true})
+			return label["id"].(float64)
+		}
+	}
+	h.t.Fatal("admin/labels missing :untag")
+	return 0
+}
+
 func firstLabel(t *testing.T, v obj, key string) obj {
 	t.Helper()
+	assertFields(t, v, obj{"is_untagged": false})
 	labels := v["labels"].([]any)
 	if len(labels) != 1 {
 		t.Fatal(labels)
 	}
 	l := labels[0].(obj)
-	assertFields(t, l, obj{"normalized_key": key, "is_system": key == ":untag"})
+	assertFields(t, l, obj{"normalized_key": key, "is_system": false})
 	return l
 }
 
@@ -204,8 +238,9 @@ func TestM1E2E(t *testing.T) {
 	book, folder := archives[0].(obj), archives[1].(obj)
 	assertFields(t, book, obj{"title": "comic-a", "page_count": 3., "format": "zip"})
 	assertFields(t, folder, obj{"title": "folder-b", "page_count": 2., "format": "folder"})
-	untag := firstLabel(t, book, ":untag")["id"]
-	firstLabel(t, folder, ":untag")
+	assertUntagged(t, book)
+	assertUntagged(t, folder)
+	untag := h.untagLabelID(boss)
 	bookID, folderID := book["id"].(string), folder["id"].(string)
 	detail := "archives/" + bookID
 	rev := book["active_revision_id"].(string)
@@ -311,12 +346,16 @@ func TestM1E2E(t *testing.T) {
 		t.Fatal("missing raw archive ETag")
 	}
 	h.fetch(download, session{}, 401, rawTag)
-	if !bytes.Equal(raw, zipBytes) || rawHeaders.Get("Content-Type") != "application/zip" || !strings.HasSuffix(rawHeaders.Get("Content-Disposition"), `.zip"`) {
+	if !bytes.Equal(raw, zipBytes) || rawHeaders.Get("Content-Type") != "application/zip" {
 		t.Fatal("not the raw ZIP", rawHeaders)
 	}
-	h.fetch(download, reader, 200, "")
+	assertDownloadName(t, rawHeaders, "comic-a.zip")
+	patch(bookID, 200, mgr, obj{"title": "新标题 かな (1).zip"})
+	rawHeaders, _ = h.fetch(download, reader, 200, "")
+	assertDownloadName(t, rawHeaders, "新标题 かな (1).zip")
 	h.fetch(download, reader, 429, "")
-	_, raw = h.fetch(fp+"/download", boss, 200, "")
+	rawHeaders, raw = h.fetch(fp+"/download", boss, 200, "")
+	assertDownloadName(t, rawHeaders, "folder-b.zip")
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	check(t, err)
 	if len(zr.File) != 2 {

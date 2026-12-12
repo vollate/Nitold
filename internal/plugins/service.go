@@ -278,7 +278,14 @@ func (s *Service) ListPlugins(ctx context.Context, actor uuid.UUID) (any, error)
 	}
 	builtinItems := make([]map[string]any, 0, len(packages))
 	for _, b := range packages {
-		builtinItems = append(builtinItems, map[string]any{"builtin_name": b.Name, "manifest": b.Manifest})
+		sum, err := packageHash(b.Manifest, b.Source)
+		if err != nil {
+			return nil, err
+		}
+		// Match the bytea hex representation in the installed plugin DTO.
+		builtinItems = append(builtinItems, map[string]any{
+			"builtin_name": b.Name, "manifest": b.Manifest, "package_sha256": `\x` + hex.EncodeToString(sum),
+		})
 	}
 	mode := "local"
 	if s.runner.Endpoint != "" {
@@ -528,6 +535,11 @@ var legacyBuiltinInputs = sync.OnceValues(func() (map[string]map[string]any, err
 			return nil, err
 		}
 		schemas[hex.EncodeToString(sum)] = b.Parsed.InputSchema
+		if b.Name == "neo-ehentai" {
+			// Original pre-inputSchema package (before uploader decoding).
+			// A source change must not hide its URL input before admin resync.
+			schemas["bef95a16da26a45ae2468316c8a88beca1412a35985a64e99b586d88dd69b4a5"] = b.Parsed.InputSchema
+		}
 	}
 	return schemas, nil
 })

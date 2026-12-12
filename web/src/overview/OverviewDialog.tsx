@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { ArchiveDetail } from '../api/types'
 import { useI18n } from '../i18n'
 import { backdropClick } from '../backdrop'
+import { X } from '../ui/Icons'
 import PageGrid from './PageGrid'
 
 export default function OverviewDialog({
@@ -39,6 +40,15 @@ export default function OverviewDialog({
     >
       <div className="section-line">
         <h2 id="overview-title">{t('browser.overview')}</h2>
+        <button
+          type="button"
+          className="icon-btn"
+          title={t('common.close')}
+          aria-label={t('common.close')}
+          onClick={close}
+        >
+          <X />
+        </button>
       </div>
       <PageGrid
         a={a}
