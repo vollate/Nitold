@@ -86,6 +86,46 @@ async function checkPluginLayout(page) {
 
 const emptyPrefs = { reader_settings: {}, ui_settings: {}, row_version: 0 }
 const settingsButton = (page) => page.locator('[aria-controls="reader-settings"]')
+async function assertFitHeight(page, count) {
+  const reader = page.locator('.reader[data-display-mode="normal"]')
+  const images = reader.locator('.fit-height .sheets img')
+  await images.nth(count - 1).waitFor()
+  const { head, foot, canvas, rects } = await reader.evaluate((el) => ({
+    head: el.querySelector('.reader-head').getBoundingClientRect().bottom,
+    foot: el.querySelector('.reader-foot').getBoundingClientRect().top,
+    canvas: el.querySelector('.canvas').getBoundingClientRect().height,
+    rects: [...el.querySelectorAll('.sheets img')].map((img) =>
+      img.getBoundingClientRect().toJSON(),
+    ),
+  }))
+  assert.equal(rects.length, count)
+  assert.ok(canvas > 0 && Math.abs(canvas - (foot - head)) <= 1)
+  for (const img of rects) {
+    assert.ok(img.top >= head - 1, `image top ${img.top} behind header ${head}`)
+    assert.ok(img.bottom <= foot + 1, `image bottom ${img.bottom} behind footer ${foot}`)
+    assert.ok(Math.abs(img.height - canvas) <= 1 && img.width > 0)
+  }
+}
+
+async function assertBars(page, visible) {
+  await page.waitForFunction((visible) => {
+    const bars = [...document.querySelectorAll('.reader-head, .reader-foot')]
+    return (
+      document.querySelector('.reader')?.dataset.barsVisible === String(visible) &&
+      bars.length === 2 &&
+      bars.every((bar) => {
+        const style = getComputedStyle(bar)
+        return (
+          bar.inert === !visible &&
+          style.visibility === (visible ? 'visible' : 'hidden') &&
+          style.opacity === (visible ? '1' : '0') &&
+          (style.pointerEvents !== 'none') === visible
+        )
+      })
+    )
+  }, visible)
+}
+
 function archiveSettingsFixture() {
   const rows = new Map()
   return async (route) => {
@@ -155,10 +195,37 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     if (path === '/archives') json = { total: 1, items: [a] }
     if (path === '/plugins/configs') {
       configsRequested.push(new URL(req.url()).searchParams.get('library_id'))
-      json = { items: [{ id: 'tagger', library_id: 'lib', name: 'Tagger', enabled: true }] }
+      json = {
+        runtime: { enabled: true, available: true },
+        items: [
+          {
+            id: 'tagger',
+            library_id: 'lib',
+            name: 'Tagger',
+            enabled: true,
+            input_schema: {
+              type: 'object',
+              properties: {
+                topic: { type: 'string', title: 'Topic' },
+                replace: { type: 'boolean', title: 'Replace' },
+                priority: { type: 'integer', title: 'Priority', enum: [0, 2] },
+                weight: { type: 'number', title: 'Weight' },
+                unused: { type: 'string' },
+              },
+              required: ['topic'],
+              additionalProperties: false,
+            },
+          },
+        ],
+      }
     }
     if (path === '/plugins/runs' && req.method() === 'POST') {
-      assert.deepEqual(req.postDataJSON(), { config_id: 'tagger', archive_id: a.id, dry_run: true })
+      assert.deepEqual(req.postDataJSON(), {
+        config_id: 'tagger',
+        archive_id: a.id,
+        dry_run: true,
+        input: { topic: 'stars', replace: false, priority: 0, weight: 0.5 },
+      })
       if (++attempts === 1)
         return r.fulfill({
           status: 201,
@@ -220,10 +287,17 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     await page.getByRole('link', { name: 'Continue reading' }).getAttribute('href'),
     '/read/atlas',
   )
-  assert.equal(
-    await page.getByRole('link', { name: 'Sky', exact: true }).getAttribute('href'),
-    '/?q=artist%3Asky&library_id=context',
-  )
+  for (const name of ['Sky', 'artist:sky']) {
+    if (name === 'artist:sky')
+      await page.getByRole('button', { name: 'Edit metadata & tags' }).click()
+    const tag = page.getByRole('link', { name, exact: true })
+    assert.equal(await tag.getAttribute('href'), '/?q=artist%3Asky&library_id=context')
+    await tag.click()
+    await page.waitForURL(origin + '/?q=artist%3Asky&library_id=context')
+    assert.equal(await page.locator('#search').inputValue(), 'artist:sky')
+    await page.goBack()
+    await page.getByRole('heading', { name: 'Night atlas' }).waitFor()
+  }
   const source = page.getByRole('link', { name: /Source URL/ })
   assert.equal(await source.getAttribute('href'), a.source_url)
   assert.equal(await source.getAttribute('target'), '_blank')
@@ -249,24 +323,36 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await page.getByTitle('Remove topic:stars').click()
   await page.getByTitle('Remove topic:stars').waitFor({ state: 'detached' })
+  assert.equal(page.url(), origin + '/archives/atlas')
   assert.deepEqual(patches.splice(0), [
     { title: 'Revised atlas', description: 'Revised guide' },
     { add_labels: ['topic:stars'] },
     { remove_labels: ['topic:stars'] },
   ])
   await page.getByRole('button', { name: 'Page thumbnails' }).click()
-  await page.getByRole('button', { name: 'Run plugin' }).click()
+  const runPlugin = page.locator('.overview-actions').getByRole('button', { name: 'Run plugin' })
+  assert.ok(await runPlugin.isVisible())
+  await runPlugin.click()
   const pluginDialog = page.getByRole('dialog', { name: 'Run plugin' })
+  const topic = pluginDialog.getByRole('textbox', { name: 'Topic' })
+  await topic.fill('temporary')
   await clickBackdrop(page, pluginDialog)
   await pluginDialog.waitFor({ state: 'detached' })
-  await page.getByRole('button', { name: 'Run plugin' }).click()
+  await runPlugin.click()
+  assert.equal(await topic.inputValue(), '', 'oneshot inputs must not survive reopening')
+  assert.ok(await topic.evaluate((el) => el.validity.valueMissing))
+  await topic.fill('stars')
+  await pluginDialog.getByLabel('Replace').selectOption({ label: 'false' })
+  await pluginDialog.getByLabel('Priority').selectOption({ label: '0' })
+  await pluginDialog.getByLabel('Weight').fill('0.5')
+  await checkPluginLayout(page)
   await pluginDialog.getByRole('button', { name: 'Preview (Dry run)' }).click()
   await pluginDialog.getByRole('alert').getByText('execution_failed').waitFor()
   assert.match(await pluginDialog.getByRole('alert').innerText(), /Failed/)
-  assert.ok(await pluginDialog.getByRole('combobox').isEnabled())
+  assert.ok(await pluginDialog.getByLabel('Configuration').isEnabled())
   assert.equal(await pluginDialog.getByRole('button', { name: 'Apply changes' }).count(), 0)
   await pluginDialog.getByRole('button', { name: 'Retry' }).click()
-  await pluginDialog.locator('fieldset:disabled').waitFor()
+  await pluginDialog.locator('fieldset.plugin-form:disabled').waitFor()
   await clickBackdrop(page, pluginDialog)
   assert.ok(await pluginDialog.isVisible(), 'a pending mutation must keep the dialog open')
   previewGate.resolve()
@@ -343,7 +429,7 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   await dialog.waitFor({ state: 'detached' })
   assert.equal(await range.inputValue(), '64')
   const headerOverview = page.locator('.reader-head').getByRole('button', { name: 'Overview (O)' })
-  assert.match(await headerOverview.innerText(), /\bOverview\b/)
+  await headerOverview.locator('svg').waitFor()
   await checkResponsiveLayout(page)
   await headerOverview.click()
   await dialog.waitFor()
@@ -371,7 +457,7 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   await drawer.getByRole('option', { name: 'topic:stars 3' }).click()
   assert.equal(await drawerTag.inputValue(), 'topic:stars')
   await drawer.evaluate((el) => (el.scrollTop = el.scrollHeight))
-  assert.equal(await drawer.getByRole('button', { name: /Close/ }).count(), 0)
+  assert.ok(await drawer.getByRole('button', { name: 'Close' }).evaluate(inside))
   assert.ok(await drawer.locator('.locale-switcher').evaluate(inside))
   await clickBackdrop(page, drawer)
   await drawer.waitFor({ state: 'detached' })
@@ -396,7 +482,8 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     '63',
     'reload should resume cloud progress, not the thumbnail jump',
   )
-  await page.getByRole('link', { name: '← Overview' }).click()
+  const returnToOverview = page.getByRole('link', { name: 'Overview', exact: true })
+  await returnToOverview.click()
   await page.waitForURL(origin + '/archives/atlas')
   await page.getByRole('button', { name: 'Bookmarks & Note' }).click()
   assert.equal(await page.getByLabel('Personal note').inputValue(), 'Between chapters')
@@ -405,15 +492,30 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   await page.getByText('Note saved', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Page 17 Meteor shower' }).click()
   await page.waitForFunction(() => document.querySelector('input[type=range]')?.value === '17')
-  await page.getByRole('link', { name: '← Overview' }).click()
+  await returnToOverview.click()
   await page.locator('.hero-cover').click()
   const { back, from, queue } = await page.evaluate(() => history.state.usr)
   assert.equal(back, '/?q=atlas&library_id=context')
   assert.equal(from, '/archives/atlas')
   assert.equal(queue.items[0].id, 'atlas')
-  await page.getByRole('link', { name: '← Overview' }).click()
+  await returnToOverview.click()
   await page.getByRole('link', { name: 'Back to library' }).click()
   assert.equal(new URL(page.url()).searchParams.get('q'), 'atlas')
+  await page.goto(origin + '/archives/atlas')
+  for (const [enabled, available, message] of [
+    [false, false, 'The plugin runtime is disabled.'],
+    [true, false, 'The plugin runtime is unavailable.'],
+    [true, true, 'No plugin configurations are available to run.'],
+  ]) {
+    await page.route('**/plugins/configs?*', (route) =>
+      route.fulfill({ json: { runtime: { enabled, available }, items: [] } }),
+    )
+    await runPlugin.click()
+    await pluginDialog.getByText(message, { exact: false }).waitFor()
+    assert.equal(await pluginDialog.getByRole('combobox').count(), 0)
+    await pluginDialog.getByRole('button', { name: 'Close' }).click()
+    await page.unroute('**/plugins/configs?*')
+  }
   a.can_manage = false
   a.source_url = 'javascript:void(0)'
   const requestsBefore = configsRequested.length
@@ -428,6 +530,11 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   await page.getByRole('link', { name: 'Sky', exact: true }).click()
   assert.equal(new URL(page.url()).searchParams.get('q'), 'artist:sky')
   assert.equal(new URL(page.url()).searchParams.get('library_id'), 'lib')
+  await page.goto(origin + '/read/atlas')
+  await page.getByRole('button', { name: 'Work details' }).click()
+  await drawer.getByRole('link', { name: 'artist:sky' }).click()
+  await page.waitForURL(origin + '/?q=artist%3Asky&library_id=lib')
+  assert.equal(await page.locator('#search').inputValue(), 'artist:sky')
 })
 
 test('catalog restores cached pages on return but scrolls to results on explicit pagination', async (t) => {
@@ -490,7 +597,7 @@ test('catalog restores cached pages on return but scrolls to results on explicit
   await page.getByRole('heading', { name: 'Atlas 17' }).waitFor()
   assert.equal(opens, 0, 'inspecting a title must not open it for reading')
   const read = page.locator('.overview-hero a.primary')
-  const back = page.getByRole('link', { name: '← Overview' })
+  const back = page.getByRole('link', { name: 'Overview', exact: true })
   // Hold open: detail and preferences must both start independently of its result.
   await Promise.all([
     page.waitForRequest('**/api/v1/archives/17'),
@@ -638,15 +745,15 @@ test('reader advances through the catalog, flushing a final spread and preservin
   await settingsButton(page).click()
   await page.locator('.zone.left').click() // RTL: turn to spread 2–3
   await page.keyboard.press('ArrowLeft') // final spread 4–5
-  assert.equal(
-    await nav.getByRole('button', { name: 'Next work: Work b' }).innerText(),
-    '← Next work',
-  )
+  const nextWork = nav.getByRole('button', { name: 'Next work: Work b' })
+  await assertFitHeight(page, 2)
+  assert.equal(await nextWork.innerText(), 'Next work')
+  assert.ok(await nextWork.locator('svg').evaluate((svg) => svg.classList.contains('-scale-x-100')))
   assert.ok(await last.isDisabled(), 'the final spread already includes the last page')
   assert.equal(await page.getByRole('slider').inputValue(), '4')
   assert.deepEqual(offsets, [0])
   await page.keyboard.press('ArrowLeft')
-  const next = page.getByRole('button', { name: 'Next work: Work c' })
+  const next = nav.getByRole('button', { name: 'Next work: Work c' })
   await next.waitFor()
   assert.equal(new URL(page.url()).pathname, '/read/b')
   assert.deepEqual(events.slice(-2), ['save a:5', 'open b'])
@@ -675,10 +782,8 @@ test('reader advances through the catalog, flushing a final spread and preservin
   await page.getByLabel('Reading mode').selectOption('webtoon')
   await settingsButton(page).click()
   await assertFooterDirection('ltr')
-  assert.equal(
-    await nav.getByRole('button', { name: 'Next work: Work c' }).innerText(),
-    'Next work →',
-  )
+  assert.equal(await next.innerText(), 'Next work')
+  assert.ok(await next.locator('svg').evaluate((svg) => !svg.classList.contains('-scale-x-100')))
   const end = page.locator('.webtoon-end')
   await end.getByRole('button', { name: 'Next work: Work c' }).click()
   await page.getByRole('heading', { name: 'Work c' }).waitFor()
@@ -1400,7 +1505,7 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
     current_page: 2,
     furthest_page: 2,
     read_status: 'in_progress',
-    pages: [],
+    pages: Array.from({ length: 10 }, (_, i) => ({ page_no: i + 1, width: 100, height: 200 })),
   }
   let version = 7,
     inShelf = true
@@ -1520,20 +1625,10 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   await page.waitForLoadState('networkidle')
   const canvas = page.locator('.canvas')
   const frame = await canvas.boundingBox()
-  const center = () => page.mouse.click(frame.x + frame.width / 2, frame.y + frame.height / 2)
-  const chrome = page.locator('.reader-head, .reader-foot')
-  assert.equal(await chrome.count(), 2)
-  await center()
-  await page.locator('.reader-foot').waitFor({ state: 'hidden' })
-  assert.equal(await chrome.filter({ visible: true }).count(), 0)
+  await assertFitHeight(page, 1)
+  await page.mouse.click(frame.x + frame.width / 2, frame.y + frame.height / 2)
+  await assertBars(page, true)
   assert.deepEqual(await canvas.boundingBox(), frame)
-  await center()
-  await page.locator('.reader-foot').waitFor()
-  assert.equal(await chrome.filter({ visible: true }).count(), 2)
-  await center()
-  await page.locator('.reader-foot').waitFor({ state: 'hidden' })
-  await page.keyboard.press('Escape')
-  await page.locator('.reader-foot').waitFor()
   assert.deepEqual([...pages].sort(), [1, 2, 3, 4, 5, 6])
   assert.deepEqual(writes, [])
   const progressSaved = page.waitForResponse((r) => r.url().endsWith('/progress') && r.ok())
@@ -1559,7 +1654,7 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   assert.equal(await page.getByText(':untag', { exact: true }).count(), 0)
   assert.deepEqual(writes.at(-1), { add_labels: ['artist:alice'] })
   await page.keyboard.press('Escape')
-  await page.getByRole('link', { name: '← 书库' }).click()
+  await page.getByRole('link', { name: zhCN['reader.library'], exact: true }).click()
   const card = page.getByRole('article')
   const cardHeight = await card.evaluate((el) => el.offsetHeight)
   await card.getByRole('button', { name: '重命名「星图」' }).click()
@@ -1816,13 +1911,71 @@ test('paged reader scrubs once, offers progress conflict choices and respects ke
   const range = page.getByRole('slider'),
     readout = page.locator('.page-readout')
   await range.waitFor()
-  // A disabled RTL previous edge passes the tap through to the canvas, not a dead button.
-  await page.mouse.click(970, 400)
-  await page.locator('.reader[data-immersive="true"]').waitFor()
-  await page.mouse.move(970, 1)
-  await page.locator('.reader-foot').waitFor({ state: 'hidden' })
+  await assertFitHeight(page, 1)
+  await page.mouse.click(970, 400) // disabled RTL previous edge
+  assert.equal(await range.inputValue(), '1')
+  await page.mouse.click(500, 400)
+  await assertBars(page, true)
+  await page.keyboard.press('Shift+f')
+  await page.locator('.reader[data-display-mode="web-fullscreen"]').waitFor()
+  await assertBars(page, false)
+  const canvas = page.locator('.canvas')
+  const fullscreen = { x: 0, y: 0, ...page.viewportSize() }
+  assert.deepEqual(await canvas.boundingBox(), fullscreen)
+  for (const edge of [55, fullscreen.height - 55]) {
+    await page.mouse.move(500, edge)
+    await assertBars(page, true)
+    assert.deepEqual(await canvas.boundingBox(), fullscreen)
+    // Measure the 200 ms grace period separately from the CSS slide transition.
+    const start = performance.now()
+    await page.mouse.move(500, 400)
+    await page.locator('.reader[data-bars-visible="false"]').waitFor({ timeout: 1000 })
+    assert.ok(performance.now() - start >= 190, 'bars hid before the hover grace period')
+    await assertBars(page, false)
+  }
+  await page.keyboard.press('Tab')
+  await assertBars(page, true)
+  await page.waitForFunction(() => document.activeElement.closest('.reader-head, .reader-foot'))
+  // A mouse click or drag must not leave a permanent focus lock on the bars.
+  for (const mode of ['web', 'native']) {
+    if (mode === 'native') {
+      await page.keyboard.press('f')
+      await page.locator('.reader[data-display-mode="native-fullscreen"]').waitFor()
+      assert.ok(await page.evaluate(() => document.fullscreenElement?.matches('.reader')))
+    }
+    await page.mouse.move(500, 2)
+    await assertBars(page, true)
+    await settingsButton(page).click()
+    await page.mouse.move(300, 400)
+    await page.waitForTimeout(420)
+    await assertBars(page, true)
+    await settingsButton(page).click()
+    await page.mouse.move(500, 400)
+    await assertBars(page, false)
+    await page.mouse.move(500, fullscreen.height - 2)
+    await assertBars(page, true)
+    const track = await range.boundingBox()
+    const x = track.x + track.width - 5
+    await page.mouse.move(x, track.y + track.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(x, 400)
+    await page.waitForTimeout(420)
+    await assertBars(page, true)
+    await page.mouse.up()
+    await assertBars(page, false)
+    await page.mouse.move(500, fullscreen.height - 2)
+    await assertBars(page, true)
+    await readout.click()
+    await page.getByRole('spinbutton').waitFor()
+    await page.mouse.click(500, 400)
+    await assertBars(page, false)
+  }
+  await page.keyboard.press('Shift+f')
+  await page.locator('.reader[data-display-mode="web-fullscreen"]').waitFor()
+  assert.equal(await page.evaluate(() => document.fullscreenElement), null)
   await page.keyboard.press('Escape')
-  await range.waitFor()
+  await assertBars(page, true)
+  await assertFitHeight(page, 1)
   await page.keyboard.press('Escape')
   assert.equal(new URL(page.url()).pathname, '/read/a')
   await range.hover() // wait for the footer transition to finish
@@ -1886,6 +2039,16 @@ test('paged reader scrubs once, offers progress conflict choices and respects ke
     })
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   }
+  await page.keyboard.press('Shift+f')
+  await assertBars(page, false)
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: 500, y: 8 }],
+  })
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await assertBars(page, true)
+  await page.getByRole('button', { name: 'Exit window view' }).click()
+  await assertFitHeight(page, 1)
   await swipe(100, 5)
   await page.getByAltText('Page 5', { exact: true }).waitFor()
   await swipe(25, 0)
@@ -1907,14 +2070,23 @@ test('paged reader scrubs once, offers progress conflict choices and respects ke
       )
     })
   await rightAligned()
+  // Wait for Chromium's inertial pan to finish before jumping to a new spread.
+  await page.locator('.stage').evaluate((el) => {
+    const start = el.scrollLeft
+    el.addEventListener('scrollend', () => (window.panDone = el.scrollLeft < start))
+  })
   await swipe(120, 0)
+  await page.waitForFunction(() => window.panDone)
   assert.equal(await range.inputValue(), '5', 'pan must not advance a wide spread')
   await range.fill('8')
   await page.getByAltText('Page 8', { exact: true }).waitFor()
   await rightAligned()
-  await page.getByRole('button', { name: 'Fullscreen', exact: true }).click()
-  await page.getByRole('button', { name: 'Exit fullscreen', exact: true }).click()
-  await page.getByRole('button', { name: 'Fullscreen', exact: true }).waitFor()
+  const native = page.getByRole('button', { name: 'Enter system fullscreen', exact: true })
+  await native.click()
+  await page.locator('.reader[data-display-mode="native-fullscreen"]').waitFor()
+  await page.mouse.move(500, 10)
+  await page.getByRole('button', { name: 'Exit system fullscreen', exact: true }).click()
+  await native.waitFor()
   await page.getByRole('button', { name: 'Work details' }).click()
   const drawer = page.locator('dialog.drawer')
   await drawer.waitFor()
@@ -1957,7 +2129,7 @@ test('local progress stays in this browser; double spreads swap together from th
     active_revision_id: 'r',
     page_count: 10,
     format: 'zip',
-    pages: [],
+    pages: Array.from({ length: 10 }, (_, i) => ({ page_no: i + 1, width: 10, height: 20 })),
     labels: [],
     current_page: 8,
     read_status: 'read',
@@ -2021,6 +2193,7 @@ test('local progress stays in this browser; double spreads swap together from th
       ),
     ),
   )
+  await assertFitHeight(page, 2)
   await slider.fill('3')
   const spread = () => images.evaluateAll((imgs) => imgs.map((img) => img.alt))
   assert.deepEqual(await spread(), ['Page 1', 'Page 2'])
@@ -2180,12 +2353,12 @@ test('Reader isolates archive overrides; explicit defaults survive CAS contentio
     )
     await settingsButton(page).click()
     await page.locator('.reader-settings-panel').waitFor({ state: 'detached' })
-    const canvas = page.locator('.canvas'),
-      frame = await canvas.boundingBox()
-    await canvas.click({ position: { x: frame.width / 2, y: frame.height / 2 } })
-    await page.locator('.reader-foot').waitFor({ state: 'hidden' })
-    assert.deepEqual(await canvas.boundingBox(), frame)
-    await page.keyboard.press('Escape')
+    await page.locator('.canvas').click()
+    await assertBars(page, true)
+    await assertFitHeight(page, 1)
+    for (const bar of await page.locator('.reader-head, .reader-nav').all()) {
+      assert.ok(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth))
+    }
     await settingsButton(page).click()
   }
   await mode.selectOption('double')
@@ -2427,7 +2600,10 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
   await retryTile.waitFor({ state: 'detached' })
   const strip = page.locator('.webtoon')
   await page.keyboard.press('Space')
-  await page.waitForFunction(() => Math.abs(document.querySelector('.webtoon').scrollTop - 680) < 2)
+  await page.waitForFunction(() => {
+    const strip = document.querySelector('.webtoon')
+    return Math.abs(strip.scrollTop - strip.clientHeight * 0.85) < 2
+  })
   await settingsButton(page).click()
   const ratio = () =>
     strip.evaluate((el) => el.scrollTop / el.querySelector('[data-page="1"]').offsetHeight)
@@ -2482,7 +2658,7 @@ test('M2 reader restores strip mode, loads only nearby tiles and resolves note c
   await page.getByRole('button', { name: zhCN['drawer.note'], exact: true }).click()
   assert.equal(await draft.inputValue(), '草稿')
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: zhCN['reader.info'] }).click()
+  await page.getByRole('button', { name: zhCN['reader.infoTitle'] }).click()
   await page.getByRole('button', { name: zhCN['drawer.note'], exact: true }).click()
   await page.getByText(zhCN['personal.unsavedDraft']).waitFor()
   assert.equal(await draft.inputValue(), '草稿')

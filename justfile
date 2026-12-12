@@ -66,23 +66,56 @@ dev-recover:
     REDIS_URL='{{ dev_redis_url }}' \
     go run ./cmd/nitold admin recover --login admin
 
-# Build frontend and start local HTTP development server (loopback only)
-dev-serve: web-build
-    @mkdir -p library cache scratch
-    DATABASE_URL='{{ dev_database_url }}' \
-    REDIS_URL='{{ dev_redis_url }}' \
-    HTTP_ADDR="${HTTP_ADDR:-127.0.0.1:8080}" \
-    PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://127.0.0.1:8080}" \
-    ALLOWED_ORIGINS="${ALLOWED_ORIGINS:-http://127.0.0.1:8080,http://localhost:8080}" \
-    COOKIE_SECURE="${COOKIE_SECURE:-false}" \
-    TLS_CERT_FILE="${TLS_CERT_FILE:-}" \
-    TLS_KEY_FILE="${TLS_KEY_FILE:-}" \
-    PLUGINS_ENABLED="${PLUGINS_ENABLED:-false}" \
-    NITOLD_PLUGINS_DEV_DIR="${NITOLD_PLUGINS_DEV_DIR:-}" \
-    NITOLD_LIBRARY_ROOT="${NITOLD_LIBRARY_ROOT:-$PWD/library}" \
-    NITOLD_CACHE_DIR="${NITOLD_CACHE_DIR:-$PWD/cache}" \
-    NITOLD_SCRATCH_DIR="${NITOLD_SCRATCH_DIR:-$PWD/scratch}" \
-    go run ./cmd/nitold serve
+# Update flake.lock without invoking Nix's libgit2 fetcher (which rejects SHA-256 Git repos)
+flake-lock:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    flake_dir="$(mktemp -d)"
+    trap 'rm -rf "$flake_dir"' EXIT
+    cp flake.nix "$flake_dir/flake.nix"
+    if [[ -f flake.lock ]]; then
+        cp flake.lock "$flake_dir/flake.lock"
+    fi
+    nix --extra-experimental-features 'nix-command flakes' flake lock "path:$flake_dir"
+    cp "$flake_dir/flake.lock" flake.lock
+
+# Build frontend and start local HTTP development server (loopback by default)
+dev-serve:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ${NITOLD_FLAKE_SHELL:-} != 1 ]] && command -v nix >/dev/null; then
+        # Stage only flake.nix (and optional flake.lock) into a temporary directory
+        # so Nix uses path: instead of libgit2 (unsupported on SHA-256 Git repos)
+        # without copying library/, cache/, or node_modules/ into the Nix store.
+        flake_dir="$(mktemp -d)"
+        trap 'rm -rf "$flake_dir"' EXIT
+        cp flake.nix "$flake_dir/flake.nix"
+        if [[ -f flake.lock ]]; then
+            cp flake.lock "$flake_dir/flake.lock"
+        fi
+        nix develop --extra-experimental-features 'nix-command flakes' --no-write-lock-file "path:$flake_dir" --command just dev-serve
+        exit $?
+    fi
+
+    just web-build
+    mkdir -p library cache scratch
+    # config.Load accepts either NAME or NAME_FILE, never both.
+    default_setting() {
+        local file_key="${1}_FILE"
+        if [[ -z ${!1+x} && -z ${!file_key+x} ]]; then
+            export "$1=$2"
+        fi
+    }
+    default_setting DATABASE_URL {{ quote(dev_database_url) }}
+    default_setting REDIS_URL {{ quote(dev_redis_url) }}
+    default_setting HTTP_ADDR '127.0.0.1:8080'
+    default_setting PUBLIC_BASE_URL 'http://127.0.0.1:8080'
+    default_setting ALLOWED_ORIGINS 'http://127.0.0.1:8080,http://localhost:8080'
+    default_setting COOKIE_SECURE false
+    default_setting NITOLD_LIBRARY_ROOT "$PWD/library"
+    default_setting NITOLD_CACHE_DIR "$PWD/cache"
+    default_setting NITOLD_SCRATCH_DIR "$PWD/scratch"
+    exec go run ./cmd/nitold serve
 
 # Build frontend and run Go unit tests
 test: web-build

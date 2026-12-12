@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
-	"io"
 	"math"
 	"os"
 	"slices"
@@ -44,52 +43,50 @@ func (s *Service) readImage(ctx context.Context, actor uuid.UUID, v snapshot, ki
 		return nil, e
 	}
 	f := authz.BuildArchiveSQL(*p, nil, true, 4)
-	var lib, key, member string
+	var lib, key, member, mime string
 	var digest, pageDigest []byte
 	var mtime *int64
 	var size int64
 	var fast bool
 	e = pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select b.root_path,x.object_key,p.source_member_key,r.source_sha256,x.source_mtime_ns,p.content_sha256,p.source_bytes,coalesce(r.source_fingerprint->>'hash_mode'='prefix512k',false) or (r.format='folder' and p.content_sha256 is null) from qi.archives a join qi.libraries b on b.id=a.library_id join qi.archive_revisions r on r.id=a.active_revision_id join qi.archive_locations x on x.archive_id=a.id and x.revision_id=r.id and x.storage_root=b.root_path and x.available join qi.archive_pages p on p.revision_id=r.id and p.archive_id=a.id where a.id=$1 and r.id=$2 and p.page_no=$3 and `+f.SQL+` order by x.is_primary desc,x.id limit 1`, append([]any{v.ID, v.Revision, opt.PageNo}, f.Args...)...).Scan(&lib, &key, &member, &digest, &mtime, &pageDigest, &size, &fast)
+		return tx.QueryRow(ctx, `select b.root_path,x.object_key,p.source_member_key,r.source_sha256,x.source_mtime_ns,p.content_sha256,coalesce(p.source_bytes,-1),p.media_type,coalesce(r.source_fingerprint->>'hash_mode'='prefix512k',false) or (r.format='folder' and p.content_sha256 is null) from qi.archives a join qi.libraries b on b.id=a.library_id join qi.archive_revisions r on r.id=a.active_revision_id join qi.archive_locations x on x.archive_id=a.id and x.revision_id=r.id and x.storage_root=b.root_path and x.available join qi.archive_pages p on p.revision_id=r.id and p.archive_id=a.id where a.id=$1 and r.id=$2 and p.page_no=$3 and `+f.SQL+` order by x.is_primary desc,x.id limit 1`, append([]any{v.ID, v.Revision, opt.PageNo}, f.Args...)...).Scan(&lib, &key, &member, &digest, &mtime, &pageDigest, &size, &mime, &fast)
 	})
 	if e != nil {
 		return nil, e
+	}
+	if size > media.MaxPageBytes {
+		return nil, media.ErrRenderPageTooLarge
 	}
 	base, e := os.OpenRoot(s.settings.LibraryRoot)
 	if e != nil {
 		return nil, e
 	}
 	defer base.Close()
-	root, e := base.OpenRoot(lib)
+	root, e := source.OpenDirectory(base, lib)
 	if e != nil {
 		return nil, e
 	}
 	defer root.Close()
-	src, e := s.Sources.Open(root, key, v.Format)
+	src, e := source.OpenPublished(ctx, s.Sources, root, key, v.Format)
 	if e != nil {
 		return nil, e
 	}
 	defer src.Close()
-	var r io.ReadCloser
 	if fast {
 		if e = source.VerifyRevision(ctx, src, digest, true, mtime); e != nil {
 			return nil, e
 		}
-		r, _, _, e = src.OpenPage(ctx, member)
-	} else {
-		r, e = source.OpenVerifiedPage(ctx, src, member, size, pageDigest)
+	} else if len(pageDigest) != 32 {
+		return nil, source.ErrSourceChanged
 	}
+	page := source.Member{Key: member, MIME: mime, Size: size, Digest: pageDigest}
+	data, mt, e := page.Read(ctx, src, fast)
 	if e != nil {
 		return nil, e
 	}
-	defer r.Close()
-	data, e := io.ReadAll(io.LimitReader(r, media.MaxPageBytes+1))
-	if e != nil || len(data) > media.MaxPageBytes {
-		return nil, ErrInvalid
-	}
 	width := min(opt.MaxWidth, 1024)
 	for width > 0 {
-		b, w, h, m, e := s.Renderer.Render(ctx, data, "", media.RenderSpec{RevisionID: v.Revision, PageNo: opt.PageNo, Preset: media.PresetThumb, MaxWidth: width, Format: "jpeg", Quality: 80})
+		b, w, h, m, e := s.Renderer.Render(ctx, data, mt, media.RenderSpec{RevisionID: v.Revision, PageNo: opt.PageNo, Preset: media.PresetThumb, MaxWidth: width, Format: "jpeg", Quality: 80})
 		if e != nil {
 			return nil, e
 		}

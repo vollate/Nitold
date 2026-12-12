@@ -10,6 +10,8 @@ import (
 	"os"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"nitold/internal/config"
 	"nitold/internal/media"
 	"nitold/internal/media/source"
@@ -43,7 +45,8 @@ func (p pageProbe) OpenPage(context.Context, string) (io.ReadCloser, string, int
 	p.opens++
 	return io.NopCloser(p.streamingProbe), "image/png", 2, nil
 }
-func (pageProbe) Close() error { return nil }
+func (pageProbe) Format() media.Format { return media.FormatZIP }
+func (pageProbe) Close() error         { return nil }
 
 type probeOpener struct {
 	media.SourceOpener
@@ -64,7 +67,8 @@ func TestOriginalPageSinglePass(t *testing.T) {
 	req := httptest.NewRequest("GET", "/?preset=original", nil)
 	digest := sha256.Sum256([]byte("ab"))
 	p := manifestPage{Number: 1, Size: 2, MIME: "image/png", SHA: digest[:]}
-	if err := a.originalPage(w, req, location{}, p); err != nil {
+	l := location{format: media.FormatZIP}
+	if err := a.originalPage(w, req, l, p); err != nil {
 		t.Fatal(err)
 	}
 	tag := fmt.Sprintf(`"%x"`, digest)
@@ -73,7 +77,7 @@ func TestOriginalPageSinglePass(t *testing.T) {
 	}
 	req.Header.Set("If-None-Match", tag)
 	w = httptest.NewRecorder()
-	if err := a.originalPage(w, req, location{}, p); err != nil {
+	if err := a.originalPage(w, req, l, p); err != nil {
 		t.Fatal(err)
 	}
 	if w.Code != 304 || w.Body.Len() != 0 || opener.opens != 1 {
@@ -85,7 +89,19 @@ func (p *streamingProbe) OpenRaw(context.Context) (io.ReadCloser, int64, string,
 	p.opens++
 	return io.NopCloser(p), 2, ".cbz", nil
 }
-func TestRawDownloadSinglePass(t *testing.T) {
+func TestFastDownloadETagTracksRevision(t *testing.T) {
+	req := httptest.NewRequest("GET", "/download", nil)
+	l := location{fast: true, revision: uuid.New()}
+	old := httptest.NewRecorder()
+	downloadHeaders(old, req, l, ".zip", "application/zip")
+	req.Header.Set("If-None-Match", old.Header().Get("ETag"))
+	l.revision = uuid.New()
+	if downloadHeaders(httptest.NewRecorder(), req, l, ".zip", "application/zip") {
+		t.Fatal("reused a validator from an older prefix-matching revision")
+	}
+}
+
+func TestVerifiedRawResponseStreamsSinglePass(t *testing.T) {
 	w := httptest.NewRecorder()
 	p := &streamingProbe{w: w}
 	req := httptest.NewRequest("GET", "/download", nil)

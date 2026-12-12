@@ -54,11 +54,11 @@ func TestFastManifestAndLazyDimensions(t *testing.T) {
 	must(os.Mkdir(filepath.Join(dir, "main"), 0700))
 	var b bytes.Buffer
 	z := zip.NewWriter(&b)
-	w, err := z.Create("p1.jpg")
+	w, err := z.Create(`.\` + "\x95\x5c" + `\p1.jfif`) // legacy name with a multibyte 0x5c trail and Windows separators
 	must(err)
 	must(png.Encode(w, image.NewGray(image.Rect(0, 0, 1, 20000))))
 	must(z.Close())
-	must(os.WriteFile(filepath.Join(dir, "main", "test.zip"), b.Bytes(), 0600))
+	must(os.WriteFile(filepath.Join(dir, "main", "test.rar"), b.Bytes(), 0600))
 	o := source.Opener{}
 	s := catalog.NewScanner(pool, o, dir)
 	rep, err := s.ScanLibrary(ctx, lib)
@@ -69,7 +69,12 @@ func TestFastManifestAndLazyDimensions(t *testing.T) {
 	var id uuid.UUID
 	var empty bool
 	var prefix, mode string
-	must(pool.QueryRow(ctx, `SELECT r.archive_id, p.width=0 AND p.height=0 AND p.content_sha256 IS NULL,r.source_fingerprint->>'prefix_sha1',r.source_fingerprint->>'hash_mode' FROM qi.archive_revisions r JOIN qi.archive_pages p ON p.revision_id=r.id`).Scan(&id, &empty, &prefix, &mode))
+	var key string
+	must(pool.QueryRow(ctx, `SELECT source_member_key FROM qi.archive_pages`).Scan(&key))
+	if key != "%95%5C/p1.jfif" {
+		t.Fatalf("noncanonical stored ZIP key %q", key)
+	}
+	must(pool.QueryRow(ctx, `SELECT r.archive_id, r.format='zip' AND p.width=0 AND p.height=0 AND p.content_sha256 IS NULL,r.source_fingerprint->>'prefix_sha1',r.source_fingerprint->>'hash_mode' FROM qi.archive_revisions r JOIN qi.archive_pages p ON p.revision_id=r.id`).Scan(&id, &empty, &prefix, &mode))
 	if !empty || prefix != fmt.Sprintf("%x", sha1.Sum(b.Bytes())) || mode != "prefix512k" {
 		t.Fatal(empty, prefix, mode)
 	}
@@ -109,5 +114,22 @@ func TestFastManifestAndLazyDimensions(t *testing.T) {
 	must(err)
 	if rep.Skipped != 1 {
 		t.Fatal(rep)
+	}
+	// A file with a new mtime can have different bytes beyond the fingerprint.
+	// Don't publish the new stat under an old revision/cache key.
+	path := filepath.Join(dir, "main", "test.rar")
+	st, err := os.Stat(path)
+	must(err)
+	later := st.ModTime().Add(time.Minute)
+	must(os.Chtimes(path, later, later))
+	rep, err = s.ScanLibrary(ctx, lib)
+	must(err)
+	if rep.Updated != 1 {
+		t.Fatal(rep)
+	}
+	var active uuid.UUID
+	must(pool.QueryRow(ctx, `SELECT active_revision_id FROM qi.archives WHERE id=$1`, id).Scan(&active))
+	if active == detail.ActiveRevisionID {
+		t.Fatal("reused prefix-only revision after mtime changed")
 	}
 }

@@ -547,6 +547,54 @@ func TestM2E2E(t *testing.T) {
 	h.fetch(hot, reader, 401, hdr.Get("ETag"))
 	h.fetch(page+"/tiles/0", reader, 401, "")
 	h.fetch("/media/v1/"+res+"/download", reader, 401, "*")
+	t.Run("scan failure report survives storage, API and SSE replay", func(t *testing.T) {
+		name := "bad-format.zip"
+		check(t, os.WriteFile(filepath.Join(cfg.LibraryRoot, "main", name), []byte("incomplete"), 0600))
+		defer os.Remove(filepath.Join(cfg.LibraryRoot, "main", name))
+		syncReport := h.post("libraries/"+lib+"/scan", 200, nil, mgr)
+		id := h.post(path, 202, nil, mgr)["job"].(obj)["id"].(string)
+		stream := h.stream(id, mgr, "")
+		var persisted bool
+		check(t, a.Pool.QueryRow(t.Context(), `SELECT j.result=e.payload->'report' AND j.result->>'failed'='1' AND jsonb_array_length(j.result->'errors')=1 FROM qi.jobs j JOIN qi.job_events e ON e.job_id=j.id WHERE j.id=$1 AND e.event_type='scan.completed'`, id).Scan(&persisted))
+		if !persisted {
+			t.Fatal("job and completion event must store the same report")
+		}
+		msg := syncReport["errors"].([]any)[0].(string)
+		if !strings.Contains(msg, name) || !strings.Contains(msg, "zip") || strings.Count(stream, msg) != 2 {
+			t.Fatal(msg, stream)
+		}
+		for _, job := range []obj{h.get("jobs/"+id, mgr), h.get("jobs?library_id="+lib+"&status=succeeded", mgr)["items"].([]any)[0].(obj)} {
+			if !reflect.DeepEqual(syncReport, job["result"]) {
+				t.Fatal(syncReport, job)
+			}
+		}
+		// The original requester still sees the job, but not its filenames.
+		h.post(grant, 204, obj{"user_id": mid, "can_manage": false}, boss)
+		defer h.post(grant, 204, obj{"user_id": mid, "can_manage": true}, boss)
+		if r := h.get("jobs/"+id, mgr)["result"].(obj); r["errors"] != nil || r["failed"] != 1. {
+			t.Fatal(r)
+		}
+		if s := h.stream(id, mgr, ""); strings.Contains(s, name) || strings.Contains(s, `"errors"`) {
+			t.Fatal(s)
+		}
+	})
+	t.Run("escaped scan errors fit the durable event budget", func(t *testing.T) {
+		dir := filepath.Join(cfg.LibraryRoot, "main", "failures")
+		check(t, os.Mkdir(dir, 0700))
+		defer os.RemoveAll(dir)
+		for i := range 110 {
+			name := fmt.Sprintf("%03d%s.zip", i, strings.Repeat("<&>", 48))
+			check(t, os.WriteFile(filepath.Join(dir, name), []byte("incomplete"), 0600))
+		}
+		id := h.post(path, 202, nil, mgr)["job"].(obj)["id"].(string)
+		h.stream(id, mgr, "")
+		var failed, shown, omitted, size int
+		var same bool
+		check(t, a.Pool.QueryRow(t.Context(), `SELECT (result->>'failed')::int,jsonb_array_length(result->'errors'),(result->>'errors_omitted')::int,octet_length(e.payload::text),result=e.payload->'report' FROM qi.jobs j JOIN qi.job_events e ON j.id=e.job_id WHERE j.id=$1 AND j.status='succeeded' AND e.event_type='scan.completed'`, id).Scan(&failed, &shown, &omitted, &size, &same))
+		if !same || failed != 110 || shown < 1 || shown >= 100 || omitted != failed-shown || size > 16384 {
+			t.Fatal(failed, shown, omitted, size, same)
+		}
+	})
 	if bin := os.Getenv("NITOLD_TEST_APP_BIN"); bin != "" {
 		b, e := json.Marshal(obj{"archives": []obj{{"arcid": sha, "tags": "cli:tested"}}})
 		check(t, e)

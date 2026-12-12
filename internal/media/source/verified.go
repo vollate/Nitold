@@ -16,7 +16,7 @@ var ErrSourceChanged = errors.New("published source changed; rescan required")
 // folder file may have been replaced between scan and request: pin that file
 // through both passes. ZIP members use the already pinned archive descriptor.
 func OpenVerifiedPage(ctx context.Context, s media.MediaSource, key string, size int64, sum []byte) (io.ReadCloser, error) {
-	if size <= 0 || size > media.MaxPageBytes {
+	if size <= 0 || size > media.MaxSourcePageBytes {
 		return nil, ErrSourceChanged
 	}
 	verify := func(r io.Reader) error {

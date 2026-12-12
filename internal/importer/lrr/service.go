@@ -161,7 +161,7 @@ func (m *libraryIndex) loadMissing(ctx context.Context, basePath, path string) e
 		return err
 	}
 	defer base.Close()
-	root, err := base.OpenRoot(filepath.Clean(path))
+	root, err := source.OpenDirectory(base, filepath.Clean(path))
 	if err != nil {
 		return err
 	}

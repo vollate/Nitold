@@ -6,8 +6,10 @@ import type { JobDTO } from '../api/types'
 import { formatApiError, useI18n, type Translate } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
 
+import { scanSummary, ScanSummary } from './ScanSummary'
+
 export const terminal = (j: JobDTO) => !['queued', 'running'].includes(j.status)
-const fields = ['discovered', 'created', 'updated', 'skipped', 'failed'] as const
+
 const jobKind = (kind: string, t: Translate) =>
   kind === 'library.scan' || kind === 'plugin.batch' || kind === 'covers.generate'
     ? t(`jobs.kind.${kind}`)
@@ -50,6 +52,8 @@ function progressOf(job: JobDTO, counts = job.result, fallback = job.progress) {
   return Math.min(1, Math.max(0, fraction))
 }
 const percent = (progress: number) => `${(progress * 100).toFixed(1)}%`
+const accessLost = (error: unknown) =>
+  error instanceof ApiError && [401, 403, 404].includes(error.status)
 
 export function JobMonitor({
   initial,
@@ -66,15 +70,22 @@ export function JobMonitor({
     queryKey: key,
     queryFn: ({ signal }) => api.getJob(id, signal),
     initialData: initial,
-    refetchInterval: (q) =>
-      q.state.data && !terminal(q.state.data) && !q.state.error ? 3000 : false,
+    refetchInterval: (q) => {
+      const j = q.state.data
+      if (!j || accessLost(q.state.error)) return false
+      if (!terminal(j)) return 3000
+      // Don't keep displaying a cached, expanded report indefinitely after revocation.
+      return j.kind === 'library.scan' &&
+        typeof j.result?.failed === 'number' &&
+        j.result.failed > 0
+        ? 5000
+        : false
+    },
   })
   const job = detail.data,
     [live, setLive] = useState<Record<string, unknown>>({}),
     [reconnecting, setReconnecting] = useState(false)
-  const stop =
-    terminal(job) ||
-    (detail.error instanceof ApiError && [401, 403, 404].includes(detail.error.status))
+  const stop = terminal(job) || accessLost(detail.error)
   const cancel = useMutation({
     mutationFn: () => api.cancelJob(id),
     onSuccess: (j) => client.setQueryData(key, j),
@@ -94,7 +105,7 @@ export function JobMonitor({
       }
       const p = object(data.payload ?? data)
       setLive((v) => ({
-        ...v,
+        ...(data.event_type === 'scan.progress' ? {} : v),
         ...p,
         ...object(p.counts),
         ...object(p.result),
@@ -155,7 +166,14 @@ export function JobMonitor({
     onUpdate?.({ ...job, progress })
   }, [job, progress, onUpdate])
   if (detail.error) return <ErrorBox error={detail.error} retry={detail.refetch} />
-  const { done, total, current, errors } = counts
+  const { done, total, errors } = counts
+  // A redacted polling snapshot supersedes private fields from earlier SSE events.
+  const redacted = (snapshot?: Record<string, unknown>) =>
+    typeof snapshot?.done === 'number' && typeof snapshot.current !== 'string'
+  const current =
+    job.kind === 'library.scan' && (redacted(job.result) || redacted(live))
+      ? undefined
+      : counts.current
   const covers = job.kind === 'covers.generate'
   return (
     <div className="scan-report" data-status={job.status}>
@@ -176,14 +194,11 @@ export function JobMonitor({
       </p>
       <progress aria-label={t('jobs.progress')} value={progress} max={1} />
       {job.kind === 'library.scan' && (
-        <p>
-          {fields
-            .map(
-              (k) =>
-                `${t(`jobs.${k}`)} ${typeof counts[k] === 'number' ? counts[k] : k === 'discovered' && typeof total === 'number' ? total : '—'}`,
-            )
-            .join(' · ')}
-        </p>
+        <ScanSummary
+          report={scanSummary(
+            terminal(job) ? (job.result ?? {}) : { ...counts, errors: undefined },
+          )}
+        />
       )}
       {covers && (
         <p>

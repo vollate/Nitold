@@ -1,11 +1,14 @@
 import { useId, useState, type Dispatch, type SetStateAction } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import { externalSource } from '../api/links'
 import type { ArchiveDetail, ArchivePatch } from '../api/types'
+import { tagSearchHref } from '../browser/tagSearch'
 import LabelSearch from '../LabelSearch'
 import { useI18n } from '../i18n'
 import { ErrorBox, useRequiredFieldMessages } from '../ui'
+import { X } from '../ui/Icons'
 
 export type MetadataDraft = { title?: string; description?: string }
 
@@ -26,8 +29,10 @@ export default function ArchiveEditor({
   update,
   draft,
   setDraft,
+  searchLibraryId,
 }: {
   a: ArchiveDetail
+  searchLibraryId?: string
   update: (next: ArchiveDetail) => void
   draft: MetadataDraft
   setDraft: Dispatch<SetStateAction<MetadataDraft>>
@@ -76,15 +81,23 @@ export default function ArchiveEditor({
       <div className="pills">
         {(a.labels || []).map((l) => (
           <span key={l.id} className="pill">
-            {l.normalized_key}
+            <Link
+              className="tag-link"
+              to={tagSearchHref(l, searchLibraryId || a.library_id)}
+              title={t('browser.filter', { label: l.normalized_key })}
+            >
+              {l.normalized_key}
+            </Link>
             {a.can_manage && !l.is_system && l.normalized_key !== ':untag' && (
               <button
+                type="button"
+                className="icon-btn"
                 aria-label={t('drawer.removeTag', { label: l.normalized_key })}
                 title={t('drawer.removeTag', { label: l.normalized_key })}
                 disabled={busy}
                 onClick={() => patch({ remove_labels: [l.normalized_key] })}
               >
-                ×
+                <X size={14} />
               </button>
             )}
           </span>

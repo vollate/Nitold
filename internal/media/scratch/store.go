@@ -183,10 +183,10 @@ func (w *Writer) Add(name string, size int64, r io.Reader) (err error) {
 	if r == nil {
 		return nil
 	}
-	if size > media.MaxPageBytes || len(w.files) >= media.MaxArchivePages {
+	if size > media.MaxSourcePageBytes || len(w.files) >= media.MaxArchivePages {
 		return errors.New("archive exceeds page limit")
 	}
-	if !safe(name) || w.seen[name] {
+	if !ValidMemberName(name) || w.seen[name] {
 		return fmt.Errorf("invalid or duplicate member %q", name)
 	}
 	w.seen[name] = true
@@ -234,7 +234,8 @@ func (w *Writer) Add(name string, size int64, r io.Reader) (err error) {
 	w.files = append(w.files, m)
 	return nil
 }
-func safe(name string) bool {
+// ValidMemberName is shared by fast indexing and scratch extraction.
+func ValidMemberName(name string) bool {
 	return name != "." && len(name) <= 4096 && fs.ValidPath(name) && filepath.IsLocal(name) && !strings.ContainsAny(name, "\\:\x00")
 }
 
@@ -298,7 +299,7 @@ func (s *Store) Lookup(key [32]byte) (*Entry, error) {
 			if err := json.Unmarshal(scan.Bytes(), &m); err != nil {
 				return nil, err
 			}
-			if len(ms) >= media.MaxArchivePages || !safe(m.Name) || m.Index < 0 || m.Index >= media.MaxArchiveEntries || m.Size < 0 || m.Size > media.MaxPageBytes {
+			if len(ms) >= media.MaxArchivePages || !ValidMemberName(m.Name) || m.Index < 0 || m.Index >= media.MaxArchiveEntries || m.Size < 0 || m.Size > media.MaxSourcePageBytes {
 				return nil, errors.New("invalid scratch manifest")
 			}
 			ms = append(ms, m)

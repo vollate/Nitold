@@ -14,6 +14,9 @@
     "metadata.write": ["title", "sourceUrl"],
     "labels.write": { "add": true, "remove": false, "namespaces": ["", "artist", "group", "parody", "character", "female", "male", "mixed", "language", "reclass", "other", "cosplayer", "location", "temp", "source", "uploader", "category", "rating", "timestamp"] }
   },
+  "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+    "url": { "type": "string", "title": "Gallery URL", "description": "Optional gallery URL or id/token." }
+  } },
   "configSchema": { "type": "object", "properties": {
     "useExhentai": { "type": "boolean", "default": false, "description": "Search ExHentai using bound login cookies instead of public E-Hentai." },
     "useJapaneseTitle": { "type": "boolean", "default": false, "description": "Prefer the Japanese gallery title when available." },

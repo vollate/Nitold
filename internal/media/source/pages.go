@@ -12,6 +12,7 @@ import (
 	_ "image/png"
 	"io"
 	"io/fs"
+	"path"
 	"sort"
 
 	_ "golang.org/x/image/webp"
@@ -22,6 +23,23 @@ import (
 const maxExpanded = media.MaxArchiveExpandedBytes
 
 var errNotImage = errors.New("unsupported image signature")
+
+func memberExample(key string) string {
+	return fmt.Sprintf("%.80q (ext %.16q)", path.Base(key), path.Ext(key))
+}
+
+func signatureExample(b []byte) string {
+	if len(b) == 0 {
+		return "empty file"
+	}
+	if len(b) >= 2 && string(b[:2]) == "BM" {
+		return "BMP"
+	}
+	if len(b) >= 12 && string(b[4:8]) == "ftyp" {
+		return fmt.Sprintf("ISO BMFF %.4q", b[8:12])
+	}
+	return fmt.Sprintf("magic % x", b[:min(8, len(b))])
+}
 
 type member struct {
 	key   string
@@ -48,8 +66,8 @@ func (p *pages) init(ms []member) error {
 			return fmt.Errorf("duplicate page %q", m.key)
 		}
 		p.lookup[m.key] = i
-		if m.size < 0 || m.size > media.MaxPageBytes {
-			return fmt.Errorf("page %q exceeds size limit", m.key)
+		if m.size < 0 || m.size > media.MaxSourcePageBytes {
+			return fmt.Errorf("page %q exceeds size limit (%d bytes, limit %d)", m.key, m.size, media.MaxSourcePageBytes)
 		}
 		sum += m.size
 		if sum > maxExpanded {
@@ -117,7 +135,7 @@ func (p *pages) OpenPage(ctx context.Context, key string) (io.ReadCloser, string
 	mime := sniff(b)
 	if mime == "" {
 		f.Close()
-		return nil, "", 0, errNotImage
+		return nil, "", 0, fmt.Errorf("%w (%s)", errNotImage, signatureExample(b))
 	}
 	return stream{r, f}, mime, m.size, nil
 }
@@ -127,9 +145,13 @@ func (p *pages) ListPages(ctx context.Context) ([]media.PageInfo, error) {
 		return nil, err
 	}
 	out := make([]media.PageInfo, 0, len(p.sorted))
+	var example string
 	for _, m := range p.sorted {
 		r, mime, n, err := p.OpenPage(ctx, m.key)
 		if errors.Is(err, errNotImage) {
+			if example == "" {
+				example = fmt.Sprintf("%s: %s", memberExample(m.key), err)
+			}
 			continue
 		}
 		if err != nil {
@@ -151,6 +173,9 @@ func (p *pages) ListPages(ctx context.Context) ([]media.PageInfo, error) {
 		info := media.PageInfo{PageNo: len(out) + 1, MemberKey: m.key, MemberIndex: m.index, MediaType: mime, Width: cfg.Width, Height: cfg.Height, SourceBytes: n}
 		copy(info.ContentSHA256[:], h.Sum(nil))
 		out = append(out, info)
+	}
+	if len(out) == 0 && example != "" {
+		return nil, fmt.Errorf("no indexable image pages: all %d candidates have unsupported image signatures; e.g. %s", len(p.sorted), example)
 	}
 	return out, nil
 }

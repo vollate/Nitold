@@ -1,7 +1,9 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { media } from '../api/client'
 import { useI18n } from '../i18n'
-import { lookahead } from './pages'
+import { Refresh } from '../ui/Icons'
+import type { ArchiveDetail } from '../api/types'
+import { lookahead, readerPreset } from './pages'
 import type { ReaderSettings } from './settings'
 
 type CachedPage = {
@@ -45,7 +47,7 @@ export default function PagedStage({
   id,
   rid,
   pages,
-  total,
+  manifest,
   fit,
   preset,
   preload,
@@ -57,7 +59,7 @@ export default function PagedStage({
   id: string
   rid: string
   pages: number[]
-  total: number
+  manifest: ArchiveDetail['pages']
   fit: ReaderSettings['fit']
   preset: ReaderSettings['preset']
   preload: number
@@ -77,6 +79,10 @@ export default function PagedStage({
     last = pages[pages.length - 1]
   const cache = useRef(new Map<string, CachedPage>())
   const swapSeq = useRef(0)
+  const pageURL = useCallback(
+    (n: number) => media.page(id, rid, n, readerPreset(preset, manifest[n - 1])),
+    [id, rid, preset, manifest],
+  )
   const target = useMemo(() => ({ pages, retry }), [pages, retry])
   const [displayed, setDisplayed] = useState(target)
   useLayoutEffect(() => {
@@ -85,10 +91,9 @@ export default function PagedStage({
   }, [])
   useLayoutEffect(() => {
     const seq = ++swapSeq.current
-    const url = (n: number) => media.page(id, rid, n, preset)
-    const keep = new Set(displayed.pages.map(url))
+    const keep = new Set(displayed.pages.map(pageURL))
     function ensure(n: number, priority: 'high' | 'low') {
-      const key = url(n)
+      const key = pageURL(n)
       keep.add(key)
       let entry = cache.current.get(key)
       if (!entry) {
@@ -100,13 +105,15 @@ export default function PagedStage({
       return entry
     }
     const active = target.pages.map((n) => ensure(n, 'high'))
-    for (const n of lookahead(first, last, total, preload)) ensure(n, 'low')
+    for (const n of lookahead(first, last, manifest.length, preload)) {
+      if (!manifest[n - 1]?.original_only) ensure(n, 'low')
+    }
     for (const key of cache.current.keys()) if (!keep.has(key)) cache.current.delete(key)
 
     function commit() {
       if (seq !== swapSeq.current) return
       const failed = active.findIndex((entry) => entry.failed)
-      if (failed !== -1) setBroken(url(target.pages[failed]))
+      if (failed !== -1) setBroken(pageURL(target.pages[failed]))
       else if (displayed !== target) setBroken('')
       setDisplayed(target)
     }
@@ -115,7 +122,7 @@ export default function PagedStage({
     return () => {
       swapSeq.current++
     }
-  }, [target, displayed, first, last, total, id, rid, preset, preload])
+  }, [target, displayed, first, last, manifest, pageURL, preload])
   const alignPage = useCallback(() => {
     const s = stage.current
     if (s) s.scrollLeft = fit === 'original' && rtl ? s.scrollWidth - s.clientWidth : 0
@@ -178,7 +185,7 @@ export default function PagedStage({
         </div>
         <div className="sheets" style={{ flexDirection: rtl ? 'row-reverse' : 'row' }}>
           {displayed.pages.map((n) => {
-            const url = media.page(id, rid, n, preset)
+            const url = pageURL(n)
             return (
               <img
                 key={url + ':' + displayed.retry}
@@ -193,17 +200,20 @@ export default function PagedStage({
           })}
         </div>
       </div>
-      {pages.some((n) => media.page(id, rid, n, preset) === broken) && (
+      {pages.some((n) => pageURL(n) === broken) && (
         <div className="image-error">
           {t('reader.imageError')}{' '}
           <button
+            className="icon-btn"
+            title={t('common.retry')}
+            aria-label={t('common.retry')}
             onClick={() => {
               cache.current.delete(broken)
               setBroken('')
               setRetry((n) => n + 1)
             }}
           >
-            {t('common.retry')}
+            <Refresh />
           </button>
         </div>
       )}

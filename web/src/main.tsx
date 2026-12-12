@@ -232,7 +232,7 @@ function PrivateRoutes({ user }: { user: User }) {
           element={
             <>
               <Header user={user} />
-              <Overview />
+              <Overview role={user.role} />
             </>
           }
         />

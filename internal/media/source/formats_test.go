@@ -47,6 +47,12 @@ func tarFixture(t *testing.T, ext string) []byte {
 		_, err := w.Write(p)
 		must(t, err)
 	}
+	if ext != ".tar" {
+		// Scratch rejects colon-bearing names; the fast manifest must skip them too.
+		must(t, w.WriteHeader(&tar.Header{Name: "bad:name.png", Size: 1}))
+		_, err := w.Write([]byte{0})
+		must(t, err)
+	}
 	must(t, w.WriteHeader(&tar.Header{Name: "link.png", Typeflag: tar.TypeSymlink, Linkname: "../x"}))
 	must(t, w.Close())
 	if c, ok := out.(io.Closer); ok {
@@ -112,7 +118,12 @@ func TestFileFormats(t *testing.T) {
 					}
 					continue
 				}
-				st, err := os.Stat(filepath.Join(disk, fmt.Sprintf("%x", sha256.Sum256(data)), "manifest"))
+				matches, err := filepath.Glob(filepath.Join(disk, "*", "manifest"))
+				must(t, err)
+				if len(matches) != 1 || matches[0] == filepath.Join(disk, fmt.Sprintf("%x", sha256.Sum256(data)), "manifest") {
+					t.Fatal("missing or legacy extraction key", matches)
+				}
+				st, err := os.Stat(matches[0])
 				must(t, err)
 				if i == 1 && !os.SameFile(first, st) {
 					t.Fatal("cache was rebuilt")
@@ -125,7 +136,7 @@ func TestFileFormats(t *testing.T) {
 func TestTarBudget(t *testing.T) {
 	var b bytes.Buffer
 	tw := tar.NewWriter(&b)
-	must(t, tw.WriteHeader(&tar.Header{Name: "huge.png", Size: media.MaxPageBytes + 1}))
+	must(t, tw.WriteHeader(&tar.Header{Name: "huge.png", Size: media.MaxSourcePageBytes + 1}))
 	for _, ext := range []string{".tar", ".tar.gz", ".tar.zst"} {
 		t.Run(ext, func(t *testing.T) {
 			dir, root := setup(t)
@@ -488,6 +499,25 @@ func TestFastScanAndProbeZIPFolder(t *testing.T) {
 		})
 	}
 }
+func TestPDFToolLookupDiagnostic(t *testing.T) {
+	dir, root := setup(t)
+	must(t, os.WriteFile(filepath.Join(dir, "book.pdf"), []byte("%PDF-1.4"), 0600))
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	check := func(toolDir, want string) {
+		t.Helper()
+		_, err := source.NewOpener(nil, toolDir).FastScan(t.Context(), root, "book.pdf", media.FormatPDF)
+		if !errors.Is(err, media.ErrToolUnavailable) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "poppler-utils") {
+			t.Fatalf("lookup: %v", err)
+		}
+	}
+	check("", "pdfinfo")
+	// An explicit directory is authoritative even if PATH contains the tool.
+	must(t, os.WriteFile(filepath.Join(bin, "pdfinfo"), []byte("#!/bin/sh\nexit 42\n"), 0700))
+	missing := t.TempDir()
+	check(missing, filepath.Join(missing, "pdfinfo"))
+}
+
 func TestFastScanPDFInfoOnly(t *testing.T) {
 	dir, root := setup(t)
 	bin := t.TempDir()
@@ -525,7 +555,7 @@ func TestRawDownloadVerifiesPublishedHashMode(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(dir, name), data, 0600))
 	idx, err := (source.Opener{}).FastScan(t.Context(), root, name, media.FormatTAR)
 	must(t, err)
-	file, err := source.OpenRawArchive(root, name, media.FormatTAR)
+	file, err := source.OpenRawArchive(t.Context(), root, name, media.FormatTAR)
 	must(t, err)
 	defer file.Close()
 	st, err := root.Stat(name)

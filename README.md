@@ -201,9 +201,21 @@ export MEDIA_ENDPOINT=unix:///run/nitold-media/media.sock
 
 ### PDF 支持
 
-PDF 扫描与渲染会在**主服务进程（`nitold`）所在环境**调用 `/bin/sh`、`pdfinfo` 与 `pdftoppm`（优先查找 `NITOLD_POPPLER_BIN_DIR`，否则查找 `PATH`）。
+PDF 扫描与渲染会在**主服务进程（`nitold`）所在环境**调用 `/bin/sh`、`pdfinfo` 与 `pdftoppm`（指定 `NITOLD_POPPLER_BIN_DIR` 时只查该目录，未指定时查 `PATH`）。
 
-默认 `build/Dockerfile.app` 基于 `scratch` 镜像，不含 Shell 与 Poppler（仅在媒体 worker 中安装 Poppler 不会生效）。如需扫描 PDF，请基于含 Poppler 的基础镜像构建自定义 `app` 镜像，或采用二进制部署并在宿主机安装 `poppler-utils`。
+默认 app 镜像已包含 Shell 与 `poppler-utils`；旧部署请重建并重启 app。以二进制或 `just dev-serve` 运行时，请在主服务所在环境安装 `poppler-utils`，或将 `NITOLD_POPPLER_BIN_DIR` 指向包含两个可执行文件的目录。仅在媒体 worker 中安装不会生效。
+
+### 扫描失败详情
+
+同步扫描和后台扫描使用相同的逐项失败报告：`failed` 是总数，`errors` 是最多 100 条、编码后合计不超过 14 KiB 的样本，`errors_omitted` 是未展示数。后台详情、列表与完成事件仅向仍可读取并管理该书库的用户返回样本。两个设置页面均可展开查看。
+
+ZIP 快扫按中央目录索引，不验证每一页是否能解码；原图和派生图按同一个规范化成员键重开。支持可信的 Unicode Path 扩展、可逆的 Shift-JIS/GBK 名称；歧义或未知编码可显示为字节转义。冲突的页面键会报错，不会相互覆盖。
+
+### 大图支持
+
+源图片单页最多 128 MiB，可流式读取原图。超过 64 MiB 的页面不生成缩略图、切片等派生图；阅读器自动请求原图。像素、归档总展开量、scratch 配额和 worker IPC 限制不变。
+
+升级后执行迁移并重新扫描书库，以重新探测已有文件的容器格式。快扫指纹只覆盖大小和前缀，文件 mtime 改变后会发布新修订，避免复用旧派生图。Linux 上 7z 解码由 app 启动限内存的子进程（需要 `/proc`，每次只运行一个），不需要安装 `7z` 命令。
 
 ### 常用环境变量
 

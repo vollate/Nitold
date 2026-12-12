@@ -51,17 +51,20 @@ func (p coverPage) load(ctx context.Context, libraryRoot string, sources media.S
 	if p.Key == nil {
 		return nil, "", os.ErrNotExist
 	}
+	if p.Size > media.MaxPageBytes {
+		return nil, "", media.ErrRenderPageTooLarge
+	}
 	base, err := os.OpenRoot(libraryRoot)
 	if err != nil {
 		return nil, "", err
 	}
 	defer base.Close()
-	root, err := base.OpenRoot(filepath.Clean(p.Root))
+	root, err := source.OpenDirectory(base, filepath.Clean(p.Root))
 	if err != nil {
 		return nil, "", err
 	}
 	defer root.Close()
-	s, err := sources.Open(root, *p.Key, p.Format)
+	s, err := source.OpenPublished(ctx, sources, root, *p.Key, p.Format)
 	if err != nil {
 		return nil, "", err
 	}
@@ -91,8 +94,12 @@ type coverReport struct {
 // Keep paths and untrusted decoder output out of durable job metadata.
 func coverFailure(err error) string {
 	switch {
+	case errors.Is(err, media.ErrToolUnavailable):
+		return "media_tool_unavailable"
 	case errors.Is(err, os.ErrNotExist):
 		return "source_missing"
+	case errors.Is(err, media.ErrRenderPageTooLarge):
+		return "page_exceeds_render_limit"
 	case errors.Is(err, source.ErrSourceChanged):
 		return "source_changed"
 	default:

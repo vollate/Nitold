@@ -9,13 +9,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"image"
 	"io"
 	"io/fs"
 	"os"
 
-	"github.com/bodgit/sevenzip"
 	"github.com/nwaples/rardecode/v2"
 
 	"nitold/internal/media"
@@ -105,6 +103,7 @@ func (o Opener) FastScan(ctx context.Context, root *os.Root, rel string, format 
 	if !visible(rel) && !(format == media.FormatFolder && rel == ".") {
 		return res, errors.New("invalid source path")
 	}
+	res.Format = format
 	if format == media.FormatFolder {
 		f, err := openFolder(ctx, root, rel)
 		if err != nil {
@@ -114,6 +113,9 @@ func (o Opener) FastScan(ctx context.Context, root *os.Root, rel string, format 
 		res.SourceSHA256 = f.fingerprint
 		res.Pages = f.headerPages()
 		return res, ctx.Err()
+	}
+	if !IsArchive(rel) || !fileFormat(format) {
+		return res, media.ErrUnsupportedFormat
 	}
 	f, err := openRegular(root, rel)
 	if err != nil {
@@ -133,26 +135,38 @@ func (o Opener) FastScan(ctx context.Context, root *os.Root, rel string, format 
 	res.PrefixSHA1 = hex.EncodeToString(id[:])
 	res.SourceSHA256 = prefixFingerprint(size, prefix)
 	r := contextReaderAt{ctx, prefixReader{prefix, f}}
+	ext, err := containerExt(r, size, extension(rel))
+	if err != nil {
+		return res, err
+	}
+	res.Format = archiveFormat(ext)
+	defer func() {
+		if err != nil {
+			err = containerError(rel, ext, err)
+		}
+	}()
 	section := io.NewSectionReader(r, 0, size)
 	var p pages
 	var entries headerIndex
-	switch format {
+	switch res.Format {
 	case media.FormatZIP:
 		err = p.indexZIP(ctx, r, size)
 	case media.FormatSevenZip:
-		err = entries.read7z(ctx, r, size)
+		err = walkSevenZip(ctx, f, false, func(name string, n int64, _ io.Reader) error {
+			return entries.add(name, n, name != "")
+		})
 	case media.FormatRAR:
 		err = entries.readRAR(r, size, st)
 	case media.FormatTAR:
-		if extension(rel) == ".tar" {
+		if ext == ".tar" {
 			err = p.indexTAR(ctx, r, size)
 		} else {
-			err = walkCompressedTAR(ctx, section, extension(rel), func(name string, h *tar.Header, _ *tar.Reader) error {
+			err = walkCompressedTAR(ctx, section, ext, func(name string, h *tar.Header, _ *tar.Reader) error {
 				return entries.add(name, h.Size, h.Typeflag == tar.TypeReg)
 			})
 		}
 	case media.FormatPDF:
-		a := &archive{fileSource: fileSource{file: f, size: size, format: format}}
+		a := &archive{fileSource: fileSource{file: f, size: size, format: res.Format}}
 		res.Pages, err = (&pdfSource{archive: a}).infoPages(ctx, o.PopplerBinDir)
 		return res, err
 	default:
@@ -189,33 +203,13 @@ func (h *headerIndex) add(name string, size int64, regular bool) error {
 		return errors.New("archive exceeds entry or expansion limit")
 	}
 	h.total += size
-	if regular && visible(name) && imageName(name) {
-		if size > media.MaxPageBytes || len(h.members) >= media.MaxArchivePages {
+	if regular && scratchPage(name) {
+		if size > media.MaxSourcePageBytes || len(h.members) >= media.MaxArchivePages {
 			return errors.New("archive exceeds page limit")
 		}
 		h.members = append(h.members, member{key: name, index: h.count, size: size})
 	}
 	h.count++
-	return nil
-}
-func (h *headerIndex) read7z(ctx context.Context, r io.ReaderAt, size int64) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = fmt.Errorf("invalid 7z archive: %v", v)
-		}
-	}()
-	zr, err := sevenzip.NewReader(r, size)
-	if err != nil {
-		return err
-	}
-	for _, f := range zr.File {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		if err = h.add(f.Name, int64(f.UncompressedSize), f.Mode().IsRegular()); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -255,11 +249,11 @@ func (h *headerIndex) readRAR(r io.ReaderAt, size int64, st fs.FileInfo) error {
 }
 
 func (o Opener) ProbeDimensions(ctx context.Context, root *os.Root, rel string, format media.Format, ps []media.PageInfo) ([]media.PageDimension, error) {
-	if format != media.FormatFolder && format != media.FormatZIP && !(format == media.FormatTAR && extension(rel) == ".tar") {
+	if format != media.FormatFolder && format != media.FormatZIP && format != media.FormatTAR {
 		return nil, nil
 	}
-	s, err := o.OpenContext(ctx, root, rel, format)
-	if err != nil {
+	s, err := o.open(ctx, root, rel, format, probeMode)
+	if err != nil || s == nil {
 		return nil, err
 	}
 	defer s.Close()

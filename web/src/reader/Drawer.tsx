@@ -5,6 +5,8 @@ import ArchiveEditor, { SourceLink, type MetadataDraft } from '../archive/Archiv
 import { LocaleSwitcher, useI18n } from '../i18n'
 import { backdropClick } from '../backdrop'
 import { Dialog } from '../ui'
+import { Download, Grid, X } from '../ui/Icons'
+import { parseCatalogParams } from './nextArchive'
 import { AddToCategory } from '../browser/MembershipPicker'
 import Favorite from '../Favorite'
 import { Bookmarks, PersonalNote } from './PersonalTabs'
@@ -13,6 +15,7 @@ const tabs = ['drawer.work', 'drawer.bookmarks', 'drawer.note'] as const
 
 export default function Drawer({
   a,
+  back,
   page,
   jump,
   update,
@@ -22,6 +25,7 @@ export default function Drawer({
   close,
 }: {
   a: ArchiveDetail
+  back: string
   page: number
   jump: (n: number) => void
   update: (a: ArchiveDetail) => void
@@ -84,17 +88,33 @@ export default function Drawer({
       <div className="section-line">
         <div className="eyebrow">{t('drawer.kicker')}</div>
         <LocaleSwitcher />
+        <button
+          type="button"
+          className="icon-btn"
+          title={t('common.close')}
+          aria-label={t('common.close')}
+          onClick={requestClose}
+        >
+          <X />
+        </button>
       </div>
       <h2 id="info-title">{a.title}</h2>
       <div className="actions">
         <Favorite
+          iconOnly
           id={a.id}
           value={a.is_favorite}
           update={(value) => update({ ...a, is_favorite: value })}
         />
-        <AddToCategory archiveId={a.id} libraryId={a.library_id} />
-        <button type="button" title={t('reader.overviewTitle')} onClick={openOverview}>
-          <span aria-hidden="true">⊞</span> {t('overview.pages')}
+        <AddToCategory withIcon compact archiveId={a.id} libraryId={a.library_id} />
+        <button
+          type="button"
+          className="icon-btn"
+          title={t('reader.overviewTitle')}
+          aria-label={t('overview.pages')}
+          onClick={openOverview}
+        >
+          <Grid />
         </button>
       </div>
       <nav className="tabs" aria-label={t('drawer.tabs')}>
@@ -137,10 +157,22 @@ export default function Drawer({
               : a.format.toUpperCase()}{' '}
             · {t('drawer.pages', { count: a.page_count })}
           </p>
-          <a className="button" href={media.download(a.id)} download>
-            ↓ {t('drawer.download')}
+          <a
+            className="button icon-btn"
+            href={media.download(a.id)}
+            download
+            title={t('drawer.download')}
+            aria-label={t('drawer.download')}
+          >
+            <Download />
           </a>
-          <ArchiveEditor a={a} update={update} draft={draft} setDraft={setDraft} />
+          <ArchiveEditor
+            a={a}
+            update={update}
+            draft={draft}
+            setDraft={setDraft}
+            searchLibraryId={parseCatalogParams(back).library_id ?? a.library_id}
+          />
         </>
       )}
       {confirmClose && (

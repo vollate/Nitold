@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -310,24 +311,10 @@ func TestRedisWhitelist(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	docker := func(args ...string) string {
-		t.Helper()
-		o, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("docker: %s: %v", o, err)
-		}
-		return strings.TrimSpace(string(o))
-	}
-	name := "nitold-lrr-test-" + uuid.NewString()
-	docker("run", "-d", "--rm", "--name", name, "--pull=never", "-p", "127.0.0.1::6379", "docker.io/library/redis:latest")
-	defer func() {
-		o, err := exec.Command("docker", "rm", "-f", name).CombinedOutput()
-		if err != nil {
-			t.Errorf("cleanup: %s %v", o, err)
-		}
-	}()
-	addr := docker("port", name, "6379/tcp")
-	c := redis.NewClient(&redis.Options{Addr: addr})
+	u := privateRedisURL(t, ctx)
+	opts, err := redis.ParseURL(u.String())
+	check(t, err)
+	c := redis.NewClient(opts)
 	defer c.Close()
 	for c.Ping(ctx).Err() != nil {
 		if ctx.Err() != nil {
@@ -340,9 +327,40 @@ func TestRedisWhitelist(t *testing.T) {
 	check(t, c.HSet(ctx, "SET_cat", "name", "Book", "archives", fmt.Sprintf(`["%s"]`, id)).Err())
 	check(t, c.HSet(ctx, "sessions", "name", "private").Err())
 	check(t, c.Do(ctx, "ACL", "SETUSER", "ro", "on", ">test", "~"+id, "~SET_*", "-@all", "+scan", "+hmget", "+hello", "+auth").Err())
-	b, err := ReadOnlyRedisBackup(ctx, "redis://ro:test@"+addr+"/0")
+	u.User = url.UserPassword("ro", "test")
+	b, err := ReadOnlyRedisBackup(ctx, u.String())
 	check(t, err)
 	if len(b.Archives) != 1 || b.Archives[0].Title != "Title" || len(b.Categories) != 1 || b.Categories[0].Archives[0] != id {
 		t.Fatal(b)
 	}
+}
+
+// Never change ACLs on a developer's existing Redis instance.
+func privateRedisURL(t *testing.T, ctx context.Context) *url.URL {
+	t.Helper()
+	if bin, err := exec.LookPath("redis-server"); err == nil {
+		dir := t.TempDir()
+		sock := filepath.Join(dir, "redis.sock")
+		cmd := exec.CommandContext(ctx, bin, "--port", "0", "--unixsocket", sock, "--unixsocketperm", "700", "--dir", dir, "--save", "", "--appendonly", "no")
+		check(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return &url.URL{Scheme: "unix", Path: sock}
+	}
+	docker := func(args ...string) string {
+		t.Helper()
+		o, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker: %s: %v", o, err)
+		}
+		return strings.TrimSpace(string(o))
+	}
+	name := "nitold-lrr-test-" + uuid.NewString()
+	docker("run", "-d", "--rm", "--name", name, "--pull=never", "-p", "127.0.0.1::6379", "docker.io/library/redis:latest")
+	t.Cleanup(func() {
+		o, err := exec.Command("docker", "rm", "-f", name).CombinedOutput()
+		if err != nil {
+			t.Errorf("cleanup: %s %v", o, err)
+		}
+	})
+	return &url.URL{Scheme: "redis", Host: docker("port", name, "6379/tcp"), Path: "/0"}
 }

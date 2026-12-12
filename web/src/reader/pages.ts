@@ -1,5 +1,9 @@
 import { defaultPreloadPages, maxPreloadPages } from './settings.ts'
 
+export function readerPreset(preset: 'original' | 'desktop', page?: { original_only?: boolean }) {
+  return page?.original_only ? 'original' : preset
+}
+
 export function spread(page: number, total: number, double: boolean, cover: boolean) {
   if (!double || (cover && page === 1)) return [page]
   const base = cover ? 2 : 1,

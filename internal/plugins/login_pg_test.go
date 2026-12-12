@@ -102,10 +102,32 @@ func TestLoginConfigLifecycle(t *testing.T) {
 	if e = s.SeedBuiltins(ctx); e != nil {
 		t.Fatal(e)
 	}
+	s.runner.Bin = filepath.Join(t.TempDir(), "missing-deno")
 	rows, e := s.ListRunnableConfigs(ctx, admin, nil)
-	if e != nil || len(rows) != 2 {
+	if e != nil || !rows.Runtime.Enabled || rows.Runtime.Available || len(rows.Items) != 2 {
 		t.Fatal(rows, e)
 	}
+	for _, doc := range rows.Items {
+		var item map[string]Document
+		if json.Unmarshal(doc, &item) != nil || len(item) != 10 || string(item["plugin_key"]) != `"org.nitold.neo-ehentai"` {
+			t.Fatal(string(doc))
+		}
+		for _, key := range []string{"id", "plugin_id", "plugin_key", "library_id", "name", "enabled", "version", "types", "description", "input_schema"} {
+			if _, ok := item[key]; !ok {
+				t.Fatal("missing field", key)
+			}
+		}
+		var schema struct{ Properties map[string]Document }
+		if json.Unmarshal(item["input_schema"], &schema) != nil || schema.Properties["url"] == nil {
+			t.Fatal("missing URL schema")
+		}
+	}
+	s.settings.PluginsEnabled = false
+	off, e := s.ListRunnableConfigs(ctx, admin, &lib)
+	if e != nil || off.Runtime.Enabled || off.Runtime.Available || off.Items == nil || len(off.Items) != 0 {
+		t.Fatal(off, e)
+	}
+	s.settings.PluginsEnabled = true
 	for i, tc := range []struct {
 		link Document
 		want *uuid.UUID
@@ -173,6 +195,40 @@ func TestLinkedArchiveSnapshot(t *testing.T) {
 	if v.loginConfigID == nil || *v.loginConfigID != login || v.loginManifest.ID != "org.nitold.eh-login" || v.loginGrants.HTTP == nil {
 		t.Fatal("missing login snapshot")
 	}
+	invalid := in
+	invalid.Input = map[string]any{"url": false}
+	if _, err := s.RunArchive(ctx, admin, invalid); !errors.Is(err, ErrInvalid) {
+		t.Fatal("invalid manual input", err)
+	}
+	// A prior installation retains its approved manifest after a startup seed.
+	var prior Document
+	if err := s.pool.QueryRow(ctx, `select manifest-'inputSchema' from qi.js_plugins where id=$1`, v.plugin).Scan(&prior); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := packageHash(prior, v.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `update qi.js_plugins set manifest=$2,package_sha256=$3 where id=$1`, v.plugin, prior, sum); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SeedBuiltins(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListRunnableConfigs(ctx, admin, nil)
+	var item struct {
+		Schema struct{ Properties map[string]Document } `json:"input_schema"`
+	}
+	if err != nil || len(rows.Items) != 1 || json.Unmarshal(rows.Items[0], &item) != nil || item.Schema.Properties["url"] == nil {
+		t.Fatal("missing manual inputs for existing builtin", rows, err)
+	}
+	if _, err := s.RunArchive(ctx, admin, invalid); !errors.Is(err, ErrInvalid) {
+		t.Fatal("invalid manual input accepted for existing builtin", err)
+	}
+	var recorded bool
+	if err := s.pool.QueryRow(ctx, `select exists(select from qi.jobs where kind='plugin.run') or exists(select from qi.plugin_runs)`).Scan(&recorded); err != nil || recorded {
+		t.Fatal("invalid input created job/run", recorded, err)
+	}
 	e = s.pool.QueryRow(ctx, `insert into qi.jobs(kind,library_id,archive_id,requested_by,status,lease_owner,lease_until,lease_token,attempt,max_attempts) values('plugin.run',$1,$2,$3,'running',$4,now()+interval '1 minute',1,1,1) returning id`, v.library, v.ID, admin, uuid.New()).Scan(&v.job)
 	if e != nil {
 		t.Fatal(e)
@@ -193,6 +249,9 @@ func TestLinkedArchiveSnapshot(t *testing.T) {
 	}
 	if e = tx(snap); !errors.Is(e, errDenied) {
 		t.Fatal("disabled login snapshot", e)
+	}
+	if rows, err := s.ListRunnableConfigs(ctx, admin, nil); err != nil || len(rows.Items) != 0 {
+		t.Fatal("listed consumer with disabled login", rows, err)
 	}
 }
 

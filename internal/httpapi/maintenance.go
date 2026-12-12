@@ -83,7 +83,7 @@ func (a *API) enqueueCovers(s scope, w http.ResponseWriter, r *http.Request) err
 		mode = "force"
 	}
 	j, _, err := a.Jobs.Enqueue(s, jobs.EnqueueInput{Kind: jobs.KindCoversGenerate, LibraryID: in.LibraryID, RequestedBy: &s.user, Payload: map[string]any{"force": in.Force}, DedupeKey: key + ":" + mode})
-	return reply(w, 202, map[string]any{"job": job(j)}, err)
+	return reply(w, 202, map[string]any{"job": s.job(j)}, err)
 }
 func (a *API) cacheStats(s scope, w http.ResponseWriter, r *http.Request) error {
 	if maintenanceAccess(s.policy, nil) != nil {

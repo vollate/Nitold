@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/google/uuid"
@@ -498,18 +500,80 @@ func managed(p *authz.UserPolicy) []uuid.UUID {
 	}
 	return ids
 }
-func (s *Service) ListRunnableConfigs(ctx context.Context, actor uuid.UUID, lib *uuid.UUID) (out []Document, e error) {
+
+// Seeding deliberately leaves installed versions untouched. Supply manual input
+// metadata to pre-schema builds only when the entire original package matches,
+// without reinstalling code or changing any saved config, grant or binding.
+var legacyBuiltinInputs = sync.OnceValues(func() (map[string]map[string]any, error) {
+	items, err := builtin.List()
+	if err != nil {
+		return nil, err
+	}
+	schemas := make(map[string]map[string]any)
+	for _, b := range items {
+		if b.Parsed.InputSchema == nil {
+			continue
+		}
+		var fields map[string]Document
+		if err := json.Unmarshal(b.Manifest, &fields); err != nil {
+			return nil, err
+		}
+		delete(fields, "inputSchema")
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		sum, err := packageHash(raw, b.Source)
+		if err != nil {
+			return nil, err
+		}
+		schemas[hex.EncodeToString(sum)] = b.Parsed.InputSchema
+	}
+	return schemas, nil
+})
+
+type RunnableConfigs struct {
+	Runtime struct {
+		Enabled   bool `json:"enabled"`
+		Available bool `json:"available"`
+	} `json:"runtime"`
+	Items []Document `json:"items"`
+}
+
+func (s *Service) ListRunnableConfigs(ctx context.Context, actor uuid.UUID, lib *uuid.UUID) (out RunnableConfigs, e error) {
 	p, e := s.policy(ctx, actor)
 	if e != nil {
-		return nil, e
+		return out, e
 	}
 	ids := managed(p)
 	admin := p.Role == authz.RoleAdmin
 	if lib != nil && !p.HasLibraryManage(*lib) || !admin && len(ids) == 0 {
-		return nil, auth.ErrForbidden
+		return out, auth.ErrForbidden
 	}
+	out.Runtime.Enabled = s.settings.PluginsEnabled
+	if !out.Runtime.Enabled {
+		out.Items = []Document{}
+		return out, nil
+	}
+	legacy, e := legacyBuiltinInputs()
+	if e != nil {
+		return out, e
+	}
+	out.Runtime.Available = s.runner.Available(ctx)
 	e = pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
-		out, e = getList(ctx, tx, `select jsonb_build_object('id',c.id,'plugin_id',plugin_id,'library_id',library_id,'name',name,'enabled',enabled) from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id where not (j.manifest->'types' ? 'login') and enabled and (library_id is null or (($1 or library_id=any($2)) and ($3::uuid is null or library_id=$3))) order by name`, admin, ids, lib)
+		out.Items, e = getList(ctx, tx, `select jsonb_build_object(
+ 'id',c.id,'plugin_id',c.plugin_id,'plugin_key',j.plugin_key,'library_id',c.library_id,'name',c.name,'enabled',c.enabled,
+ 'version',j.version,'types',j.manifest->'types','description',coalesce(j.manifest->>'description',''),
+ 'input_schema',coalesce(j.manifest->'inputSchema',$4::jsonb->encode(j.package_sha256,'hex')))
+ from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id
+ where not (j.manifest->'types' ? 'login') and c.enabled
+ and (c.library_id is null or (($1 or c.library_id=any($2)) and ($3::uuid is null or c.library_id=$3)))
+ and (c.login_config_id is null or exists (
+   select from qi.plugin_configs lc join qi.js_plugins lj on lj.id=lc.plugin_id
+   where lc.id=c.login_config_id and lc.enabled and lc.login_config_id is null and lj.manifest->'types' ? 'login'
+   and (coalesce(j.manifest->>'loginFrom','')='' or j.manifest->>'loginFrom'=lj.plugin_key)
+   and (lc.library_id is null or lc.library_id=c.library_id)))
+ order by c.name,c.id`, admin, ids, lib, legacy)
 		return e
 	})
 	return

@@ -184,11 +184,13 @@ else:
 
 ### 5.1 两层分工（高并发直读 + 隔离 C Worker 常驻池）
 
+**当前实现与规划的区别：** `pdfinfo`、`pdftoppm` 由 app 启动，窗口 PNG 存在 scratch；下文的 Poppler worker 隔离是规划，不是当前部署边界。7z 的索引和解码由 app 的限内存子进程完成，只继承已打开的只读归档，流式返回成员；media-worker 只接收渲染所需的图片字节。
+
 1. **App / Scanner 进程内纯 Go 读取（零 IPC、高并发）**：
    - 支持 **ZIP/CBZ**（`archive/zip`）、**RAR/CBR**（`nwaples/rardecode/v2`）、**7z/CB7**（`bodgit/sevenzip`）、**TAR/.tar.gz/.tar.zst**（`archive/tar` + `klauspost/compress/zstd`）、**文件夹单图**（Go 1.24+ 标准库 `os.OpenRoot`/`os.Root`，跨平台防路径穿越与 symlink 逃逸）。
    - 请求原图（无需转码）或下载原包时，Go 进程鉴权后直接流式返回（大原包下载附带速率/带宽限制与每 1s/1MiB 会话复核）。
    - **Solid RAR/7z 与压缩 TAR**：首次打开或渲染时经 `singleflight` 一次性解压至 `/scratch/<revision_id>/`（8 GiB 配额 + LRU 淘汰），后续翻页直接读盘。
-   - 统一硬预算：单页编码 ≤ 64 MiB、单归档展开 ≤ 20 GiB、条目 ≤ 100,000、页数 ≤ 20,000、有界 LRU 句柄池。
+   - 统一硬预算：单页源文件 ≤ 128 MiB（流式原图）；缓冲渲染输入、派生输出及 worker IPC ≤ 64 MiB、单归档展开 ≤ 20 GiB、条目 ≤ 100,000、页数 ≤ 20,000、有界 LRU 句柄池。
 
 2. **无网隔离 `nitold-media-worker` 常驻进程池（仅跑 C/Native 库）**：
    - 负责 **`cshum/vipsgen`（libvips）** 图像缩略图/转 WebP/长图切片，以及 **Poppler（`pdfinfo`/`pdftoppm`）** PDF 渲染。

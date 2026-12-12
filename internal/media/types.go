@@ -30,7 +30,8 @@ const (
 	TileMaxHeight           = 8192
 	TileMaxPixels           = 24_000_000
 	MaxArchiveExpandedBytes = 20 << 30
-	MaxPageBytes            = 64 << 20
+	MaxSourcePageBytes      = 128 << 20 // Streamed originals, including scratch members.
+	MaxPageBytes            = 64 << 20  // Buffered render inputs, outputs and worker IPC.
 	MaxArchivePages         = 20000
 	MaxArchiveEntries       = 100000
 	MaxImageWidth           = 65536
@@ -39,9 +40,10 @@ const (
 )
 
 var (
-	ErrUnsupportedFormat = errors.New("unsupported media format")
-	ErrToolUnavailable   = errors.New("media tool unavailable")
-	ErrTileOutOfRange    = errors.New("tile index out of range")
+	ErrRenderPageTooLarge = errors.New("page exceeds render limit; request the original")
+	ErrUnsupportedFormat  = errors.New("unsupported media format")
+	ErrToolUnavailable    = errors.New("media tool unavailable")
+	ErrTileOutOfRange     = errors.New("tile index out of range")
 )
 
 // TileRect is a zero-based tile in source pixel coordinates.
@@ -99,6 +101,7 @@ type PageInfo struct {
 // FastScanResult describes a metadata-only index. SourceSHA256 identifies the
 // fingerprint scheme, not a digest of every byte of the original archive.
 type FastScanResult struct {
+	Format       Format // Actual container, independent of the discovery suffix.
 	SourceSHA256 [32]byte
 	PrefixSHA1   string // LANraragi ID for files; empty for folders.
 	Pages        []PageInfo

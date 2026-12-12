@@ -22,8 +22,16 @@ type scope struct {
 type scopedEndpoint func(scope, http.ResponseWriter, *http.Request) error
 
 func (a *API) scoped(fn scopedEndpoint) http.HandlerFunc {
+	return withPolicy(fn, a.policy)
+}
+
+func (a *API) primaryPolicy(r *http.Request) (*authz.UserPolicy, error) {
+	return a.ACL.Load(r.Context(), actor(r).User.ID)
+}
+
+func withPolicy(fn scopedEndpoint, policy func(*http.Request) (*authz.UserPolicy, error)) http.HandlerFunc {
 	return handle(func(w http.ResponseWriter, r *http.Request) error {
-		p, err := a.policy(r)
+		p, err := policy(r)
 		if err != nil {
 			return err
 		}
@@ -72,8 +80,8 @@ func (a *API) catalogChanged(ctx context.Context) {
 func (a *API) m2Reads(r chi.Router) {
 	r.Get("/archives/missing", a.scoped(a.listMissing))
 	r.Get("/cache/stats", a.scoped(a.cacheStats))
-	r.Get("/jobs", a.scoped(a.listJobs))
-	r.Get("/jobs/{id}", a.scoped(a.oneJob))
+	r.Get("/jobs", withPolicy(a.listJobs, a.primaryPolicy))
+	r.Get("/jobs/{id}", withPolicy(a.oneJob, a.primaryPolicy))
 	r.Get("/jobs/{id}/events", a.scoped(a.events))
 	r.Get("/categories", a.scoped(a.listCategories))
 	r.Get("/categories/{id}/archives", a.scoped(a.categoryPage))

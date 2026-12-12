@@ -145,12 +145,26 @@ func (s *Store) Complete(ctx context.Context, jobID, workerID uuid.UUID, leaseTo
 		}
 		raw = b
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'succeeded' END::qi.job_status,
+	// The completion event is derived from the committed result under the
+	// same lease fence. A cancel, rollback or retry cannot leave a stray
+	// scan.completed event in the replay stream.
+	var seq *int64
+	err := s.pool.QueryRow(ctx, `WITH finished AS (UPDATE qi.jobs SET
+        status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'succeeded' END::qi.job_status,
         result=CASE WHEN cancel_requested THEN NULL ELSE $4::jsonb END,
+        event_seq=event_seq+CASE WHEN kind=$5 AND NOT cancel_requested AND $4::jsonb IS NOT NULL THEN 1 ELSE 0 END,
         progress=CASE WHEN cancel_requested THEN progress ELSE 1 END,
-        finished_at=now(),updated_at=now(),lease_owner=NULL,lease_until=NULL`+fence, jobID, workerID, leaseToken, raw)
-	if err == nil && tag.RowsAffected() == 0 {
+        finished_at=now(),updated_at=now(),lease_owner=NULL,lease_until=NULL`+fence+`
+        RETURNING id,kind,event_seq,result), emitted AS (
+        INSERT INTO qi.job_events(job_id,seq,event_type,payload)
+        SELECT id,event_seq,'scan.completed',jsonb_build_object('report',result) FROM finished WHERE kind=$5 AND result IS NOT NULL
+        RETURNING seq)
+        SELECT (SELECT seq FROM emitted) FROM finished`, jobID, workerID, leaseToken, raw, KindLibraryScan).Scan(&seq)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrLeaseLost
+	}
+	if err == nil && seq != nil {
+		_ = s.redis.PublishJobSeq(ctx, jobID, *seq)
 	}
 	return err
 }

@@ -104,7 +104,7 @@ func (a *API) libraryRoot(l location) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := base.OpenRoot(filepath.Clean(l.library))
+	root, err := source.OpenDirectory(base, filepath.Clean(l.library))
 	base.Close()
 	return root, err
 }
@@ -113,7 +113,7 @@ func (a *API) openSource(ctx context.Context, l location) (media.MediaSource, fu
 	if err != nil {
 		return nil, nil, err
 	}
-	s, err := a.Sources.Open(root, l.key, l.format)
+	s, err := source.OpenPublished(ctx, a.Sources, root, l.key, l.format)
 	if err != nil {
 		root.Close()
 		return nil, nil, err
@@ -149,12 +149,9 @@ func (p manifestPage) openMember(ctx context.Context, s media.MediaSource, fast 
 	return p.member().Open(ctx, s, fast)
 }
 
-// SetJSON skips unusually large chunks that exceed the Redis value limit.
-const manifestChunkPages = 64
-
 func (a *API) manifestPage(ctx context.Context, l location, n int, needDimensions bool) (manifestPage, error) {
-	chunk := (n - 1) / manifestChunkPages
-	first := chunk*manifestChunkPages + 1
+	chunk := (n - 1) / cache.ManifestChunkPages
+	first := chunk*cache.ManifestChunkPages + 1
 	key := a.Redis.ManifestKey(l.revision, l.manifest, chunk)
 	var pages []manifestPage
 	if a.Redis.GetJSON(ctx, key, &pages) == nil {
@@ -166,7 +163,7 @@ func (a *API) manifestPage(ctx context.Context, l location, n int, needDimension
 		// Older two-page chunks may omit this page. A tile can also race
 		// dimension enrichment and still see a header-only manifest.
 	}
-	rows, err := a.Pool.Query(ctx, `SELECT `+pageCols+` FROM qi.archive_pages p WHERE p.archive_id=$1 AND p.revision_id=$2 AND p.page_no >= $3 AND p.page_no < $4 ORDER BY p.page_no`, l.archive, l.revision, first, first+manifestChunkPages)
+	rows, err := a.Pool.Query(ctx, `SELECT `+pageCols+` FROM qi.archive_pages p WHERE p.archive_id=$1 AND p.revision_id=$2 AND p.page_no >= $3 AND p.page_no < $4 ORDER BY p.page_no`, l.archive, l.revision, first, first+cache.ManifestChunkPages)
 	if err != nil {
 		return manifestPage{}, err
 	}
@@ -300,6 +297,10 @@ func (a *API) page(cover bool) endpoint {
 		}
 		if tile != "" {
 			idx, e := strconv.Atoi(tile)
+			if e == nil && idx >= 0 && p.Width == 0 && p.Size > media.MaxPageBytes {
+				// A header-only solid archive has no tile geometry yet.
+				return media.ErrRenderPageTooLarge
+			}
 			rects := media.ComputeTiles(p.Width, p.Height)
 			if e != nil || idx < 0 || idx >= len(rects) {
 				return pgx.ErrNoRows
@@ -315,6 +316,9 @@ func (a *API) page(cover bool) endpoint {
 			}
 		}
 		art, err := a.Artifacts.GetOrRender(ctx, spec, func(ctx context.Context) ([]byte, string, error) {
+			if p.Size > media.MaxPageBytes {
+				return nil, "", media.ErrRenderPageTooLarge
+			}
 			s, close, err := a.openSource(ctx, l)
 			if err != nil {
 				return nil, "", err
@@ -394,12 +398,15 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		file, err := source.OpenRawArchive(root, l.key, l.format)
+		file, err := source.OpenRawArchive(ctx, root, l.key, l.format)
 		root.Close()
 		if err != nil {
 			return err
 		}
 		defer file.Close()
+		if err := source.VerifyRevision(ctx, file, l.sourceDigest, l.fast, l.mtime); err != nil {
+			return err
+		}
 		return streamRawDownload(w, r, l, file, writer)
 	}
 	s, close, err := a.openSource(ctx, l)
@@ -448,7 +455,8 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 func downloadHeaders(w http.ResponseWriter, r *http.Request, l location, ext, mime string) bool {
 	tag := strconv.Quote(hex.EncodeToString(l.sourceDigest))
 	if l.fast || l.format == media.FormatFolder {
-		tag = "W/" + tag
+		// A fast prefix can match across different published revisions.
+		tag = "W/" + strconv.Quote(l.revision.String())
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="`+l.archive.String()+ext+`"`)
 	if notModified(w, r, mime, tag) {

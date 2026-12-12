@@ -33,6 +33,7 @@ export interface PluginManifest {
   types: ('metadata' | 'tagger' | 'hook' | 'script' | 'login')[]
   loginFrom?: string
   capabilities: PluginCapabilities
+  inputSchema?: RunInputSchema
   configSchema: Record<string, unknown>
   secretsSchema: Record<string, unknown>
   secretBindings: {
@@ -97,19 +98,46 @@ export interface PluginBatchJob extends Omit<
   error_code: null
   finished_at: null
 }
-export interface RunnableConfig {
+export interface PluginConfigBase {
   id: string
   plugin_id: string
   library_id: string | null
   name: string
   enabled: boolean
 }
+export type RunInputSchema = {
+  type: 'object'
+  title?: string
+  description?: string
+  properties: Record<
+    string,
+    {
+      type: 'string' | 'boolean' | 'integer' | 'number'
+      title?: string
+      description?: string
+      enum?: (string | boolean | number)[]
+    }
+  >
+  required?: string[]
+  additionalProperties?: false
+}
+export interface RunnableConfig extends PluginConfigBase {
+  plugin_key: string
+  version: string
+  types: PluginManifest['types']
+  description: string
+  input_schema: RunInputSchema | null
+}
+export type RunnableConfigList = {
+  runtime: { enabled: boolean; available: boolean }
+  items: RunnableConfig[]
+}
 export interface PluginLoginResult {
   ok: boolean
   message?: string
   logs?: { level?: string; message?: string }[]
 }
-export interface PluginConfig extends RunnableConfig {
+export interface PluginConfig extends PluginConfigBase {
   login_config_id: string | null
   config: Record<string, unknown>
   grants: PluginCapabilities
@@ -221,6 +249,7 @@ export interface Scan {
   skipped: number
   failed: number
   errors: string[]
+  errors_omitted?: number
 }
 export interface Label {
   id: number
@@ -267,6 +296,7 @@ export interface ArchiveDetail extends Archive {
     width: number
     height: number
     media_type: string
+    original_only?: boolean
     tiles?: TileRect[]
   }[]
 }

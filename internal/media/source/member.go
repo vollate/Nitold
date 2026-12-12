@@ -23,7 +23,7 @@ func (p Member) Open(ctx context.Context, s media.MediaSource, fast bool) (io.Re
 	}
 	// A fast PDF describes virtual pages; PNG lengths are only known after rendering.
 	virtual := fast && s.Format() == media.FormatPDF && p.Size == 0
-	if n <= 0 || n > media.MaxPageBytes || (p.Size >= 0 && n != p.Size && !virtual) || (!fast && mt != p.MIME) {
+	if n <= 0 || n > media.MaxSourcePageBytes || (p.Size >= 0 && n != p.Size && !virtual) || (!fast && mt != p.MIME) {
 		r.Close()
 		return nil, "", 0, ErrSourceChanged
 	}
@@ -33,11 +33,17 @@ func (p Member) Open(ctx context.Context, s media.MediaSource, fast bool) (io.Re
 // Read buffers at most one bounded page for a derivative. Check its digest
 // when available before publishing bytes under an immutable revision ID.
 func (p Member) Read(ctx context.Context, s media.MediaSource, fast bool) ([]byte, string, error) {
+	if p.Size > media.MaxPageBytes {
+		return nil, "", media.ErrRenderPageTooLarge
+	}
 	r, mt, n, err := p.Open(ctx, s, fast)
 	if err != nil {
 		return nil, "", err
 	}
 	defer r.Close()
+	if n > media.MaxPageBytes {
+		return nil, "", media.ErrRenderPageTooLarge
+	}
 	data, err := io.ReadAll(io.LimitReader(ctxReader{ctx, r}, n+1))
 	if err != nil {
 		return nil, "", err

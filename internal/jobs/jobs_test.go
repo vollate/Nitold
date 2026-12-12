@@ -68,7 +68,7 @@ func TestQueue(t *testing.T) {
 	if jj.EventSeq != 12 {
 		t.Fatal("non-atomic event seq", jj)
 	}
-	low, _, err := s.Enqueue(ctx, EnqueueInput{Kind: "other"})
+	low, _, err := s.Enqueue(ctx, EnqueueInput{Kind: KindLibraryScan})
 	check(err)
 	worker := uuid.New()
 	claimed, err := s.Claim(ctx, worker, time.Minute)
@@ -119,16 +119,20 @@ func TestQueue(t *testing.T) {
 	if jj.Status != "failed" || *jj.ErrorCode != "broken" || jj.LeaseOwner != nil {
 		t.Fatal(jj)
 	}
+	// If the event cannot be stored, do not commit just the result.
+	if err := s.Complete(ctx, low.ID, worker, 1, map[string]string{"error": strings.Repeat("x", 17000)}); err == nil {
+		t.Fatal("non-atomic scan completion")
+	}
 	check(s.Cancel(ctx, low.ID))
 	cancelled, err = s.Heartbeat(ctx, low.ID, worker, 1, time.Minute, .5)
 	check(err)
 	if !cancelled {
 		t.Fatal("missed cancel")
 	}
-	check(s.Complete(ctx, low.ID, worker, 1, nil))
+	check(s.Complete(ctx, low.ID, worker, 1, catalog.ScanReport{Failed: 1}))
 	list, err := s.List(ctx, ListFilter{Status: "cancelled"})
 	check(err)
-	if len(list) != 1 || list[0].ID != low.ID {
+	if len(list) != 1 || list[0].ID != low.ID || list[0].Result != nil || list[0].EventSeq != 0 {
 		t.Fatal(list)
 	}
 	replacement, d, err := s.Enqueue(ctx, input)

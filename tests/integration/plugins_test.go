@@ -63,9 +63,18 @@ func TestPlugins(t *testing.T) {
 	if strings.Contains(string(b), "unique-private-value") || len(secrets) != 1 || len(secrets[0].(obj)) != 4 {
 		t.Fatal("leaked or missing secret metadata")
 	}
-	if len(h.get("plugins/configs?library_id="+lib, mgr)["items"].([]any)) != 1 {
-		t.Fatal("runnable config missing")
+	configs := h.get("plugins/configs?library_id="+lib, mgr)
+	runtime := configs["runtime"].(obj)
+	assertFields(t, runtime, obj{"enabled": true, "available": true})
+	if len(configs) != 2 || len(runtime) != 2 || len(configs["items"].([]any)) != 1 {
+		t.Fatal("unexpected runnable configs", configs)
 	}
+	item := configs["items"].([]any)[0].(obj)
+	assertFields(t, item, obj{"id": cfgID, "plugin_id": pkg["id"], "plugin_key": pkg["plugin_key"], "library_id": lib, "name": "Offline", "enabled": true, "version": pkg["version"], "description": "", "input_schema": nil})
+	if len(item) != 10 || len(item["types"].([]any)) != 2 {
+		t.Fatal("unexpected runnable config fields", item)
+	}
+	h.call("GET", "/api/v1/plugins/configs?library_id="+lib, 403, nil, reader, "")
 	input := obj{"config_id": cfgID, "archive_id": id, "dry_run": true}
 	h.post("plugins/runs", 403, input, reader)
 	run := h.post("plugins/runs", 201, input, mgr)
@@ -117,6 +126,7 @@ func TestPlugins(t *testing.T) {
 	// A manager without a library grant must not see or act on another scope's runs.
 	h.post("admin/users", 201, obj{"name": "Outside", "login": "outside", "role": "manager", "password": "secret"}, boss)
 	outside := h.login("outside")
+	h.call("GET", "/api/v1/plugins/configs?library_id="+lib, 403, nil, outside, "")
 	h.post("plugins/runs", 404, input, outside)
 	h.post(runPath+"/apply", 404, nil, outside)
 	if len(h.get("plugins/runs?archive_id="+id, outside)["items"].([]any)) != 0 {
@@ -148,4 +158,30 @@ func TestPlugins(t *testing.T) {
 		}
 	}
 	h.mutate("DELETE", configPath, 204, nil, boss)
+
+	// Only the manual input schema is public. One-shot data reaches the runner
+	// without granting the caller a way to override the stored configuration.
+	date := h.post("admin/plugins", 201, obj{"builtin_name": "date-added"}, boss)
+	dateCfg := h.post("admin/plugin-configs", 201, obj{"plugin_id": date["id"], "library_id": lib, "enabled": true, "name": "Date", "config": obj{"namespace": "timestamp"}}, boss)
+	manual := obj{"archive_id": id, "config_id": dateCfg["id"], "dry_run": true}
+	for _, bad := range []obj{{"namespace": "date_added"}, {"timestamp": true}} {
+		manual["input"] = bad
+		h.post("plugins/runs", 400, manual, mgr)
+	}
+	manual["input"] = obj{"timestamp": "1700000000"}
+	result := h.post("plugins/runs", 201, manual, mgr)
+	assertFields(t, result, obj{"status": "succeeded", "apply_status": "preview"})
+	added := result["patch_diff"].(obj)["patch"].(obj)["addLabels"].([]any)
+	assertFields(t, added[0].(obj), obj{"namespace": "timestamp", "value": "1700000000"})
+	for _, raw := range h.get("plugins/configs?library_id="+lib, mgr)["items"].([]any) {
+		item := raw.(obj)
+		if item["id"] == dateCfg["id"] {
+			props := item["input_schema"].(obj)["properties"].(obj)
+			if len(item) != 10 || len(props) != 1 || props["timestamp"] == nil {
+				t.Fatal("unexpected manual configuration fields", item)
+			}
+			return
+		}
+	}
+	t.Fatal("missing date configuration")
 }

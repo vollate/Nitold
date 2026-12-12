@@ -80,13 +80,13 @@ func (s *Service) GetArchive(ctx context.Context, userID uuid.UUID, p *authz.Use
 	if p == nil || p.UserID != userID {
 		return d, pgx.ErrNoRows
 	}
-	f := authz.BuildArchiveSQL(*p, nil, false, 2)
+	f := authz.BuildArchiveSQL(*p, nil, false, 3)
 	var version int64
 	err = pg.WithUserReadTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT d.metadata_version,to_jsonb(d) FROM (
  SELECT a.metadata_version,`+readmodel.SummaryColumns+`,a.source_url,coalesce(p.row_version,0) AS row_version,coalesce(p.page_offset,0) AS page_offset,
- (SELECT coalesce(jsonb_agg(to_jsonb(page) ORDER BY page.page_no),'[]') FROM (SELECT ap.page_no,ap.width,ap.height,ap.media_type FROM qi.archive_pages ap WHERE ap.archive_id=a.id AND ap.revision_id=r.id) page) AS pages
- FROM qi.archives a `+readmodel.RevisionJoin+readmodel.StateJoin+readmodel.ProgressJoin+` WHERE a.id=$1 AND `+f.SQL+`) d`, append([]any{id}, f.Args...)...).Scan(&version, &d)
+ (SELECT coalesce(jsonb_agg(to_jsonb(page) ORDER BY page.page_no),'[]') FROM (SELECT ap.page_no,ap.width,ap.height,ap.media_type,coalesce(ap.source_bytes > $2,false) AS original_only FROM qi.archive_pages ap WHERE ap.archive_id=a.id AND ap.revision_id=r.id) page) AS pages
+ FROM qi.archives a `+readmodel.RevisionJoin+readmodel.StateJoin+readmodel.ProgressJoin+` WHERE a.id=$1 AND `+f.SQL+`) d`, append([]any{id, media.MaxPageBytes}, f.Args...)...).Scan(&version, &d)
 	})
 	if err == nil {
 		if s.shared != nil {

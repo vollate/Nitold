@@ -1,23 +1,10 @@
 import { type SyntheticEvent, useEffect, useId, useRef, useState } from 'react'
 import { api } from './api/client'
 import type { Label } from './api/types'
+import { labelTerm } from './browser/tagSearch'
 import { useI18n } from './i18n'
 import { editingTerm } from './filters'
 import { ErrorBox } from './ui'
-
-export function labelTerm(l: Label) {
-  if (l.normalized_key === ':untag') return 'untag'
-  const [ns, ...parts] = l.normalized_key.split(':'),
-    name = parts.join(':')
-  const quote = (s: string) => '"' + s.replace(/["\\]/g, '\\$&') + '"'
-  // A label namespace can also be a DSL keyword (notably pages: and read:).
-  if (/^(title|category|pages|read|favorite|unread|new)$/i.test(ns) || /[\s(),"]|^-/.test(ns)) {
-    return /[*?]/.test(l.normalized_key)
-      ? '*' + quote(l.normalized_key)
-      : quote(l.normalized_key) + '$'
-  }
-  return ns + ':' + (/[\s(),"\\$]/.test(name) ? quote(name) : name)
-}
 
 type Result = {
   prefix: string

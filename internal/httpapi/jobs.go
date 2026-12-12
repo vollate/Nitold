@@ -13,6 +13,7 @@ import (
 
 	"nitold/internal/auth"
 	"nitold/internal/authz"
+	"nitold/internal/catalog"
 	"nitold/internal/jobs"
 )
 
@@ -34,7 +35,11 @@ type jobDTO struct {
 	FinishedAt      *time.Time      `json:"finished_at,omitempty"`
 }
 
-func publicResult(raw json.RawMessage) json.RawMessage {
+func (s scope) canSeeScanDetails(j jobs.Job) bool {
+	return j.Kind == jobs.KindLibraryScan && j.LibraryID != nil && s.policy.HasLibraryRead(*j.LibraryID) && s.policy.HasLibraryManage(*j.LibraryID)
+}
+
+func (s scope) publicResult(j jobs.Job, raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -42,15 +47,29 @@ func publicResult(raw json.RawMessage) json.RawMessage {
 	if json.Unmarshal(raw, &m) != nil {
 		return nil
 	}
-	delete(m, "errors")
+	if !s.canSeeScanDetails(j) {
+		delete(m, "errors")
+		delete(m, "errors_omitted")
+		if j.Kind == jobs.KindLibraryScan {
+			delete(m, "current")
+		}
+	} else if m["errors"] != nil && m["errors_omitted"] == nil {
+		var historical catalog.ScanReport
+		if json.Unmarshal(raw, &historical) != nil {
+			return nil
+		}
+		historical.BoundLegacyErrors()
+		b, _ := json.Marshal(historical)
+		return b
+	}
 	delete(m, "rel_path")
 	b, _ := json.Marshal(m)
 	return b
 }
-func job(j jobs.Job) jobDTO {
+func (s scope) job(j jobs.Job) jobDTO {
 	return jobDTO{ID: j.ID, LibraryID: j.LibraryID, ArchiveID: j.ArchiveID,
 		Kind: j.Kind, Status: j.Status, Progress: j.Progress, Attempt: j.Attempt, MaxAttempts: j.MaxAttempts,
-		CancelRequested: j.CancelRequested, Result: publicResult(j.Result), ErrorCode: j.ErrorCode,
+		CancelRequested: j.CancelRequested, Result: s.publicResult(j, j.Result), ErrorCode: j.ErrorCode,
 		CreatedAt: j.CreatedAt, UpdatedAt: j.UpdatedAt, FinishedAt: j.FinishedAt}
 }
 func (a *API) enqueueScan(s scope, w http.ResponseWriter, r *http.Request) error {
@@ -61,7 +80,7 @@ func (a *API) enqueueScan(s scope, w http.ResponseWriter, r *http.Request) error
 		return auth.ErrForbidden
 	}
 	j, _, e := a.Jobs.Enqueue(s, jobs.EnqueueInput{Kind: jobs.KindLibraryScan, LibraryID: &s.id, RequestedBy: &s.user, DedupeKey: "scan"})
-	return reply(w, 202, map[string]any{"job": job(j)}, e)
+	return reply(w, 202, map[string]any{"job": s.job(j)}, e)
 }
 
 // Filter before ORDER/LIMIT; single-job access and SSE reuse this exact predicate.
@@ -86,7 +105,7 @@ func (a *API) listJobs(s scope, w http.ResponseWriter, r *http.Request) error {
 	v, e := a.visibleJobs(s, lib, status, limit)
 	out := make([]jobDTO, len(v))
 	for i := range v {
-		out[i] = job(v[i])
+		out[i] = s.job(v[i])
 	}
 	return items(w, out, e)
 }
@@ -107,7 +126,7 @@ func (a *API) oneJob(s scope, w http.ResponseWriter, r *http.Request) error {
 			j, e = a.visibleJob(s)
 		}
 	}
-	return reply(w, 200, job(j), e)
+	return reply(w, 200, s.job(j), e)
 }
 func (a *API) events(s scope, w http.ResponseWriter, r *http.Request) error {
 	var seq int64
@@ -179,11 +198,11 @@ func (a *API) events(s scope, w http.ResponseWriter, r *http.Request) error {
 				delete(m, "rel_path")
 				// Library jobs can include archives hidden by label ACLs. Their
 				// titles and per-archive errors are not public job metadata.
-				if ev.EventType == "covers.progress" && s.policy.Role != authz.RoleAdmin {
+				if ev.EventType == "covers.progress" && s.policy.Role != authz.RoleAdmin || ev.EventType == "scan.progress" && !s.canSeeScanDetails(j) {
 					delete(m, "current")
 				}
 				if raw := m["report"]; raw != nil {
-					m["report"] = publicResult(raw)
+					m["report"] = s.publicResult(j, raw)
 				}
 				ev.Payload, _ = json.Marshal(m)
 			}
@@ -201,7 +220,7 @@ func (a *API) events(s scope, w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		if j.FinishedAt != nil && seq >= j.EventSeq {
-			b, _ := json.Marshal(job(j))
+			b, _ := json.Marshal(s.job(j))
 			fmt.Fprintf(w, "event: status\ndata: %s\n\n", b)
 			f.Flush()
 			return nil

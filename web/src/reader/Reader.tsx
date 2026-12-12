@@ -6,6 +6,22 @@ import { api } from '../api/client'
 import type { ArchiveDetail, ArchiveReaderSettings, Progress, Preferences } from '../api/types'
 import { formatApiError, useI18n } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
+import {
+  ArrowLeft,
+  BookNext,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  ExitNativeFullscreen,
+  ExitWebFullscreen,
+  Grid,
+  Info,
+  NativeFullscreen,
+  Settings,
+  WebFullscreen,
+} from '../ui/Icons'
+import { useReaderDisplay } from './useReaderDisplay'
 import { useLocalProgressMode } from './LocalProgressToggle'
 import {
   clampLocalPage,
@@ -54,9 +70,16 @@ function useReaderExit() {
 function ReturnLink() {
   const { from, back, options } = useReaderExit()
   const { t } = useI18n()
+  const label = t(from ? 'browser.overview' : 'reader.library')
   return (
-    <Link to={from ?? back} {...options} className="button">
-      ← {t(from ? 'browser.overview' : 'reader.library')}
+    <Link
+      to={from ?? back}
+      {...options}
+      className="button icon-btn"
+      aria-label={label}
+      title={label}
+    >
+      <ArrowLeft />
     </Link>
   )
 }
@@ -136,7 +159,7 @@ function ReaderSession({ id, userId, preferences, local }: ReaderProps & { local
     </main>
   )
 }
-function Viewport({
+export function Viewport({
   userId,
   local,
   initial,
@@ -178,17 +201,26 @@ function Viewport({
     settingsButton = useRef<HTMLButtonElement>(null),
     [archiveError, setArchiveError] = useState<unknown>(),
     [metadata, setMetadata] = useState<MetadataDraft>({}),
-    [isFullscreen, setFullscreen] = useState(!!document.fullscreenElement),
     [scrubPage, setScrubPage] = useState<number | null>(null),
-    dragging = useRef(false),
+    [scrubbing, setScrubbing] = useState(false),
     [jumpInput, setJumpInput] = useState<string | null>(null),
-    [dialog, setDialog] = useState<'info' | 'overview' | null>(null),
-    [chromeHidden, setChromeHidden] = useState(false)
+    jumpField = useRef<HTMLInputElement>(null),
+    [dialog, setDialog] = useState<'info' | 'overview' | null>(null)
   const [syncError, setSyncError] = useState<unknown>(),
     [cloudPage, setCloudPage] = useState<number>(),
     currentPage = useRef(page),
     [busy, setBusy] = useState(false),
     [error, setError] = useState<unknown>(initial.prefsError)
+  const readerRef = useRef<HTMLElement>(null)
+  const display = useReaderDisplay({
+    readerRef,
+    locked: settingsOpen || dialog !== null || jumpInput !== null || scrubbing,
+    onError: setError,
+  })
+  const web = display.mode === 'web-fullscreen'
+  const native = display.mode === 'native-fullscreen'
+  const webLabel = t(web ? 'reader.exitWebFullscreen' : 'reader.webFullscreen')
+  const nativeLabel = t(native ? 'reader.exitNativeFullscreen' : 'reader.nativeFullscreen')
   const double = mode === 'double',
     strip = useRef<StripHandle>(null)
   const mounted = useRef(true),
@@ -363,27 +395,18 @@ function Viewport({
       else if (last === total) void goNextArchive()
     } else if (first > 1) turn(spread(first - 1, total, double, offset)[0])
   }
-  async function fullscreen() {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen()
-      else await document.documentElement.requestFullscreen()
-    } catch (e) {
-      setError(e)
-    }
-  }
-  useEffect(() => {
-    const update = () => setFullscreen(!!document.fullscreenElement)
-    document.addEventListener('fullscreenchange', update)
-    return () => document.removeEventListener('fullscreenchange', update)
-  }, [])
   useEffect(() => {
     if (!settingsOpen) return
     function outside(e: Event) {
-      if (!(
+      if (
         e.target instanceof Element &&
         e.target.closest('.reader-settings-panel,[aria-controls="reader-settings"]')
-      ))
-        setSettingsOpen(false)
+      )
+        return
+      // Release the header's focus lock before unmounting a focused setting.
+      const active = document.activeElement
+      if (active instanceof HTMLElement && active.closest('.reader-settings-panel')) active.blur()
+      setSettingsOpen(false)
     }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('focusin', outside)
@@ -392,31 +415,46 @@ function Viewport({
       document.removeEventListener('focusin', outside)
     }
   }, [settingsOpen])
+  function closeJump() {
+    // Removing a focused input may not deliver blur to the footer.
+    jumpField.current?.blur()
+    setJumpInput(null)
+  }
   useEffect(() => {
-    function key(e: KeyboardEvent) {
-      if (settingsOpen) {
-        if (e.key === 'Escape') {
-          setSettingsOpen(false)
-          settingsButton.current?.focus()
-        }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented) return
+      if (e.key === 'Tab' && !display.barsVisible && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        display.revealForTab(e.shiftKey)
         return
       }
+      if (e.key === 'Escape') {
+        // Let the topmost dialog handle cancel, including unsaved draft confirmation.
+        if (dialog !== null) return
+        if (jumpInput !== null) closeJump()
+        else if (settingsOpen) {
+          setSettingsOpen(false)
+          settingsButton.current?.focus()
+        } else if (web) display.exitWebFullscreen()
+        else return
+        e.preventDefault()
+        return
+      }
+      if (settingsOpen || dialog === 'info' || e.ctrlKey || e.metaKey || e.altKey) return
+      const key = e.key.toLowerCase()
       if (
-        e.ctrlKey ||
-        e.metaKey ||
-        e.altKey ||
-        (e.target instanceof HTMLElement &&
-          e.target.closest('input,textarea,select,[contenteditable=true]'))
+        e.target instanceof HTMLElement &&
+        e.target.closest('input,textarea,select,[contenteditable=true]') &&
+        !(key === 'f' && e.target.matches('input[type=range]'))
       )
         return
-      if (dialog === 'info') return
-      if (e.key.toLowerCase() === 'o') {
+      if (key === 'o') {
         e.preventDefault()
         if (!e.repeat) setDialog((open) => (open === 'overview' ? null : 'overview'))
         return
       }
       if (dialog === 'overview') return
-      switch (e.key.toLowerCase()) {
+      switch (key) {
         case 'home':
           turn(1)
           break
@@ -437,22 +475,21 @@ function Viewport({
           else move(!e.shiftKey)
           break
         case 'f':
-          void fullscreen()
+          if (!e.repeat) {
+            if (e.shiftKey) void display.toggleWebFullscreen()
+            else void display.toggleNativeFullscreen()
+          }
           break
         case 'i':
           if (!e.repeat) setDialog('info')
-          break
-        case 'escape':
-          if (!chromeHidden) return
-          setChromeHidden(false)
           break
         default:
           return
       }
       e.preventDefault()
     }
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   })
   async function changeArchive(change: Partial<ReaderSettings> | null) {
     const version = ++saveVersion.current
@@ -494,8 +531,8 @@ function Viewport({
     }
   }
   function commitScrub(e: React.PointerEvent<HTMLInputElement>) {
-    if (!dragging.current) return
-    dragging.current = false
+    if (!scrubbing) return
+    setScrubbing(false)
     turn(scrubPage ?? Number(e.currentTarget.value))
     setScrubPage(null)
   }
@@ -518,29 +555,59 @@ function Viewport({
     }
   }
   return (
-    <main className="reader" data-immersive={chromeHidden}>
-      <header className="reader-head" inert={chromeHidden}>
+    <main
+      ref={readerRef}
+      className="reader"
+      data-display-mode={display.mode}
+      data-bars-visible={display.barsVisible}
+      onPointerDownCapture={display.onPointerDownCapture}
+      onPointerMove={display.onPointerMove}
+      onPointerLeave={display.onPointerLeave}
+    >
+      <header className="reader-head" inert={!display.barsVisible} {...display.barHoverHandlers}>
         <ReturnLink />
         <div className="reader-title">
-          <h1>{a.title}</h1>
+          <h1 title={a.title}>{a.title}</h1>
         </div>
         <button
-          title={t(isFullscreen ? 'reader.exitFullscreen' : 'reader.fullscreenTitle')}
-          onClick={fullscreen}
+          className="icon-btn"
+          aria-label={webLabel}
+          title={`${webLabel} (Shift+F)`}
+          aria-keyshortcuts="Shift+F"
+          aria-pressed={web}
+          onClick={display.toggleWebFullscreen}
         >
-          {t(isFullscreen ? 'reader.exitFullscreen' : 'reader.fullscreen')}
+          {web ? <ExitWebFullscreen /> : <WebFullscreen />}
         </button>
         <button
+          className="icon-btn"
+          aria-label={nativeLabel}
+          title={display.nativeSupported ? `${nativeLabel} (F)` : t('reader.fullscreenUnsupported')}
+          aria-keyshortcuts="F"
+          aria-pressed={native}
+          disabled={!display.nativeSupported}
+          onClick={display.toggleNativeFullscreen}
+        >
+          {native ? <ExitNativeFullscreen /> : <NativeFullscreen />}
+        </button>
+        <button
+          className="icon-btn"
           title={t('reader.overviewTitle')}
           aria-label={t('reader.overviewTitle')}
           onClick={() => setDialog('overview')}
         >
-          <span aria-hidden="true">⊞</span> {t('browser.overview')}
-        </button>
-        <button title={t('reader.infoTitle')} onClick={() => setDialog('info')}>
-          {t('reader.info')}
+          <Grid />
         </button>
         <button
+          className="icon-btn"
+          title={t('reader.infoTitle')}
+          aria-label={t('reader.infoTitle')}
+          onClick={() => setDialog('info')}
+        >
+          <Info />
+        </button>
+        <button
+          className="icon-btn"
           ref={settingsButton}
           aria-label={t('reader.settings')}
           title={t('reader.settings')}
@@ -548,7 +615,7 @@ function Viewport({
           aria-expanded={settingsOpen}
           onClick={() => setSettingsOpen(!settingsOpen)}
         >
-          ⚙
+          <Settings />
         </button>
         {settingsOpen && (
           <SettingsPanel
@@ -570,23 +637,7 @@ function Viewport({
           />
         )}
       </header>
-      <div
-        className="canvas"
-        onClick={(e) => {
-          if (
-            e.target instanceof Element &&
-            !e.target.closest('button,a,input,select,textarea,[role="button"]')
-          )
-            setChromeHidden((hidden) => !hidden)
-        }}
-      >
-        <button
-          className="chrome-toggle"
-          aria-pressed={chromeHidden}
-          onClick={() => setChromeHidden((hidden) => !hidden)}
-        >
-          {t('reader.immersive')}
-        </button>
+      <div className="canvas">
         {mode === 'webtoon' ? (
           <Webtoon
             archive={a}
@@ -612,7 +663,7 @@ function Viewport({
             id={id}
             rid={rid}
             pages={pages}
-            total={total}
+            manifest={a.pages}
             rtl={rtl}
             fit={fit}
             preset={preset}
@@ -623,22 +674,27 @@ function Viewport({
           />
         )}
       </div>
-      <footer className="reader-foot" inert={chromeHidden}>
+      <footer className="reader-foot" inert={!display.barsVisible} {...display.barHoverHandlers}>
         {error ? <ErrorBox error={error} /> : null}
         {archiveError ? <ErrorBox error={archiveError} retry={() => changeArchive({})} /> : null}
         <div className="reader-nav" dir={navRtl ? 'rtl' : 'ltr'}>
           <button
+            className="icon-btn"
             aria-label={t('reader.firstPage')}
             title={t('reader.firstPageTitle')}
             disabled={busy || navigating || first === 1}
             onClick={() => turn(1)}
           >
-            <span aria-hidden="true" dir="ltr">
-              {navRtl ? '»' : '«'}
-            </span>
+            {navRtl ? <ChevronsRight /> : <ChevronsLeft />}
           </button>
-          <button disabled={busy || navigating || first === 1} onClick={() => move(false)}>
-            {t('common.previous')}
+          <button
+            className="icon-btn"
+            aria-label={t('common.previous')}
+            title={t('common.previous')}
+            disabled={busy || navigating || first === 1}
+            onClick={() => move(false)}
+          >
+            {navRtl ? <ChevronRight /> : <ChevronLeft />}
           </button>
           <input
             type="range"
@@ -649,14 +705,13 @@ function Viewport({
             value={scrubPage ?? page}
             disabled={busy}
             onPointerDown={(e) => {
-              dragging.current = true
+              setScrubbing(true)
               e.currentTarget.setPointerCapture(e.pointerId)
             }}
-            onChange={(e) =>
-              dragging.current ? setScrubPage(+e.target.value) : turn(+e.target.value)
-            }
+            onChange={(e) => (scrubbing ? setScrubPage(+e.target.value) : turn(+e.target.value))}
             onPointerUp={commitScrub}
             onPointerCancel={commitScrub}
+            onLostPointerCapture={commitScrub}
           />
           {jumpInput === null ? (
             <button
@@ -674,10 +729,11 @@ function Viewport({
               onSubmit={(e) => {
                 e.preventDefault()
                 turn(Number(jumpInput))
-                setJumpInput(null)
+                closeJump()
               }}
             >
               <input
+                ref={jumpField}
                 type="number"
                 aria-label={t('reader.jump')}
                 autoFocus
@@ -686,39 +742,37 @@ function Viewport({
                 max={total}
                 value={jumpInput}
                 onFocus={(e) => e.target.select()}
+                onBlur={() => setJumpInput(null)}
                 onChange={(e) => setJumpInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    e.stopPropagation()
-                    setJumpInput(null)
-                  }
-                }}
               />
             </form>
           )}
           <button
+            className={nextTitle ? 'reader-next-archive' : 'icon-btn'}
             disabled={busy || navigating || (last === total && nextTarget === null)}
-            title={nextTitle}
-            aria-label={nextTitle}
+            title={nextTitle ?? t('common.next')}
+            aria-label={nextTitle ?? t('common.next')}
             onClick={() => move(true)}
           >
             {nextTitle ? (
-              <bdi dir="ltr">
-                {navRtl ? '← ' + t('reader.nextArchive') : t('reader.nextArchive') + ' →'}
-              </bdi>
+              <>
+                <BookNext className={navRtl ? '-scale-x-100' : undefined} />
+                <bdi>{t('reader.nextArchive')}</bdi>
+              </>
+            ) : navRtl ? (
+              <ChevronLeft />
             ) : (
-              t('common.next')
+              <ChevronRight />
             )}
           </button>
           <button
+            className="icon-btn"
             aria-label={t('reader.lastPage')}
             title={t('reader.lastPageTitle')}
             disabled={busy || navigating || last === total}
             onClick={() => turn(total)}
           >
-            <span aria-hidden="true" dir="ltr">
-              {navRtl ? '«' : '»'}
-            </span>
+            {navRtl ? <ChevronsLeft /> : <ChevronsRight />}
           </button>
         </div>
         <div role="status" className="sync">
@@ -769,6 +823,7 @@ function Viewport({
       )}
       {dialog === 'info' && (
         <Drawer
+          back={back}
           draft={metadata}
           setDraft={setMetadata}
           page={page}

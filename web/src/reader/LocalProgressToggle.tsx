@@ -7,7 +7,11 @@ import {
 } from './localProgress'
 
 export function useLocalProgressMode(userId: string) {
-  return useSyncExternalStore(subscribeLocalProgress, () => isLocalProgressEnabled(userId))
+  return useSyncExternalStore(
+    subscribeLocalProgress,
+    () => isLocalProgressEnabled(userId),
+    () => false,
+  )
 }
 
 export default function LocalProgressToggle({ userId }: { userId: string }) {

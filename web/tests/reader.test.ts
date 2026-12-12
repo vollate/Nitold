@@ -1,7 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spread, lookahead } from '../src/reader/pages.ts'
+import { createElement as h } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createServer } from 'vite'
+import { spread, lookahead, readerPreset } from '../src/reader/pages.ts'
 import { ProgressWriter } from '../src/reader/sync.ts'
+test('oversized pages always use streaming originals', () => {
+  assert.equal(readerPreset('desktop', { original_only: true }), 'original')
+  assert.equal(readerPreset('desktop', {}), 'desktop')
+  assert.equal(readerPreset('original', {}), 'original')
+})
 const initial = {
   revision_id: 'r',
   current_page: 3,
@@ -9,6 +19,62 @@ const initial = {
   read_status: 'in_progress' as const,
   row_version: 12,
 }
+
+test('reader starts with both bars visible and only the header offers fullscreen', async (t) => {
+  const vite = await createServer({
+    root: import.meta.dirname + '/..',
+    configFile: false,
+    appType: 'custom',
+    esbuild: { jsx: 'automatic' },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  const { Viewport } = await vite.ssrLoadModule('/src/reader/Reader.tsx')
+  const { default: Drawer } = await vite.ssrLoadModule('/src/reader/Drawer.tsx')
+  const { I18nProvider } = await vite.ssrLoadModule('/src/i18n/index.tsx')
+  const a = {
+    id: 'a',
+    title: 'Atlas',
+    library_id: 'home',
+    format: 'zip',
+    labels: [{ id: 'tag', normalized_key: 'artist:A' }],
+    page_count: 4,
+    pages: [],
+  }
+  const render = (child: ReturnType<typeof h>) =>
+    renderToStaticMarkup(
+      h(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        h(MemoryRouter, null, h(I18nProvider, null, child)),
+      ),
+    )
+  const html = render(
+    h(Viewport, {
+      initial: { a, open: initial, archivePrefs: { settings: {}, row_version: 0 } },
+      preferences: {},
+    }),
+  )
+  assert.match(html, /data-display-mode="normal"/)
+  assert.match(html, /data-bars-visible="true"/)
+  assert.doesNotMatch(html, /data-immersive|chrome-toggle|\binert=/)
+  const header = html.match(/<header.*?<\/header>/s)![0]
+  assert.equal(header.match(/icon-btn/g)?.length, 6)
+  assert.match(header, /aria-keyshortcuts="Shift\+F" aria-pressed="false"/)
+  assert.match(header, /aria-keyshortcuts="F" aria-pressed="false"/)
+  const footer = html.match(/<footer.*?<\/footer>/s)![0]
+  assert.doesNotMatch(footer, /aria-keyshortcuts|fullscreen/i)
+  assert.match(footer, /class="reader-nav" dir="rtl"/)
+  assert.match(footer, /type="range".*3 \/ 4/s)
+
+  await t.test('drawer tag links use the catalog library or fall back to the work', () => {
+    const drawer = (back: string) => render(h(Drawer, { a, back, draft: {} }))
+    assert.match(drawer('/?library_id=source'), /q=artist%3AA&amp;library_id=source/)
+    assert.match(drawer('/'), /q=artist%3AA&amp;library_id=home/)
+  })
+})
+
 test('spreads partition a manifest, including isolated covers and trailing single pages', () => {
   for (const double of [false, true])
     for (const offset of [false, true])

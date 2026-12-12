@@ -6,6 +6,7 @@ import type { ArchiveDetail } from '../api/types'
 import { pageNumbers } from '../browser/display'
 import { useI18n } from '../i18n'
 import { ErrorBox } from '../ui'
+import { ChevronLeft, ChevronRight } from '../ui/Icons'
 import { sliceFor, sliceRange, thumbnailPages } from './pages'
 
 import type { CatalogQueue } from '../reader/nextArchive'
@@ -41,11 +42,12 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
     end > 1 && (
       <nav className="pager overview-pager" aria-label={t(`gallery.${position}`)}>
         <button
+          className="icon-btn"
           disabled={slice <= 1}
           aria-label={t('common.previous')}
           onClick={() => go(slice - 1)}
         >
-          ←
+          <ChevronLeft />
         </button>
         {pageNumbers(slice, end).map((n, i) =>
           n === '…' ? (
@@ -56,8 +58,13 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
             </button>
           ),
         )}
-        <button disabled={slice >= end} aria-label={t('common.next')} onClick={() => go(slice + 1)}>
-          →
+        <button
+          className="icon-btn"
+          disabled={slice >= end}
+          aria-label={t('common.next')}
+          onClick={() => go(slice + 1)}
+        >
+          <ChevronRight />
         </button>
       </nav>
     )
@@ -86,12 +93,14 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
           const attrs = { className: 'page-thumb', 'aria-label': t('reader.page', { page: n }) }
           const frame = (
             <>
-              <img
-                src={media.page(a.id, a.active_revision_id, n, 'thumb')}
-                alt=""
-                loading="lazy"
-                decoding="async"
-              />
+              {!a.pages[n - 1]?.original_only && (
+                <img
+                  src={media.page(a.id, a.active_revision_id, n, 'thumb')}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                />
+              )}
               <span className="page-number">#{n}</span>
               {isCover && <span className="cover-badge">{t('overview.cover')}</span>}
             </>

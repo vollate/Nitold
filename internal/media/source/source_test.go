@@ -186,7 +186,7 @@ func TestOversizedFolderPage(t *testing.T) {
 	dir, r := setup(t)
 	f, err := os.Create(filepath.Join(dir, "page.png"))
 	must(t, err)
-	must(t, f.Truncate(media.MaxPageBytes+1))
+	must(t, f.Truncate(media.MaxSourcePageBytes+1))
 	must(t, f.Close())
 	if s, err := (source.Opener{}).Open(r, ".", media.FormatFolder); err == nil {
 		s.Close()
@@ -202,11 +202,15 @@ func TestZIPBudgets(t *testing.T) {
 	}{
 		{"pages", ".png", "too many pages", media.MaxArchivePages + 1, 0},
 		{"entries", ".txt", "too many ZIP", media.MaxArchiveEntries + 1, 0},
-		{"size", ".png", "exceeds size limit", 1, media.MaxPageBytes + 1},
+		{"size", ".png", "exceeds size limit", 1, media.MaxSourcePageBytes + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, root := setup(t)
-			f, err := os.Create(filepath.Join(dir, "test.cbz"))
+			name, declared := "test.cbz", media.FormatZIP
+			if tc.name == "size" {
+				name, declared = "disguised.cbr", media.FormatRAR
+			}
+			f, err := os.Create(filepath.Join(dir, name))
 			must(t, err)
 			z := zip.NewWriter(f)
 			for i := range tc.count {
@@ -215,7 +219,7 @@ func TestZIPBudgets(t *testing.T) {
 			}
 			must(t, z.Close())
 			must(t, f.Close())
-			s, err := (source.Opener{}).Open(root, "test.cbz", media.FormatZIP)
+			s, err := (source.Opener{}).Open(root, name, declared)
 			if err == nil {
 				s.Close()
 				t.Fatal("over-budget archive accepted")
@@ -223,7 +227,7 @@ func TestZIPBudgets(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected budget rejection; got %v", err)
 			}
-			if _, err = (source.Opener{}).FastScan(t.Context(), root, "test.cbz", media.FormatZIP); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err = (source.Opener{}).FastScan(t.Context(), root, name, declared); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("fast ZIP did not reject %s: %v", tc.name, err)
 			}
 		})

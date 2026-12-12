@@ -162,7 +162,7 @@ func (a *API) pluginRoutes(r chi.Router) {
 			return e
 		}
 		v, e := a.Plugins.ListRunnableConfigs(r.Context(), actor(r).User.ID, lib)
-		return pluginResult(w, 200, "items", v, e)
+		return pluginResult(w, 200, "", v, e)
 	}))
 	r.Get("/runs", handle(func(w http.ResponseWriter, r *http.Request) error {
 		var q plugins.RunFilter

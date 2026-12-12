@@ -5,13 +5,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"nitold/internal/authz"
+	"nitold/internal/cache"
 	"nitold/internal/media"
+	"nitold/internal/media/source"
 	"nitold/internal/storage/pg"
 )
 
@@ -24,7 +25,7 @@ func (s *Service) probeArchive(parent context.Context, policy *authz.UserPolicy,
 	if err != nil || active != d.ActiveRevisionID {
 		return
 	}
-	if format != media.FormatFolder && format != media.FormatZIP && !(format == media.FormatTAR && strings.EqualFold(filepath.Ext(key), ".tar")) {
+	if format != media.FormatFolder && format != media.FormatZIP && format != media.FormatTAR {
 		return
 	}
 	var manifest, sourceHash []byte
@@ -49,7 +50,7 @@ func (s *Service) probeArchive(parent context.Context, policy *authz.UserPolicy,
 		return
 	}
 	defer base.Close()
-	root, err := base.OpenRoot(filepath.Clean(path))
+	root, err := source.OpenDirectory(base, filepath.Clean(path))
 	if err != nil {
 		return
 	}
@@ -125,7 +126,7 @@ func (s *Service) persistDimensions(ctx context.Context, d *ArchiveDetail, dims 
 			continue
 		}
 		page.Width, page.Height, page.MediaType = p.Width, p.Height, p.MediaType
-		chunk := (p.PageNo - 1) / 2
+		chunk := (p.PageNo - 1) / cache.ManifestChunkPages
 		if chunk != last && s.shared != nil {
 			last = chunk
 			_ = s.shared.Delete(ctx, s.shared.ManifestKey(d.ActiveRevisionID, manifest, chunk))

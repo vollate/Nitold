@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
@@ -168,12 +167,12 @@ func (r *Runner) RegisterLibraryScan(scanner *catalog.Scanner) {
 			last = time.Now()
 			current := ""
 			if p.RelPath != "" {
-				current = filepath.Base(p.RelPath)
+				current = catalog.ScanDisplayPath(filepath.Base(p.RelPath))
 			}
 			_, eventErr = r.store.append(ctx, j.ID, "scan.progress", map[string]any{
 				"done": p.Done, "total": p.Total, "discovered": p.Discovered,
 				"created": p.Created, "updated": p.Updated, "skipped": p.Skipped, "failed": p.Failed,
-				"current": current, "rel_path": p.RelPath,
+				"current": current, "rel_path": catalog.ScanDisplayPath(p.RelPath),
 			}, &j)
 			if eventErr != nil {
 				cancel()
@@ -185,20 +184,6 @@ func (r *Runner) RegisterLibraryScan(scanner *catalog.Scanner) {
 		if err != nil {
 			return nil, err
 		}
-		// job_events.payload is limited to 16KiB. Preserve counters and a bounded
-		// sample of failures rather than letting long paths make successful scans retry.
-		clipped := report
-		// Leave space for JSONB's canonical whitespace and the envelope.
-		budget := 15 << 10
-		for i, msg := range report.Errors {
-			b, _ := json.Marshal(msg)
-			budget -= len(b) + 2
-			if budget < 0 {
-				clipped.Errors = report.Errors[:i]
-				break
-			}
-		}
-		_, err = r.store.append(ctx, j.ID, "scan.completed", map[string]any{"report": clipped}, &j)
-		return clipped, err
+		return report, nil
 	})
 }

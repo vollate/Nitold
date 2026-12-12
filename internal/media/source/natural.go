@@ -61,7 +61,7 @@ func imageName(s string) bool {
 
 func imageMIME(s string) string {
 	switch strings.ToLower(path.Ext(s)) {
-	case ".jpg", ".jpeg":
+	case ".jpg", ".jpeg", ".jfif", ".jpe":
 		return "image/jpeg"
 	case ".png":
 		return "image/png"

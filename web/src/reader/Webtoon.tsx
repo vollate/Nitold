@@ -10,7 +10,9 @@ import { Link } from 'react-router-dom'
 import { media } from '../api/client'
 import type { ArchiveDetail } from '../api/types'
 
+import { readerPreset } from './pages'
 import { useI18n } from '../i18n'
+import { ArrowLeft, BookNext, Refresh } from '../ui/Icons'
 
 export interface StripHandle {
   jump(page: number): void
@@ -21,6 +23,9 @@ function StripImage({ url, alt, style }: { url: string; alt: string; style?: CSS
   const { t } = useI18n()
   const img = useRef<HTMLImageElement>(null)
   const [failed, setFailed] = useState(false)
+  const retryLabel = failed
+    ? `${alt} · ${t('reader.imageError')} · ${t('common.retry')}`
+    : undefined
   return (
     <>
       <img
@@ -35,12 +40,15 @@ function StripImage({ url, alt, style }: { url: string; alt: string; style?: CSS
       {failed && (
         <div className="strip-error" style={style}>
           <button
+            className="icon-btn"
+            title={retryLabel}
+            aria-label={retryLabel}
             onClick={() => {
               setFailed(false)
               img.current!.src = url
             }}
           >
-            {alt} · {t('reader.imageError')} · {t('common.retry')}
+            <Refresh />
           </button>
         </div>
       )}
@@ -102,7 +110,12 @@ export default function Webtoon({
     [],
   )
   useLayoutEffect(() => {
-    jump(currentPageRef.current, ratio.current)
+    // Fullscreen changes the strip geometry, especially for height-fitted pages.
+    const restore = () => jump(currentPageRef.current, ratio.current)
+    restore()
+    const resize = new ResizeObserver(restore)
+    resize.observe(root.current!)
+    return () => resize.disconnect()
   }, [fit, maxWidth])
   useLayoutEffect(() => {
     pageNodes.current = root.current!.querySelectorAll('[data-page]')
@@ -153,7 +166,7 @@ export default function Webtoon({
     >
       {archive.pages.map((p, i) => {
         const probed = p.width > 0 && p.height > 0
-        const tiles = probed ? p.tiles : undefined
+        const tiles = probed && !p.original_only ? p.tiles : undefined
         const tileURL = (i: number) =>
           media.tile(
             archive.id,
@@ -197,9 +210,14 @@ export default function Webtoon({
               ))
             ) : (
               <StripImage
-                key={preset}
+                key={readerPreset(preset, p)}
                 alt={t('reader.page', { page: p.page_no })}
-                url={media.page(archive.id, archive.active_revision_id, p.page_no, preset)}
+                url={media.page(
+                  archive.id,
+                  archive.active_revision_id,
+                  p.page_no,
+                  readerPreset(preset, p),
+                )}
               />
             )}
           </div>
@@ -211,14 +229,20 @@ export default function Webtoon({
             <footer className="webtoon-end">
               <strong>{t('reader.endOfWork')}</strong>
               {typeof nextState === 'object' ? (
-                <button className="primary" onClick={nextState.open} disabled={nextState.busy}>
-                  {t('reader.nextArchiveTitle', { title: nextState.title })}
+                <button
+                  className="primary reader-next-archive"
+                  onClick={nextState.open}
+                  disabled={nextState.busy}
+                  title={t('reader.nextArchiveTitle', { title: nextState.title })}
+                  aria-label={t('reader.nextArchiveTitle', { title: nextState.title })}
+                >
+                  <BookNext /> {t('reader.nextArchive')}
                 </button>
               ) : (
                 <small>{t(nextState === 'loading' ? 'common.loading' : 'reader.endOfList')}</small>
               )}
-              <Link to={back} replace>
-                ← {t('reader.library')}
+              <Link className="inline-flex items-center gap-1" to={back} replace>
+                <ArrowLeft /> {t('reader.library')}
               </Link>
             </footer>
           </div>

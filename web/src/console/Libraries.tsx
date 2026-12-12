@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, admin } from '../api/client'
+import { ScanSummary } from './ScanSummary'
 import { JobMonitor, terminal } from './Jobs'
 import type { AdminLibrary, LibraryBase, JobDTO, Scan } from '../api/types'
 import { useI18n } from '../i18n'
@@ -69,25 +70,7 @@ function ScanTools({ id }: { id: string }) {
           role="status"
         >
           <b>{t('libraries.summary')}</b>
-          <p>
-            {t('libraries.counts', {
-              discovered: report.discovered,
-              created: report.created,
-              updated: report.updated,
-              skipped: report.skipped,
-              failed: report.failed,
-            })}
-          </p>
-          {report.errors?.length > 0 && (
-            <details>
-              <summary>{t('libraries.errors')}</summary>
-              <ul>
-                {report.errors.map((e, i) => (
-                  <li key={i}>{e}</li>
-                ))}
-              </ul>
-            </details>
-          )}
+          <ScanSummary report={report} />
         </div>
       )}
     </div>

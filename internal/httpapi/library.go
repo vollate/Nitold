@@ -71,6 +71,17 @@ func (a *API) scan(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// A scan can outlive the library grant that authorized its start.
+	p, err = a.primaryPolicy(r)
+	if err != nil {
+		return err
+	}
+	if !p.HasLibraryRead(id) {
+		return pgx.ErrNoRows
+	}
+	if !p.HasLibraryManage(id) {
+		return auth.ErrForbidden
+	}
 	respond(w, 200, v)
 	return nil
 }
@@ -131,7 +142,9 @@ func (a *API) archiveDetail(w http.ResponseWriter, r *http.Request) error {
 	}
 	for i := range v.Pages {
 		page := &v.Pages[i]
-		page.Tiles = media.ComputeTiles(page.Width, page.Height)
+		if !page.OriginalOnly {
+			page.Tiles = media.ComputeTiles(page.Width, page.Height)
+		}
 	}
 	respond(w, 200, struct {
 		catalog.ArchiveSummary

@@ -1,4 +1,4 @@
-import type { PluginCapabilities, RunnableConfig } from '../api/types'
+import type { PluginCapabilities, PluginConfigBase } from '../api/types'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -97,7 +97,7 @@ export function allDeclaredGrants(c: PluginCapabilities): PluginCapabilities {
 }
 
 // Only pass compatible provider configs here; prefer the closest enabled scope.
-export function preferredLogin(configs: RunnableConfig[], scope: string) {
+export function preferredLogin(configs: PluginConfigBase[], scope: string) {
   return (
     (
       configs.find((c) => c.enabled && (c.library_id ?? '') === scope) ??

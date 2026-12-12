@@ -59,20 +59,76 @@ func (o Opener) Open(root *os.Root, rel string, format media.Format) (media.Medi
 	return o.OpenContext(context.Background(), root, rel, format)
 }
 
+type openMode int
+
+const (
+	scanMode openMode = iota
+	publishedMode
+	probeMode // Published, random-access formats only; never materialize scratch.
+)
+
 // OpenContext allows a scan to cancel hashing, extraction and decoder startup.
 func (o Opener) OpenContext(ctx context.Context, root *os.Root, rel string, format media.Format) (media.MediaSource, error) {
+	return o.open(ctx, root, rel, format, scanMode)
+}
+
+// OpenPublished never substitutes a different format for an immutable revision.
+func OpenPublished(ctx context.Context, opener media.SourceOpener, root *os.Root, rel string, format media.Format) (media.MediaSource, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch o := opener.(type) {
+	case Opener:
+		return o.open(ctx, root, rel, format, publishedMode)
+	case *Opener:
+		return o.open(ctx, root, rel, format, publishedMode)
+	}
+	s, err := opener.Open(root, rel, format)
+	if err == nil && s.Format() != format {
+		s.Close()
+		return nil, ErrSourceChanged
+	}
+	return s, err
+}
+
+func (o Opener) open(ctx context.Context, root *os.Root, rel string, format media.Format, mode openMode) (media.MediaSource, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if !(rel == "." && format == media.FormatFolder) && !visible(rel) {
 		return nil, errors.New("invalid source path")
 	}
-	switch format {
-	case media.FormatZIP:
-		return openZIP(ctx, root, rel)
-	case media.FormatRAR, media.FormatSevenZip, media.FormatTAR, media.FormatPDF:
-		return o.openArchive(ctx, root, rel, format)
-	case media.FormatFolder:
+	switch {
+	case fileFormat(format):
+		if !IsArchive(rel) {
+			return nil, media.ErrUnsupportedFormat
+		}
+		f, err := openDetected(ctx, root, rel)
+		if err != nil {
+			return nil, err
+		}
+		if mode != scanMode && f.format != format {
+			f.Close()
+			return nil, containerError(rel, f.ext, ErrSourceChanged)
+		}
+		if mode == probeMode && f.format != media.FormatZIP && f.ext != ".tar" {
+			f.Close()
+			return nil, nil
+		}
+		if f.format == media.FormatZIP {
+			z := &zipSource{fileSource: f}
+			if err = z.indexZIP(ctx, f.file, f.size); err != nil {
+				f.Close()
+				return nil, containerError(rel, f.ext, err)
+			}
+			return z, nil
+		}
+		s, err := o.openArchive(ctx, f)
+		if err != nil {
+			return nil, containerError(rel, f.ext, err)
+		}
+		return s, nil
+	case format == media.FormatFolder:
 		f, err := openFolder(ctx, root, rel)
 		if err != nil {
 			return nil, err
@@ -82,17 +138,43 @@ func (o Opener) OpenContext(ctx context.Context, root *os.Root, rel string, form
 	return nil, media.ErrUnsupportedFormat
 }
 
-func openRegular(root *os.Root, path string) (*os.File, error) {
-	f, err := root.OpenFile(path, os.O_RDONLY|nonblock, 0)
+func openRegular(root *os.Root, rel string) (*os.File, error) {
+	if !filepath.IsLocal(rel) || filepath.ToSlash(filepath.Clean(rel)) != rel {
+		return nil, errors.New("invalid source path")
+	}
+	if dir := path.Dir(rel); dir != "." {
+		parent, err := OpenDirectory(root, dir)
+		if err != nil {
+			return nil, err
+		}
+		defer parent.Close()
+		root, rel = parent, path.Base(rel)
+	}
+	st, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	f, err := root.OpenFile(rel, os.O_RDONLY|nonblock, 0)
 	if err != nil {
 		return nil, err
 	}
 	s, err := f.Stat()
-	if err != nil || !s.Mode().IsRegular() {
+	if err != nil || !os.SameFile(st, s) {
 		f.Close()
 		return nil, errors.New("not a regular file")
 	}
 	return f, nil
+}
+
+func fileFormat(format media.Format) bool {
+	switch format {
+	case media.FormatZIP, media.FormatRAR, media.FormatSevenZip, media.FormatTAR, media.FormatPDF:
+		return true
+	}
+	return false
 }
 
 func IsArchive(name string) bool { return archiveFormat(extension(name)) != "" }

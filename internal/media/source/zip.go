@@ -6,8 +6,8 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
-	"os"
 
 	"nitold/internal/media"
 )
@@ -52,7 +52,9 @@ func checkZIP64Count(f io.ReaderAt, size int64) error {
 		return zip.ErrFormat
 	}
 	end16 := tail[i:]
-	if binary.LittleEndian.Uint16(end16[10:12]) != 0xffff && binary.LittleEndian.Uint32(end16[12:16]) != 0xffffffff && binary.LittleEndian.Uint32(end16[16:20]) != 0xffffffff {
+	cdSize := binary.LittleEndian.Uint32(end16[12:16])
+	// Cover the standard size sentinel and Go 1.24's 16-bit size sentinel.
+	if binary.LittleEndian.Uint16(end16[10:12]) != 0xffff && cdSize != 0xffff && cdSize != 0xffffffff && binary.LittleEndian.Uint32(end16[16:20]) != 0xffffffff {
 		return nil
 	}
 	off := base + int64(i)
@@ -63,7 +65,7 @@ func checkZIP64Count(f io.ReaderAt, size int64) error {
 	if _, err := f.ReadAt(loc[:], off-20); err != nil {
 		return err
 	}
-	if string(loc[:4]) != "PK\x06\x07" {
+	if string(loc[:4]) != "PK\x06\x07" || binary.LittleEndian.Uint32(loc[4:8]) != 0 || binary.LittleEndian.Uint32(loc[16:20]) != 1 {
 		return nil
 	}
 	var end [56]byte
@@ -83,25 +85,16 @@ func checkZIP64Count(f io.ReaderAt, size int64) error {
 	return nil
 }
 
-func openZIP(ctx context.Context, root *os.Root, path string) (_ media.MediaSource, err error) {
-	f, err := openRegular(root, path)
-	if err != nil {
-		return nil, err
+func regularZIPFile(e *zip.File) bool {
+	// Mode handles Unix file types, trailing slashes and the DOS directory bit.
+	// FAT/NTFS volume labels, devices and reparse points aren't ordinary pages either.
+	// Some writers mix a DOS creator with Unix type bits (or vice versa).
+	// Mode only interprets one set. Don't treat contradictory types as pages.
+	if e.ExternalAttrs&(0x08|0x10|0x40|0x400) != 0 {
+		return false
 	}
-	defer func() {
-		if err != nil {
-			f.Close()
-		}
-	}()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	z := &zipSource{fileSource: fileSource{file: f, size: st.Size(), ext: extension(path), format: media.FormatZIP}}
-	if err = z.pages.indexZIP(ctx, f, st.Size()); err != nil {
-		return nil, err
-	}
-	return z, nil
+	kind := (e.ExternalAttrs >> 16) & 0170000
+	return (kind == 0 || kind == 0100000) && e.Mode().IsRegular()
 }
 
 func (p *pages) indexZIP(ctx context.Context, f io.ReaderAt, size int64) error {
@@ -110,7 +103,9 @@ func (p *pages) indexZIP(ctx context.Context, f io.ReaderAt, size int64) error {
 	}
 	b := &metadataBudget{f, 32 << 20, true}
 	zr, err := zip.NewReader(b, size)
-	if err != nil {
+	// ErrInsecurePath still provides a parsed directory. Never use zr.Open or
+	// extract by raw name: validate every virtual key and retain e.Open below.
+	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
 		return err
 	}
 	b.active = false
@@ -119,6 +114,8 @@ func (p *pages) indexZIP(ctx context.Context, f io.ReaderAt, size int64) error {
 	}
 	ms := []member{}
 	var total uint64
+	var nonRegular, invalidPath, unsupported int
+	var example, attrs string
 	for i, e := range zr.File {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -127,10 +124,37 @@ func (p *pages) indexZIP(ctx context.Context, f io.ReaderAt, size int64) error {
 			return errors.New("ZIP exceeds expansion limit")
 		}
 		total += e.UncompressedSize64
-		if !e.Mode().IsRegular() || !visible(e.Name) || !imageName(e.Name) {
+		if !regularZIPFile(e) {
+			nonRegular++
+			if attrs == "" {
+				attrs = fmt.Sprintf("; non-regular example: creator=%d attrs=%#x mode=%s", e.CreatorVersion>>8, e.ExternalAttrs, e.Mode())
+			}
 			continue
 		}
-		ms = append(ms, member{e.Name, i, int64(e.UncompressedSize64), e.Open})
+		key := zipMemberKey(&e.FileHeader)
+		switch {
+		case key == "":
+			invalidPath++
+		case !imageName(key):
+			unsupported++
+			if example == "" {
+				example = fmt.Sprintf("; unsupported file %s", memberExample(key))
+			}
+		default:
+			if len(ms) >= media.MaxArchivePages {
+				return errors.New("too many pages")
+			}
+			if e.Flags&1 != 0 {
+				return fmt.Errorf("encrypted ZIP page %s", memberExample(key))
+			}
+			if e.Method != zip.Store && e.Method != zip.Deflate {
+				return fmt.Errorf("unsupported ZIP compression method %d for %s", e.Method, memberExample(key))
+			}
+			ms = append(ms, member{key, i, int64(e.UncompressedSize64), e.Open})
+		}
+	}
+	if len(ms) == 0 {
+		return fmt.Errorf("no indexable image pages (non-regular=%d, invalid/hidden path=%d, unsupported extension=%d)%s%s", nonRegular, invalidPath, unsupported, example, attrs)
 	}
 	return p.init(ms)
 }

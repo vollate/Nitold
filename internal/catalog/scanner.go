@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -96,6 +98,7 @@ func (s *Scanner) ScanLibraryProgress(ctx context.Context, libraryID uuid.UUID, 
 		return out, err
 	}
 	var mu sync.Mutex
+	budget := scanErrorBudget
 	notify := func(path string) {
 		if onProgress != nil {
 			onProgress(ScanProgress{
@@ -133,10 +136,7 @@ func (s *Scanner) ScanLibraryProgress(ctx context.Context, libraryID uuid.UUID, 
 			if ctx.Err() != nil {
 				return
 			}
-			out.Failed++
-			if len(out.Errors) < 100 {
-				out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", item.RelPath, err))
-			}
+			out.addFailure(item.RelPath, err, &budget)
 		} else {
 			switch result {
 			case "created":
@@ -199,20 +199,21 @@ dispatch:
 }
 
 type location struct {
-	archive                   uuid.UUID
-	revision                  uuid.NullUUID
-	activeHash                []byte
-	status                    string
-	available, current        bool
-	sourceSize, sourceMtimeNS *int64
+	archive                    uuid.UUID
+	revision                   uuid.NullUUID
+	activeHash, activeManifest []byte
+	format                     media.Format
+	status                     string
+	available, current, probed bool
+	sourceSize, sourceMtimeNS  *int64
 }
 
 func lookup(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, lib uuid.UUID, path, key string) (v location, err error) {
-	err = q.QueryRow(ctx, `SELECT a.id,x.revision_id,CASE WHEN r.status='ready' AND a.status IN ('ready','missing') THEN r.source_sha256 END,x.source_size,x.source_mtime_ns,a.status,x.available,x.revision_id IS NOT DISTINCT FROM a.active_revision_id
+	err = q.QueryRow(ctx, `SELECT a.id,x.revision_id,CASE WHEN r.status='ready' AND a.status IN ('ready','missing') THEN r.source_sha256 END,r.manifest_sha256,coalesce(r.format::text,''),x.source_size,x.source_mtime_ns,a.status,x.available,x.container_probed,x.revision_id IS NOT DISTINCT FROM a.active_revision_id
  FROM qi.archive_locations x JOIN qi.archives a ON a.id=x.archive_id LEFT JOIN qi.archive_revisions r ON r.id=a.active_revision_id
- WHERE x.library_id=$1 AND x.storage_root=$2 AND x.object_key=$3`, lib, path, key).Scan(&v.archive, &v.revision, &v.activeHash, &v.sourceSize, &v.sourceMtimeNS, &v.status, &v.available, &v.current)
+ WHERE x.library_id=$1 AND x.storage_root=$2 AND x.object_key=$3`, lib, path, key).Scan(&v.archive, &v.revision, &v.activeHash, &v.activeManifest, &v.format, &v.sourceSize, &v.sourceMtimeNS, &v.status, &v.available, &v.probed, &v.current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return location{}, nil
 	}
@@ -228,7 +229,7 @@ func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib 
 	if err != nil {
 		return "", uuid.Nil, err
 	}
-	if before.available && before.current && before.status == "ready" && i.Format != media.FormatFolder && len(before.activeHash) > 0 &&
+	if before.probed && before.available && before.current && before.status == "ready" && i.Format != media.FormatFolder && len(before.activeHash) > 0 &&
 		before.sourceSize != nil && *before.sourceSize == i.SizeBytes &&
 		before.sourceMtimeNS != nil && *before.sourceMtimeNS == i.ModTimeUnixNS {
 		return "unchanged", uuid.Nil, nil
@@ -238,13 +239,31 @@ func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib 
 	if fast {
 		res, err = fs.FastScan(ctx, root, i.RelPath, i.Format)
 	} else {
-		res, err = s.legacyScan(ctx, root, i, before.activeHash)
+		res, err = s.legacyScan(ctx, root, i, before)
 	}
 	if err != nil {
 		return "", uuid.Nil, err
 	}
 	hash, pages := res.SourceSHA256, res.Pages
-	if before.available && before.current && before.status == "ready" && bytes.Equal(before.activeHash, hash[:]) {
+	sameSource := func(l location) bool { return bytes.Equal(l.activeHash, hash[:]) && l.format == res.Format }
+	manifest := before.activeManifest
+	if fast || !before.probed || !sameSource(before) {
+		manifest, err = manifestHash(pages)
+		if err != nil {
+			return "", uuid.Nil, err
+		}
+	}
+	// A prefix fingerprint doesn't cover the end of the archive. Never
+	// bless a new mtime under the old revision, or discard a corrected index.
+	var stamp *int64
+	if fast && res.Format != media.FormatFolder {
+		stamp = &i.ModTimeUnixNS
+	}
+	sameRevision := func(l location) bool {
+		return sameSource(l) && bytes.Equal(l.activeManifest, manifest) &&
+			(stamp == nil || l.current && l.sourceMtimeNS != nil && *l.sourceMtimeNS == *stamp)
+	}
+	if before.available && before.current && before.status == "ready" && sameRevision(before) {
 		if i.Format != media.FormatFolder {
 			if err := verifyFile(root, i); err != nil {
 				return "", uuid.Nil, err
@@ -252,18 +271,11 @@ func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib 
 		}
 		// Folder discovery also carries an mtime (latest image). Refresh it even
 		// when the content hash and thus the published revision haven't changed.
-		if before.sourceMtimeNS == nil || *before.sourceMtimeNS != i.ModTimeUnixNS || before.sourceSize == nil || *before.sourceSize != i.SizeBytes {
-			_, err := s.pool.Exec(ctx, `UPDATE qi.archive_locations SET source_size=$1,source_mtime_ns=$2,last_verified_at=now() WHERE library_id=$3 AND storage_root=$4 AND object_key=$5 AND revision_id=$6`, i.SizeBytes, i.ModTimeUnixNS, lib, path, i.RelPath, before.revision)
+		if !before.probed || before.sourceMtimeNS == nil || *before.sourceMtimeNS != i.ModTimeUnixNS || before.sourceSize == nil || *before.sourceSize != i.SizeBytes {
+			_, err := s.pool.Exec(ctx, `UPDATE qi.archive_locations SET source_size=$1,source_mtime_ns=$2,container_probed=true,last_verified_at=now() WHERE library_id=$3 AND storage_root=$4 AND object_key=$5 AND revision_id=$6`, i.SizeBytes, i.ModTimeUnixNS, lib, path, i.RelPath, before.revision)
 			return "unchanged", uuid.Nil, err
 		}
 		return "unchanged", uuid.Nil, nil
-	}
-	var manifest []byte
-	if !bytes.Equal(before.activeHash, hash[:]) {
-		manifest, err = manifestHash(pages)
-		if err != nil {
-			return "", uuid.Nil, err
-		}
 	}
 	fingerprint := map[string]string{}
 	if i.Format != media.FormatFolder {
@@ -291,35 +303,35 @@ func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib 
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(loc.activeHash, hash[:]) {
+		if sameRevision(loc) {
 			result = "unchanged"
 			if loc.status == "missing" || !loc.available || !loc.current {
 				result = "restored"
-				if _, err := tx.Exec(ctx, `UPDATE qi.archive_locations x SET revision_id=a.active_revision_id,available=true,source_size=$2,source_mtime_ns=$3,last_verified_at=now() FROM qi.archives a WHERE a.id=$1 AND x.archive_id=a.id AND x.storage_root=$4 AND x.object_key=$5`, loc.archive, i.SizeBytes, i.ModTimeUnixNS, path, i.RelPath); err != nil {
+				if _, err := tx.Exec(ctx, `UPDATE qi.archive_locations x SET revision_id=a.active_revision_id,available=true,container_probed=true,source_size=$2,source_mtime_ns=$3,last_verified_at=now() FROM qi.archives a WHERE a.id=$1 AND x.archive_id=a.id AND x.storage_root=$4 AND x.object_key=$5`, loc.archive, i.SizeBytes, i.ModTimeUnixNS, path, i.RelPath); err != nil {
 					return err
 				}
 				return restoreArchive(ctx, tx, loc.archive)
 			}
 			return nil
 		}
-		if loc.archive != before.archive || loc.revision != before.revision || !bytes.Equal(loc.activeHash, before.activeHash) {
+		if loc.archive != before.archive || loc.revision != before.revision || loc.format != before.format || !bytes.Equal(loc.activeHash, before.activeHash) {
 			return errors.New("concurrent publication; rescan required")
 		}
 		a := loc.archive
 		if a == uuid.Nil {
 			var rev uuid.UUID
-			err := tx.QueryRow(ctx, `SELECT a.id,r.id FROM qi.archives a JOIN qi.archive_revisions r ON r.id=a.active_revision_id WHERE a.library_id=$1 AND a.status='missing' AND r.source_sha256=$2 ORDER BY a.updated_at DESC,a.id LIMIT 1 FOR UPDATE OF a SKIP LOCKED`, lib, hash[:]).Scan(&a, &rev)
+			err := tx.QueryRow(ctx, `SELECT a.id,r.id FROM qi.archives a JOIN qi.archive_revisions r ON r.id=a.active_revision_id WHERE a.library_id=$1 AND a.status='missing' AND r.source_sha256=$2 AND r.format=$3 AND r.manifest_sha256=$4 AND ($5::bigint IS NULL OR EXISTS(SELECT FROM qi.archive_locations x WHERE x.revision_id=r.id AND x.source_mtime_ns=$5)) ORDER BY a.updated_at DESC,a.id LIMIT 1 FOR UPDATE OF a SKIP LOCKED`, lib, hash[:], res.Format, manifest, stamp).Scan(&a, &rev)
 			if errors.Is(err, pgx.ErrNoRows) {
 				// A rename can arrive before the old path's remove event (or both
 				// sides can be first discovered in a single offline/full scan).
-				a, rev, err = s.findMovedArchive(ctx, tx, root, path, lib, hash[:])
+				a, rev, err = s.findMovedArchive(ctx, tx, root, path, lib, hash[:], res.Format, manifest, stamp)
 			}
 			if err == nil {
 				// Retain the old location as history but make the recovered path primary.
 				if _, err = tx.Exec(ctx, `UPDATE qi.archive_locations SET is_primary=false WHERE archive_id=$1 AND is_primary`, a); err != nil {
 					return err
 				}
-				if _, err = tx.Exec(ctx, `INSERT INTO qi.archive_locations(archive_id,library_id,revision_id,storage_root,object_key,is_primary,source_size,source_mtime_ns,last_verified_at) VALUES($1,$2,$3,$4,$5,true,$6,$7,now())`, a, lib, rev, path, i.RelPath, i.SizeBytes, i.ModTimeUnixNS); err != nil {
+				if _, err = tx.Exec(ctx, `INSERT INTO qi.archive_locations(archive_id,library_id,revision_id,storage_root,object_key,is_primary,source_size,source_mtime_ns,container_probed,last_verified_at) VALUES($1,$2,$3,$4,$5,true,$6,$7,true,now())`, a, lib, rev, path, i.RelPath, i.SizeBytes, i.ModTimeUnixNS); err != nil {
 					return err
 				}
 				result = "restored"
@@ -341,7 +353,7 @@ func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib 
 		}
 		var rev uuid.UUID
 		if err := tx.QueryRow(ctx, `INSERT INTO qi.archive_revisions(archive_id,revision_no,format,source_sha256,manifest_sha256,source_bytes,page_count,budget_checked,source_fingerprint)
- SELECT $1,coalesce(max(revision_no),0)+1,$2,$3,$4,$5,$6,true,$7 FROM qi.archive_revisions WHERE archive_id=$1 RETURNING id`, a, i.Format, hash[:], manifest, i.SizeBytes, len(pages), fingerprint).Scan(&rev); err != nil {
+ SELECT $1,coalesce(max(revision_no),0)+1,$2,$3,$4,$5,$6,true,$7 FROM qi.archive_revisions WHERE archive_id=$1 RETURNING id`, a, res.Format, hash[:], manifest, i.SizeBytes, len(pages), fingerprint).Scan(&rev); err != nil {
 			return err
 		}
 		_, err = tx.CopyFrom(ctx, pgx.Identifier{"qi", "archive_pages"}, []string{"archive_id", "revision_id", "page_no", "source_member_key", "source_member_index", "media_type", "width", "height", "source_bytes", "content_sha256"}, pgx.CopyFromSlice(len(pages), func(n int) ([]any, error) {
@@ -355,8 +367,8 @@ func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib 
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO qi.archive_locations(archive_id,library_id,revision_id,storage_root,object_key,is_primary,source_size,source_mtime_ns,last_verified_at)
- VALUES($1,$2,$3,$4,$5,NOT EXISTS(SELECT FROM qi.archive_locations WHERE archive_id=$1 AND is_primary),$6,$7,now()) ON CONFLICT(library_id,storage_backend,storage_root,object_key) DO UPDATE SET revision_id=excluded.revision_id,source_size=excluded.source_size,source_mtime_ns=excluded.source_mtime_ns,available=true,last_verified_at=now()`, a, lib, rev, path, i.RelPath, i.SizeBytes, i.ModTimeUnixNS)
+		_, err = tx.Exec(ctx, `INSERT INTO qi.archive_locations(archive_id,library_id,revision_id,storage_root,object_key,is_primary,source_size,source_mtime_ns,container_probed,last_verified_at)
+ VALUES($1,$2,$3,$4,$5,NOT EXISTS(SELECT FROM qi.archive_locations WHERE archive_id=$1 AND is_primary),$6,$7,true,now()) ON CONFLICT(library_id,storage_backend,storage_root,object_key) DO UPDATE SET revision_id=excluded.revision_id,source_size=excluded.source_size,source_mtime_ns=excluded.source_mtime_ns,container_probed=true,available=true,last_verified_at=now()`, a, lib, rev, path, i.RelPath, i.SizeBytes, i.ModTimeUnixNS)
 		if err != nil {
 			return err
 		}
@@ -372,7 +384,7 @@ func restoreArchive(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 }
 
 // Compatibility path for adapters without metadata-only indexing.
-func (s *Scanner) legacyScan(ctx context.Context, root *os.Root, i media.DiscoveredItem, active []byte) (res media.FastScanResult, err error) {
+func (s *Scanner) legacyScan(ctx context.Context, root *os.Root, i media.DiscoveredItem, active location) (res media.FastScanResult, err error) {
 	var src media.MediaSource
 	if opener, ok := s.opener.(interface {
 		OpenContext(context.Context, *os.Root, string, media.Format) (media.MediaSource, error)
@@ -390,7 +402,8 @@ func (s *Scanner) legacyScan(ctx context.Context, root *os.Root, i media.Discove
 		return res, err
 	}
 	res.SourceSHA256 = hash
-	if bytes.Equal(active, hash[:]) {
+	res.Format = src.Format()
+	if active.probed && active.format == res.Format && bytes.Equal(active.activeHash, hash[:]) {
 		return res, nil
 	}
 	res.Pages, err = src.ListPages(ctx)
@@ -421,14 +434,32 @@ func verifyFile(root *os.Root, item media.DiscoveredItem) error {
 	return nil
 }
 func manifestHash(pages []media.PageInfo) ([]byte, error) {
-	if len(pages) < 1 || len(pages) > media.MaxArchivePages {
-		return nil, errors.New("invalid manifest length")
+	if len(pages) == 0 {
+		return nil, errors.New("manifest has no indexable image pages")
+	}
+	if len(pages) > media.MaxArchivePages {
+		return nil, fmt.Errorf("manifest has too many pages: %d (limit %d)", len(pages), media.MaxArchivePages)
 	}
 	h := sha256.New()
 	enc := json.NewEncoder(h)
+	var expanded int64
+	keys := make(map[string]struct{}, len(pages))
 	for n, p := range pages {
-		if p.PageNo != n+1 || (p.Width == 0) != (p.Height == 0) || p.Width < 0 || p.Width > media.MaxImageWidth || p.Height < 0 || p.Height > media.MaxImageHeight || int64(p.Width)*int64(p.Height) > media.MaxImagePixels || p.SourceBytes < 0 || p.SourceBytes > media.MaxPageBytes {
+		// COPY text must round-trip exactly. Do not let JSON's replacement of
+		// invalid UTF-8 produce a fingerprint for a key that PG cannot store.
+		if p.MemberKey == "." || !fs.ValidPath(p.MemberKey) || len(p.MemberKey) > 4096 || strings.ContainsAny(p.MemberKey, "\\\x00") {
+			return nil, fmt.Errorf("invalid manifest member key at page %d", n+1)
+		}
+		if _, exists := keys[p.MemberKey]; exists {
+			return nil, fmt.Errorf("duplicate manifest member key at page %d", n+1)
+		}
+		keys[p.MemberKey] = struct{}{}
+		if p.PageNo != n+1 || (p.Width == 0) != (p.Height == 0) || p.Width < 0 || p.Width > media.MaxImageWidth || p.Height < 0 || p.Height > media.MaxImageHeight || int64(p.Width)*int64(p.Height) > media.MaxImagePixels || p.SourceBytes < 0 || p.SourceBytes > media.MaxSourcePageBytes {
 			return nil, fmt.Errorf("invalid manifest page %d", n+1)
+		}
+		expanded += p.SourceBytes
+		if expanded > media.MaxArchiveExpandedBytes {
+			return nil, errors.New("manifest exceeds archive expansion limit")
 		}
 		if err := enc.Encode(p); err != nil {
 			return nil, err

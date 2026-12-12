@@ -59,11 +59,12 @@ type ArchiveDetail struct {
 }
 
 type PageDTO struct {
-	Tiles     []media.TileRect `json:"tiles,omitempty"`
-	PageNo    int              `json:"page_no"`
-	MediaType string           `json:"media_type"`
-	Width     int              `json:"width"`
-	Height    int              `json:"height"`
+	OriginalOnly bool             `json:"original_only,omitempty"`
+	Tiles        []media.TileRect `json:"tiles,omitempty"`
+	PageNo       int              `json:"page_no"`
+	MediaType    string           `json:"media_type"`
+	Width        int              `json:"width"`
+	Height       int              `json:"height"`
 }
 
 type UpdateArchiveInput struct {
@@ -83,11 +84,12 @@ type ScanProgress struct {
 }
 
 type ScanReport struct {
-	LibraryID  uuid.UUID `json:"library_id"`
-	Discovered int       `json:"discovered"`
-	Created    int       `json:"created"`
-	Updated    int       `json:"updated"`
-	Skipped    int       `json:"skipped"` // Unchanged and unsupported items.
-	Failed     int       `json:"failed"`
-	Errors     []string  `json:"errors"` // Per-item failures; truncated after 100 entries.
+	LibraryID     uuid.UUID `json:"library_id"`
+	Discovered    int       `json:"discovered"`
+	Created       int       `json:"created"`
+	Updated       int       `json:"updated"`
+	Skipped       int       `json:"skipped"` // Unchanged and unsupported items.
+	Failed        int       `json:"failed"`
+	Errors        []string  `json:"errors"` // Bounded sample, safe for the completed SSE event.
+	ErrorsOmitted int       `json:"errors_omitted"`
 }

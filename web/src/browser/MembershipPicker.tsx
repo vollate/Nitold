@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
+import { FolderPlus } from '../ui/Icons'
 import { byLibrary } from './selection'
 
 type Member = { id: string; library_id: string }
@@ -10,10 +11,12 @@ export function MembershipPicker({
   items,
   batch = false,
   compact = false,
+  withIcon = false,
 }: {
   items: Member[]
   batch?: boolean
   compact?: boolean
+  withIcon?: boolean
 }) {
   const { t } = useI18n(),
     id = useId(),
@@ -27,8 +30,10 @@ export function MembershipPicker({
         aria-label={title}
         aria-expanded={open}
         popoverTarget={id}
+        className={withIcon ? (compact ? 'icon-btn' : 'btn-compact') : undefined}
       >
-        {compact ? '＋' : title}
+        {withIcon ? <FolderPlus /> : compact && '＋'}
+        {!compact && title}
       </button>
       <div
         id={id}
@@ -161,11 +166,19 @@ function Picker({ items }: { items: Member[] }) {
 export function AddToCategory({
   archiveId,
   libraryId,
-  compact = false,
+  compact,
+  withIcon,
 }: {
   archiveId: string
   libraryId: string
   compact?: boolean
+  withIcon?: boolean
 }) {
-  return <MembershipPicker compact={compact} items={[{ id: archiveId, library_id: libraryId }]} />
+  return (
+    <MembershipPicker
+      compact={compact}
+      withIcon={withIcon}
+      items={[{ id: archiveId, library_id: libraryId }]}
+    />
+  )
 }

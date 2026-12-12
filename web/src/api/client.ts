@@ -15,7 +15,7 @@ import type {
   PluginRun,
   PluginConfig,
   PluginSecretMeta,
-  RunnableConfig,
+  RunnableConfigList,
   SystemStatus,
   TLSStatus,
   JobDTO,
@@ -223,7 +223,7 @@ export const api = {
   startCoverJob: (data: { library_id?: string; force: boolean }) =>
     request<{ job: JobDTO }>('/jobs/covers', 'POST', data),
   pluginConfigs: (library_id?: string) =>
-    list<RunnableConfig>('/plugins/configs' + query({ library_id })),
+    request<RunnableConfigList>('/plugins/configs' + query({ library_id })),
   listPluginRuns: (params: { archive_id?: string; config_id?: string; limit?: number } = {}) =>
     list<PluginRun>('/plugins/runs' + query(params)),
   runPlugin: (data: {

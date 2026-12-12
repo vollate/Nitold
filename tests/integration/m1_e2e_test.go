@@ -36,7 +36,9 @@ func comics(t *testing.T, root string) (pages map[string][]byte, cbz []byte) {
 		var page bytes.Buffer
 		check(t, png.Encode(&page, image.NewRGBA(image.Rect(0, 0, 640+i, 16))))
 		pages[name] = page.Bytes()
-		w, err := zw.Create(name)
+		// Original reads, probes and derivatives must reopen the same legacy ZIP
+		// member by the normalized key persisted in PostgreSQL.
+		w, err := zw.Create(`.\` + "\x95\x5c" + `\` + name)
 		check(t, err)
 		_, err = w.Write(page.Bytes())
 		check(t, err)
@@ -150,6 +152,8 @@ func TestM1E2E(t *testing.T) {
 	cfg, _ := database(t, owner, redis)
 	cfg.LibraryRoot = t.TempDir()
 	pages, zipBytes := comics(t, cfg.LibraryRoot)
+	mainDir := filepath.Join(cfg.LibraryRoot, "main")
+	check(t, os.Rename(filepath.Join(mainDir, "comic-a.cbz"), filepath.Join(mainDir, "comic-a.rar")))
 	endpoint, stopWorker := startWorker(t)
 	cfg.MediaEndpoint = endpoint
 	ts := httptest.NewUnstartedServer(nil)
@@ -307,8 +311,8 @@ func TestM1E2E(t *testing.T) {
 		t.Fatal("missing raw archive ETag")
 	}
 	h.fetch(download, session{}, 401, rawTag)
-	if !bytes.Equal(raw, zipBytes) {
-		t.Fatal("not the raw CBZ")
+	if !bytes.Equal(raw, zipBytes) || rawHeaders.Get("Content-Type") != "application/zip" || !strings.HasSuffix(rawHeaders.Get("Content-Disposition"), `.zip"`) {
+		t.Fatal("not the raw ZIP", rawHeaders)
 	}
 	h.fetch(download, reader, 200, "")
 	h.fetch(download, reader, 429, "")
@@ -376,4 +380,37 @@ func TestM1E2E(t *testing.T) {
 	h.fetch(download, reader, 404, rawTag)
 	changed, _ := h.call("PATCH", "/api/v1/admin/users/"+users["user"]+"/role", 200, obj{"role": "manager"}, boss, h.origin)
 	assertFields(t, changed, obj{"role": "manager", "login": "user"})
+	t.Run("stream-only page with worker stopped", func(t *testing.T) {
+		h := h
+		h.t = t
+		p := filepath.Join(mainDir, "folder-b", "page1.png")
+		f, err := os.Create(p)
+		check(t, err)
+		check(t, png.Encode(f, image.NewGray(image.Rect(0, 0, 1, 20000))))
+		check(t, f.Truncate(media.MaxPageBytes+1))
+		check(t, f.Close())
+		assertFields(t, h.post(scan, 200, nil, boss), obj{"updated": 1., "failed": 0.})
+		v := h.get("archives/"+folderID, boss)
+		first := v["pages"].([]any)[0].(obj)
+		assertFields(t, first, obj{"original_only": true, "height": 20000.})
+		if _, ok := first["tiles"]; ok {
+			t.Fatal("unrenderable tiles advertised")
+		}
+		url := fp + "/revisions/" + v["active_revision_id"].(string) + "/pages/1"
+		for _, suffix := range []string{"?preset=desktop", "?preset=thumb", "/tiles/0"} {
+			v, _ := h.call("GET", url+suffix, 422, nil, boss, "")
+			assertFields(t, v, obj{"code": "page_exceeds_render_limit_use_original"})
+		}
+		req, err := http.NewRequestWithContext(t.Context(), "GET", h.base+url+"?preset=original", nil)
+		check(t, err)
+		req.AddCookie(boss.cookie)
+		res, err := h.client.Do(req)
+		check(t, err)
+		defer res.Body.Close()
+		n, err := io.Copy(io.Discard, res.Body)
+		check(t, err)
+		if res.StatusCode != 200 || n != media.MaxPageBytes+1 || res.ContentLength != n {
+			t.Fatal(res.Status, res.ContentLength, n)
+		}
+	})
 }

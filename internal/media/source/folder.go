@@ -41,7 +41,7 @@ func (f *folder) SourceSHA256(ctx context.Context) (sum [32]byte, err error) {
 
 func openFolder(ctx context.Context, root *os.Root, rel string) (_ *folder, err error) {
 	mtimes := make(map[string]int64)
-	r, err := root.OpenRoot(rel)
+	r, err := OpenDirectory(root, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,15 @@ func openFolder(ctx context.Context, root *os.Root, rel string) (_ *folder, err 
 // Readdir only returns names/types; all stat/open calls stay rooted, never
 // DirEntry.Info on an unrooted path. Don't allocate an unbounded directory.
 func readDir(ctx context.Context, r *os.Root, dir string, visit func(os.DirEntry) error) error {
-	d, err := r.OpenFile(dir, os.O_RDONLY|nonblock, 0)
+	if dir != "." {
+		pinned, err := OpenDirectory(r, dir)
+		if err != nil {
+			return err
+		}
+		defer pinned.Close()
+		r = pinned
+	}
+	d, err := r.Open(".")
 	if err != nil {
 		return err
 	}

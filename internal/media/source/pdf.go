@@ -38,7 +38,7 @@ func tool(dir, name string) (string, error) {
 	}
 	p, err := exec.LookPath(name)
 	if err != nil {
-		return "", fmt.Errorf("%w: %s", media.ErrToolUnavailable, name)
+		return "", fmt.Errorf("%w: %w (install poppler-utils in the nitold runtime or set NITOLD_POPPLER_BIN_DIR)", media.ErrToolUnavailable, err)
 	}
 	return p, nil
 }

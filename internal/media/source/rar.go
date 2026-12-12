@@ -30,7 +30,7 @@ func (a *archive) extractRAR(ctx context.Context, w *scratch.Writer) error {
 			return errors.New("unknown RAR entry size")
 		}
 		var src io.Reader
-		if !h.IsDir && h.LinkType == 0 && h.Mode().IsRegular() && visible(h.Name) && imageName(h.Name) {
+		if !h.IsDir && h.LinkType == 0 && h.Mode().IsRegular() && scratchPage(h.Name) {
 			src = ctxReader{ctx, r}
 		}
 		if err = w.Add(h.Name, h.UnPackedSize, src); err != nil {

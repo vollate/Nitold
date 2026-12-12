@@ -20,8 +20,8 @@ RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /out/nitold ./cmd/nitold
 # Pre-own the mount points copied into fresh named volumes by the runtime.
 RUN install -d -o 10001 -g 10001 /rootfs/cache /rootfs/scratch /rootfs/run/nitold-media /rootfs/run/nitold-plugin
 
-FROM scratch
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+FROM docker.io/library/debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates poppler-utils && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /rootfs/ /
 COPY --from=builder /out/nitold /usr/local/bin/nitold
 USER 10001:10001

@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement as h } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import {
   defaultPreloadPages,
   readerSettings,
@@ -12,6 +15,41 @@ import {
 } from '../src/reader/deviceSettings.ts'
 import { ArchivePreferences } from '../src/reader/preferences.ts'
 import { api, ApiError } from '../src/api/client.ts'
+
+test('compact reader controls retain full accessible names without shortening defaults', async (t) => {
+  const vite = await createServer({
+    root: import.meta.dirname + '/..',
+    configFile: false,
+    appType: 'custom',
+    esbuild: { jsx: 'automatic' },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  const { default: SettingsPanel, ReaderFields } = await vite.ssrLoadModule(
+    '/src/reader/SettingsPanel.tsx',
+  )
+  const { I18nProvider } = await vite.ssrLoadModule('/src/i18n/index.tsx')
+  const settings = readerSettings()
+  const panel = renderToStaticMarkup(
+    h(I18nProvider, null, h(SettingsPanel, { settings, userId: 'u' })),
+  )
+  for (const [full, short] of [
+    ['Two-page spread', 'Double'],
+    ['Fit width', 'Width'],
+    ['Save for this device', 'Save to device'],
+    ['Save as global defaults', 'Save globally'],
+  ]) {
+    assert.ok(panel.includes(`aria-label="${full}"`))
+    assert.ok(panel.includes(`title="${full}"`))
+    assert.ok(panel.includes(`>${short}<`))
+  }
+  const defaults = renderToStaticMarkup(
+    h(I18nProvider, null, h(ReaderFields, { settings, all: true })),
+  )
+  assert.match(defaults, />Two-page spread</)
+  assert.match(defaults, />Fit width</)
+})
 
 test('device cookies round-trip valid overrides and use matching attributes for deletion', () => {
   const settings = { fit: 'original', cover_offset: false, preload_pages: 0 } as const

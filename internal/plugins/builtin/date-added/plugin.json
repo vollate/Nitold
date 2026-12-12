@@ -11,6 +11,9 @@
     "archive.read": ["meta"],
     "labels.write": { "add": true, "remove": true, "namespaces": ["date_added", "timestamp"] }
   },
+  "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+    "timestamp": { "type": "string", "title": "Timestamp", "description": "Optional Unix timestamp in seconds or milliseconds, or an ISO date." }
+  } },
   "configSchema": { "type": "object", "properties": {
     "namespace": { "type": "string", "enum": ["date_added", "timestamp"], "default": "date_added", "description": "Timestamp label namespace." },
     "overwrite": { "type": "boolean", "default": false, "description": "Replace existing labels in the selected namespace." }

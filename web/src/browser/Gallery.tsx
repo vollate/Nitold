@@ -8,7 +8,7 @@ import { cardLabels, type DisplaySettings } from './display'
 import { AddToCategory } from './MembershipPicker'
 import Favorite from '../Favorite'
 import Rename from '../Rename'
-import { labelTerm } from '../LabelSearch'
+import { labelTerm } from './tagSearch'
 
 import type { CatalogQueue } from '../reader/nextArchive'
 

@@ -75,6 +75,9 @@ func (r *RedisClient) key(suffix string) string {
 	return r.prefix + suffix
 }
 
+// ManifestChunkPages is shared by page lookup and lazy-dimension invalidation.
+const ManifestChunkPages = 64
+
 func (r *RedisClient) ManifestKey(revisionID uuid.UUID, manifestSHA [32]byte, chunk int) string {
 	return r.key(fmt.Sprintf("manifest:%s:%x:c:%d", revisionID, manifestSHA, chunk))
 }

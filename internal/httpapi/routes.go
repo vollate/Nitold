@@ -94,6 +94,8 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 403, "csrf_invalid")
 	case errors.Is(err, authz.ErrNotAdmin), errors.Is(err, auth.ErrForbidden), errors.Is(err, lrr.ErrForbidden):
 		problem(w, 403, "forbidden")
+	case errors.Is(err, media.ErrRenderPageTooLarge):
+		problem(w, 422, "page_exceeds_render_limit_use_original")
 	case errors.Is(err, auth.ErrLoginBackoff):
 		problem(w, 429, "rate_limited")
 	case errors.Is(err, pgx.ErrNoRows):

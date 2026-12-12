@@ -76,7 +76,7 @@ func TestSingleflightAndPublication(t *testing.T) {
 func TestBudgetRollback(t *testing.T) {
 	s := testStore(t, 2048)
 	key := [32]byte{1}
-	for _, bad := range []func(*Writer) error{func(w *Writer) error { return w.Add("../outside", 0, strings.NewReader("")) }, func(w *Writer) error { return w.Add("/root", 0, strings.NewReader("")) }, func(w *Writer) error { return w.Add("page", 1, strings.NewReader("XX")) }, func(w *Writer) error { return w.Add("page", 3000, strings.NewReader("")) }, func(w *Writer) error { return w.Add("page", media.MaxPageBytes+1, strings.NewReader("")) }, func(w *Writer) error {
+	for _, bad := range []func(*Writer) error{func(w *Writer) error { return w.Add("../outside", 0, strings.NewReader("")) }, func(w *Writer) error { return w.Add("/root", 0, strings.NewReader("")) }, func(w *Writer) error { return w.Add("page", 1, strings.NewReader("XX")) }, func(w *Writer) error { return w.Add("page", 3000, strings.NewReader("")) }, func(w *Writer) error { return w.Add("page", media.MaxSourcePageBytes+1, strings.NewReader("")) }, func(w *Writer) error {
 		if err := w.Add("ignored", media.MaxArchiveExpandedBytes, nil); err != nil {
 			return err
 		}

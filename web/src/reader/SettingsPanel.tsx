@@ -37,6 +37,7 @@ export default function SettingsPanel({
   busy: boolean
 }) {
   const { t } = useI18n()
+  const saveLabel = t(saving ? 'reader.saving' : 'reader.saveDefaults')
   return (
     <section
       id="reader-settings"
@@ -56,13 +57,26 @@ export default function SettingsPanel({
           </button>
         </div>
       )}
-      <button disabled={saving} onClick={saveDevice}>
-        {t('reader.saveDevice')}
-      </button>
+      <div className="actions reader-save-actions">
+        <button
+          disabled={saving}
+          onClick={saveDevice}
+          title={t('reader.saveDevice')}
+          aria-label={t('reader.saveDevice')}
+        >
+          {t('reader.saveDevice.short')}
+        </button>
+        <button
+          className="primary"
+          disabled={saving}
+          onClick={save}
+          title={saveLabel}
+          aria-label={saveLabel}
+        >
+          {saving ? saveLabel : t('reader.saveDefaults.short')}
+        </button>
+      </div>
       {deviceSaved && <small role="status">{t('reader.deviceSaved')}</small>}
-      <button className="primary" disabled={saving} onClick={save}>
-        {t(saving ? 'reader.saving' : 'reader.saveDefaults')}
-      </button>
       {saved && <small role="status">{t('reader.saved')}</small>}
       {hasOverrides && <button onClick={reset}>{t('reader.resetDefaults')}</button>}
     </section>
@@ -79,10 +93,19 @@ export function ReaderFields({ settings, change, all = false }: FieldsProps & { 
     <>
       <label>
         {t('reader.mode')}
-        <select value={mode} onChange={(e) => change({ mode: e.target.value as typeof mode })}>
+        <select
+          value={mode}
+          title={all ? undefined : t(`reader.mode.${mode}`)}
+          onChange={(e) => change({ mode: e.target.value as typeof mode })}
+        >
           {(['single', 'double', 'webtoon'] as const).map((m) => (
-            <option key={m} value={m}>
-              {t(`reader.mode.${m}`)}
+            <option
+              key={m}
+              value={m}
+              aria-label={all ? undefined : t(`reader.mode.${m}`)}
+              title={all ? undefined : t(`reader.mode.${m}`)}
+            >
+              {all ? t(`reader.mode.${m}`) : t(`reader.mode.${m}.short`)}
             </option>
           ))}
         </select>
@@ -93,16 +116,29 @@ export function ReaderFields({ settings, change, all = false }: FieldsProps & { 
         </button>
       )}
       {(all || mode !== 'webtoon') && (
-        <button onClick={() => change({ direction: direction === 'rtl' ? 'ltr' : 'rtl' })}>
-          {t(direction === 'rtl' ? 'reader.rtl' : 'reader.ltr')}
+        <button
+          onClick={() => change({ direction: direction === 'rtl' ? 'ltr' : 'rtl' })}
+          title={all ? undefined : t(`reader.${direction}`)}
+          aria-label={all ? undefined : t(`reader.${direction}`)}
+        >
+          {all ? t(`reader.${direction}`) : direction.toUpperCase()}
         </button>
       )}
       <label>
         {t('reader.fit')}
-        <select value={fit} onChange={(e) => change({ fit: e.target.value as typeof fit })}>
+        <select
+          value={fit}
+          title={all ? undefined : t(`reader.fit.${fit}`)}
+          onChange={(e) => change({ fit: e.target.value as typeof fit })}
+        >
           {(['height', 'width', 'original'] as const).map((f) => (
-            <option key={f} value={f}>
-              {t(`reader.fit.${f}`)}
+            <option
+              key={f}
+              value={f}
+              aria-label={all ? undefined : t(`reader.fit.${f}`)}
+              title={all ? undefined : t(`reader.fit.${f}`)}
+            >
+              {all ? t(`reader.fit.${f}`) : t(`reader.fit.${f}.short`)}
             </option>
           ))}
         </select>

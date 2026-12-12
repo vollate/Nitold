@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"nitold/internal/authz"
 	"nitold/internal/catalog/readmodel"
 	"nitold/internal/media"
+	"nitold/internal/plugins/manifest"
 	"nitold/internal/storage/pg"
 )
 
@@ -57,14 +59,22 @@ func (s *Service) snapshot(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, 
 		return
 	}
 	f := authz.BuildArchiveSQL(*p, nil, true, 3)
+	var packageKey string
 	e = tx.QueryRow(ctx, `select a.id,a.library_id,a.active_revision_id,a.metadata_version,a.labels_version,a.title,a.description,a.source_url,a.cover_page_no,r.page_count,r.format,
  coalesce((select object_key from qi.archive_locations x where x.archive_id=a.id and x.revision_id=r.id and x.available order by x.is_primary desc,x.id limit 1),a.title),
  (select coalesce(jsonb_agg(jsonb_build_object('namespace',n.name,'value',l.name) order by l.normalized_key),'[]') from qi.archive_labels al join qi.labels l on l.id=al.label_id join qi.namespaces n on n.id=l.namespace_id where al.archive_id=a.id),
- c.login_config_id,c.plugin_id,c.row_version,c.grant_version,c.credential_version,c.config,c.grants,j.manifest,j.entry_source
- from qi.archives a `+readmodel.RevisionJoin+` join qi.plugin_configs c on c.id=$2 and c.enabled and (c.library_id is null or c.library_id=a.library_id) join qi.js_plugins j on j.id=c.plugin_id where a.id=$1 and `+f.SQL+` for share of c,j`, append([]any{in.ArchiveID, in.ConfigID}, f.Args...)...).Scan(&v.ID, &v.library, &v.Revision, &v.metadataVersion, &v.labelsVersion, &v.Title, &v.Description, &v.SourceURL, &v.cover, &v.Pages, &v.Format, &v.DisplayName, &v.Labels, &v.loginConfigID, &v.plugin, &v.configVersion, &v.grantVersion, &v.credentialVersion, &v.config, &v.grants, &v.raw, &v.source)
+ c.login_config_id,c.plugin_id,c.row_version,c.grant_version,c.credential_version,c.config,c.grants,j.manifest,j.entry_source,encode(j.package_sha256,'hex')
+ from qi.archives a `+readmodel.RevisionJoin+` join qi.plugin_configs c on c.id=$2 and c.enabled and (c.library_id is null or c.library_id=a.library_id) join qi.js_plugins j on j.id=c.plugin_id where a.id=$1 and `+f.SQL+` for share of c,j`, append([]any{in.ArchiveID, in.ConfigID}, f.Args...)...).Scan(&v.ID, &v.library, &v.Revision, &v.metadataVersion, &v.labelsVersion, &v.Title, &v.Description, &v.SourceURL, &v.cover, &v.Pages, &v.Format, &v.DisplayName, &v.Labels, &v.loginConfigID, &v.plugin, &v.configVersion, &v.grantVersion, &v.credentialVersion, &v.config, &v.grants, &v.raw, &v.source, &packageKey)
 	if e == nil {
 		v.DisplayName = filepath.Base(strings.ReplaceAll(v.DisplayName, `\`, "/"))
 		v.manifest, e = ValidateManifest(v.raw, v.source)
+	}
+	if e == nil && v.manifest.InputSchema == nil {
+		legacy, err := legacyBuiltinInputs()
+		if err != nil {
+			return v, err
+		}
+		v.manifest.InputSchema = legacy[packageKey]
 	}
 	if e == nil && slices.Contains(v.manifest.Types, "login") {
 		return v, errDenied
@@ -95,6 +105,45 @@ func (v *snapshot) authorize(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy
 	return tx.QueryRow(ctx, `select true from qi.archives a join qi.plugin_configs c on c.id=$2 join qi.jobs j on j.id=$6 where a.id=$1 and c.enabled and c.row_version=$3 and c.credential_version=$4 and a.active_revision_id=$5 and j.status='running' and not j.cancel_requested and j.lease_until>clock_timestamp() and `+f.SQL+` for share of c for no key update of j`, append([]any{v.ID, configID, v.configVersion, v.credentialVersion, v.Revision, v.job}, f.Args...)...).Scan(&ok)
 }
 
+// Check manual input against the validated manifest without rewriting the plugin payload.
+func validateRunInput(m Manifest, input map[string]any) error {
+	if m.InputSchema == nil {
+		return nil
+	}
+	props := m.InputSchema["properties"].(map[string]any)
+	present := make(map[string]bool, len(input))
+	for name, value := range input {
+		if m.ID == "org.nitold.neo-ehentai" && name == "galleryUrl" && props[name] == nil {
+			name = "url"
+		}
+		prop, ok := props[name].(map[string]any)
+		if !ok {
+			return ErrInvalid
+		}
+		kind := prop["type"].(string)
+		if m.ID == "org.nitold.date-added" && name == "timestamp" && kind == "string" {
+			if n, ok := manifest.InputScalar("number", value).(float64); ok {
+				value = strconv.FormatFloat(n, 'f', -1, 64)
+			}
+		}
+		v := manifest.InputScalar(kind, value)
+		enum, _ := prop["enum"].([]any)
+		if v == nil || len(enum) != 0 && !slices.ContainsFunc(enum, func(item any) bool {
+			return manifest.InputScalar(kind, item) == v
+		}) {
+			return ErrInvalid
+		}
+		present[name] = true
+	}
+	required, _ := m.InputSchema["required"].([]any)
+	for _, key := range required {
+		if !present[key.(string)] {
+			return ErrInvalid
+		}
+	}
+	return nil
+}
+
 func (s *Service) RunArchive(ctx context.Context, actor uuid.UUID, in RunInput) (Document, error) {
 	return s.run(ctx, actor, in, uuid.Nil)
 }
@@ -121,6 +170,9 @@ func (s *Service) run(ctx context.Context, actor uuid.UUID, in RunInput, batch u
 			}
 		}
 		if batch == uuid.Nil {
+			if err := validateRunInput(v.manifest, in.Input); err != nil {
+				return err
+			}
 			e = tx.QueryRow(ctx, `insert into qi.jobs(kind,library_id,archive_id,requested_by,status,lease_owner,lease_until,lease_token,attempt,max_attempts) values('plugin.run',$1,$2,$3,'running',$4,now()+interval '4 minutes',1,1,1) returning id`, v.library, v.ID, actor, uuid.New()).Scan(&v.job)
 			if e != nil {
 				return e

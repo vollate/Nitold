@@ -60,6 +60,11 @@ func (f *fileSource) SourceSHA256(ctx context.Context) (sum [32]byte, err error)
 	return sum, err
 }
 
+// A solid manifest may only advertise pages that scratch can materialize.
+func scratchPage(name string) bool {
+	return visible(name) && imageName(name) && scratch.ValidMemberName(name)
+}
+
 type archive struct {
 	fileSource
 	pages
@@ -81,12 +86,9 @@ func (a *archive) Close() error {
 	}
 	return err
 }
-func (o Opener) openArchive(ctx context.Context, root *os.Root, path string, format media.Format) (_ media.MediaSource, err error) {
-	f, err := openRegular(root, path)
-	if err != nil {
-		return nil, err
-	}
-	a := &archive{fileSource: fileSource{file: f, ext: extension(path), format: format}, store: o.Scratch}
+func (o Opener) openArchive(ctx context.Context, src fileSource) (_ media.MediaSource, err error) {
+	f, format := src.file, src.format
+	a := &archive{fileSource: src, store: o.Scratch}
 	defer func() {
 		if err != nil {
 			a.Close()
@@ -96,7 +98,9 @@ func (o Opener) openArchive(ctx context.Context, root *os.Root, path string, for
 	if err != nil {
 		return nil, err
 	}
-	a.size = st.Size()
+	if a.size != st.Size() {
+		return nil, ErrSourceChanged
+	}
 	a.mtimeNS = st.ModTime().UnixNano()
 	if format == media.FormatTAR && a.ext == ".tar" {
 		if err = a.indexTAR(ctx, f, a.size); err != nil {
@@ -127,7 +131,10 @@ func (o Opener) openArchive(ctx context.Context, root *os.Root, path string, for
 	if format == media.FormatPDF {
 		return openPDF(ctx, a, o.PopplerBinDir)
 	}
-	a.entry, err = a.store.Get(ctx, a.key, func(w *scratch.Writer) error {
+	// Old scratch entries used only the byte digest, even if a suffix had
+	// selected a different decoder. Keep source identity and extraction recipe separate.
+	extractionKey := sha256.Sum256(append([]byte("extract/v3/"+string(format)+":"), a.key[:]...))
+	a.entry, err = a.store.Get(ctx, extractionKey, func(w *scratch.Writer) error {
 		var err error
 		switch format {
 		case media.FormatRAR:
@@ -185,19 +192,17 @@ type RawArchive interface {
 	io.Closer
 }
 
-func OpenRawArchive(root *os.Root, rel string, format media.Format) (RawArchive, error) {
-	ext := extension(rel)
-	if !visible(rel) || archiveFormat(ext) == "" || archiveFormat(ext) != format {
+func OpenRawArchive(ctx context.Context, root *os.Root, rel string, format media.Format) (RawArchive, error) {
+	if !visible(rel) || !IsArchive(rel) {
 		return nil, media.ErrUnsupportedFormat
 	}
-	f, e := openRegular(root, rel)
-	if e != nil {
-		return nil, e
+	f, err := openDetected(ctx, root, rel)
+	if err != nil {
+		return nil, err
 	}
-	st, e := f.Stat()
-	if e != nil {
+	if f.format != format {
 		f.Close()
-		return nil, e
+		return nil, containerError(rel, f.ext, ErrSourceChanged)
 	}
-	return &fileSource{file: f, size: st.Size(), ext: ext, format: format}, nil
+	return &f, nil
 }

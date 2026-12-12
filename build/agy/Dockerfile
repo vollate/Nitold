@@ -19,7 +19,7 @@ RUN set -eu; case "$(dpkg --print-architecture)" in \
 
 # Install both ends of ACP at build time; subagents don't need host binaries.
 RUN ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
-    npm install -g acpx@0.23.0 pi-acp@0.0.35 @earendil-works/pi-coding-agent@1.7.0 && \
+    npm install -g acpx@0.24.0 pi-acp@0.0.36 @earendil-works/pi-coding-agent@1.10.0 && \
     npm cache clean --force && acpx --version && pi --version
 
 # playwright-core uses the system browser selected by CHROME_BIN.

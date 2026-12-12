@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"nitold/internal/media"
 	"nitold/internal/media/source"
 	"nitold/internal/storage/pg"
 )
@@ -21,7 +22,7 @@ func (s *Scanner) openLibrary(path string) (*os.Root, error) {
 		return nil, err
 	}
 	defer base.Close()
-	return base.OpenRoot(filepath.Clean(path))
+	return source.OpenDirectory(base, filepath.Clean(path))
 }
 func (s *Scanner) libraryPath(ctx context.Context, id uuid.UUID) (string, error) {
 	var path string
@@ -74,15 +75,16 @@ func (s *Scanner) IngestPath(ctx context.Context, lib uuid.UUID, key string) err
 // isn't evidence of a move: keep ordinary on-disk duplicates independent.
 // The caller holds the library's publication lock. Only consider candidates
 // whose every available location is under the pinned root and actually gone.
-func (s *Scanner) findMovedArchive(ctx context.Context, tx pgx.Tx, root *os.Root, path string, lib uuid.UUID, hash []byte) (uuid.UUID, uuid.UUID, error) {
+func (s *Scanner) findMovedArchive(ctx context.Context, tx pgx.Tx, root *os.Root, path string, lib uuid.UUID, hash []byte, format media.Format, manifest []byte, stamp *int64) (uuid.UUID, uuid.UUID, error) {
 	type candidate struct {
 		ID, Revision uuid.UUID
 		Keys         []string
 	}
 	rows, err := tx.Query(ctx, `SELECT a.id,r.id,ARRAY(SELECT x.object_key FROM qi.archive_locations x WHERE x.archive_id=a.id AND x.available AND x.storage_root=$2)
- FROM qi.archives a JOIN qi.archive_revisions r ON a.active_revision_id=r.id WHERE a.library_id=$1 AND a.status='ready' AND r.source_sha256=$3
+ FROM qi.archives a JOIN qi.archive_revisions r ON a.active_revision_id=r.id WHERE a.library_id=$1 AND a.status='ready' AND r.source_sha256=$3 AND r.format=$4 AND r.manifest_sha256=$5
+ AND ($6::bigint IS NULL OR EXISTS(SELECT FROM qi.archive_locations x WHERE x.revision_id=r.id AND x.available AND x.source_mtime_ns=$6))
  AND NOT EXISTS(SELECT FROM qi.archive_locations x WHERE x.archive_id=a.id AND x.available AND x.storage_root<>$2)
- ORDER BY a.updated_at DESC,a.id FOR UPDATE OF a SKIP LOCKED`, lib, path, hash)
+ ORDER BY a.updated_at DESC,a.id FOR UPDATE OF a SKIP LOCKED`, lib, path, hash, format, manifest, stamp)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -35,6 +36,7 @@ type Manifest struct {
 	LoginFrom       string          `json:"loginFrom,omitempty"`
 	Types           []string        `json:"types"`
 	Capabilities    Capabilities    `json:"capabilities"`
+	InputSchema     map[string]any  `json:"inputSchema,omitempty"`
 	ConfigSchema    map[string]any  `json:"configSchema"`
 	SecretsSchema   map[string]any  `json:"secretsSchema"`
 	SecretBindings  []SecretBinding `json:"secretBindings"`
@@ -247,6 +249,111 @@ func bindingOrigin(s string) bool {
 	p, e := strconv.ParseUint(u.Port(), 10, 16)
 	return e == nil && p > 0 && u.Host == u.Hostname()+":"+u.Port()
 }
+
+// InputScalar returns a comparable JSON scalar, or nil for a type mismatch.
+// Manifest numbers are json.Number, while HTTP input uses float64.
+func InputScalar(kind string, value any) any {
+	switch kind {
+	case "string":
+		if s, ok := value.(string); ok {
+			return s
+		}
+	case "boolean":
+		if b, ok := value.(bool); ok {
+			return b
+		}
+	case "number", "integer":
+		var n float64
+		switch v := value.(type) {
+		case json.Number:
+			var err error
+			if n, err = v.Float64(); err != nil {
+				return nil
+			}
+		case float64:
+			n = v
+		case int:
+			n = float64(v)
+		case int64:
+			n = float64(v)
+		default:
+			return nil
+		}
+		if !math.IsNaN(n) && !math.IsInf(n, 0) && (kind == "number" || math.Trunc(n) == n) {
+			return n
+		}
+	}
+	return nil
+}
+
+func inputKeys(schema map[string]any, allowed ...string) bool {
+	for key, value := range schema {
+		switch key {
+		case "title", "description":
+			text, ok := value.(string)
+			if !ok || !length(text, 0, 1024) || key == "title" && !length(text, 0, 128) {
+				return false
+			}
+		default:
+			if !slices.Contains(allowed, key) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validInputSchema(schema map[string]any) bool {
+	props, ok := schema["properties"].(map[string]any)
+	if !ok || len(props) > 32 || schema["type"] != "object" || !inputKeys(schema, "type", "properties", "required", "additionalProperties") {
+		return false
+	}
+	if extra, exists := schema["additionalProperties"]; exists && extra != false {
+		return false
+	}
+	if raw, exists := schema["required"]; exists {
+		required, ok := raw.([]any)
+		if !ok || len(required) > len(props) {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, key := range required {
+			name, ok := key.(string)
+			if !ok || props[name] == nil || seen[name] {
+				return false
+			}
+			seen[name] = true
+		}
+	}
+	for name, raw := range props {
+		prop, ok := raw.(map[string]any)
+		if !ok || !length(name, 1, 64) || strings.TrimSpace(name) != name || name == "$ref" || !inputKeys(prop, "type", "enum") {
+			return false
+		}
+		kind, _ := prop["type"].(string)
+		switch kind {
+		case "string", "boolean", "integer", "number":
+		default:
+			return false
+		}
+		if raw, exists := prop["enum"]; exists {
+			values, ok := raw.([]any)
+			if !ok || len(values) == 0 || len(values) > 64 {
+				return false
+			}
+			seen := map[any]bool{}
+			for _, value := range values {
+				v := InputScalar(kind, value)
+				if v == nil || seen[v] || kind == "string" && !length(v.(string), 0, 1024) {
+					return false
+				}
+				seen[v] = true
+			}
+		}
+	}
+	return true
+}
+
 func ValidateManifest(raw []byte, source string) (Manifest, error) {
 	var m Manifest
 	if len(raw) > MaxManifest || len(source) > MaxSource || strings.TrimSpace(source) == "" || !utf8.ValidString(source) || strings.IndexByte(source, 0) >= 0 {
@@ -256,6 +363,9 @@ func ValidateManifest(raw []byte, source string) (Manifest, error) {
 		return m, err
 	}
 	if m.ManifestVersion != 1 || len(m.ID) > 200 || !pluginID.MatchString(m.ID) || !length(m.Name, 1, 200) || !length(m.Version, 1, 64) || !length(m.Description, 0, 4000) || m.SDKVersion != "^1.0.0" || m.Entry != "index.js" || len(m.Types) == 0 || !list(m.Types, 5, "metadata", "tagger", "hook", "script", "login") || !m.Capabilities.Valid() || len(m.SecretBindings) > 16 || m.Execution.TimeoutMs < 1000 || m.Execution.TimeoutMs > 120000 || m.Execution.MaxHttpRequests < 0 || m.Execution.MaxHttpRequests > 30 {
+		return m, ErrInvalid
+	}
+	if m.InputSchema != nil && !validInputSchema(m.InputSchema) {
 		return m, ErrInvalid
 	}
 	if m.LoginFrom != "" && (len(m.LoginFrom) > 200 || !pluginID.MatchString(m.LoginFrom)) {
