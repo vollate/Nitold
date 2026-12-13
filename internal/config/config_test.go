@@ -99,7 +99,7 @@ func TestWatchSettings(t *testing.T) {
 func TestPluginSettings(t *testing.T) {
 	cleanEnv(t)
 	c, err := Load()
-	if err != nil || c.PluginsEnabled || c.PluginEndpoint != "" || c.PluginsDevDir != "" || c.DenoBin != "deno" || len(c.VaultKEK) != 32 {
+	if err != nil || !c.PluginsEnabled || c.PluginEndpoint != "" || c.PluginsDevDir != "" || c.DenoBin != "deno" || len(c.VaultKEK) != 32 {
 		t.Fatal("plugin defaults", err)
 	}
 	t.Setenv("RATE_LIMIT_KEY", "changed")
@@ -109,7 +109,7 @@ func TestPluginSettings(t *testing.T) {
 	if err != nil || bytes.Equal(c.VaultKEK, next.VaultKEK) || !hmac.Equal(next.VaultKEK, mac.Sum(nil)) {
 		t.Fatal("dev KEK", err)
 	}
-	t.Setenv("PLUGINS_ENABLED", "true")
+	t.Setenv("PLUGINS_ENABLED", "false")
 	t.Setenv("PLUGIN_ENDPOINT", "unix:///run/p.sock")
 	t.Setenv("NITOLD_PLUGINS_DEV_DIR", "plugins")
 	t.Setenv("NITOLD_DENO_BIN", "/bin/deno")
@@ -120,7 +120,7 @@ func TestPluginSettings(t *testing.T) {
 	}
 	t.Setenv("VAULT_KEK_FILE", path)
 	c, err = Load()
-	if err != nil || !c.PluginsEnabled || c.PluginEndpoint != "unix:///run/p.sock" || c.PluginsDevDir != "plugins" || c.DenoBin != "/bin/deno" || string(c.VaultKEK) != key {
+	if err != nil || c.PluginsEnabled || c.PluginEndpoint != "unix:///run/p.sock" || c.PluginsDevDir != "plugins" || c.DenoBin != "/bin/deno" || string(c.VaultKEK) != key {
 		t.Fatal("plugin overrides", err)
 	}
 	if err = os.Unsetenv("VAULT_KEK_FILE"); err != nil {

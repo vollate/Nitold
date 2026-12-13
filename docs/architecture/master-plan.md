@@ -33,7 +33,7 @@
 - **数据库**：PostgreSQL 16/17+（双角色：`migrator` 仅离线迁移，`qi_app` 唯一运行角色，个人表启用 `ENABLE + FORCE RLS`）。
 - **缓存与协调**：单实例 Redis 7.4（`maxmemory 256mb`、`volatile-lfu`、无持久化、ACL、全数据 Key 带 TTL）。
 - **图片与 PDF 处理**：`nitold-media-worker` 无网隔离容器，内含 `github.com/cshum/vipsgen` 生成的 `internal/media/vips`（绑定锁定版本 `libvips`）与 Poppler（`pdfinfo`/`pdftoppm`）。
-- **JS 插件沙箱**：可选 `nitold-plugin-runner` 无网隔离 Deno 容器（`--profile plugins` 按需启用）。
+- **JS 插件沙箱**：Compose 默认启动 `nitold-plugin-runner` 无网隔离 Deno 容器。
 - **前端**：React + TypeScript + Vite + React Router + TanStack Query/Virtual + Tailwind，构建产物通过 `embed.FS` 嵌入 Go 单二进制。
 - **边缘代理**：Caddy 提供 TLS + HTTP/2 + HTTP/3（TCP/UDP 443）；禁止 mutation 走未防重放的 0-RTT；所有 `/media/v1/*` 必须经 Go 鉴权，无公开静态媒体目录。
 
@@ -52,7 +52,7 @@ Go App / Coordinator / Broker (cmd/nitold)
    ├── PostgreSQL 16/17  (权威数据、FORCE RLS、SKIP LOCKED Jobs)
    ├── Single Redis 7.4  (跨用户共享热数据、限流、fill 锁、Pub/Sub)
    ├── Unix Socket ──▶ nitold-media-worker (network: none, 常驻 2–4 进程池: vipsgen + Poppler)
-   └── Unix Socket ──▶ nitold-plugin-runner (可选, network: none, Deno 2–4 并发 + Dev 模式)
+   └── Unix Socket ──▶ nitold-plugin-runner (默认启动, network: none, Deno 2–4 并发 + Dev 模式)
 ```
 
 ### 2.3 Go 项目目录布局
@@ -228,7 +228,7 @@ else:
 
 ### 6.3 标准 Docker Compose 部署
 
-默认 4 个核心服务（**1 个 App + PostgreSQL 17 + 1 个 Redis 7.4 + 常驻池 `nitold-media-worker`**），JS 插件通过 `--profile plugins` 按需启停，普通 `docker compose up -d` 开箱即用（无需嵌套 OCI daemon 或手工 cgroup v2 delegation）：
+`docker compose up -d` 默认启动 5 个服务（**App + PostgreSQL 17 + Redis 7.4 + `nitold-media-worker` + `nitold-plugin-runner`**），JS 插件默认开启（无需嵌套 OCI daemon 或手工 cgroup v2 delegation）：
 
 ```yaml
 services:
@@ -242,7 +242,7 @@ services:
       VAULT_KEK_FILE: /run/secrets/vault_kek
       MEDIA_ENDPOINT: unix:///run/nitold-media/media.sock
       PLUGIN_ENDPOINT: unix:///run/nitold-plugin/plugin.sock
-      PLUGINS_ENABLED: ${NITOLD_PLUGINS_ENABLED:-false}
+      PLUGINS_ENABLED: ${NITOLD_PLUGINS_ENABLED:-true}
     secrets: [pg_app_url, redis_app_url, vault_kek]
     volumes:
       - '${NITOLD_LIBRARY_ROOT}:/library:ro'
@@ -300,7 +300,6 @@ services:
       - scratch:/scratch
 
   nitold-plugin-runner:
-    profiles: [plugins]
     image: nitold/plugin-runner:${NITOLD_VERSION}
     command: [serve]
     user: "10001:10001"

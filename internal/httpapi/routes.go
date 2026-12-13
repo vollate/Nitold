@@ -84,6 +84,8 @@ func failure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, auth.ErrSessionInvalid), errors.Is(err, auth.ErrInvalidCredentials), errors.Is(err, auth.ErrAccountDisabled):
 		problem(w, 401, "unauthorized")
+	case errors.Is(err, plugins.ErrRuntimeUnavailable):
+		problem(w, 503, "plugin_runtime_unavailable")
 	case errors.Is(err, plugins.ErrConflict), errors.Is(err, personal.ErrVersionConflict), errors.Is(err, categories.ErrVersionConflict):
 		problem(w, 409, "conflict")
 	case errors.Is(err, plugins.ErrInvalid), errors.Is(err, catalog.ErrInvalidInput), errors.Is(err, catalog.ErrSystemLabelImmutable), errors.Is(err, personal.ErrInvalidInput), errors.Is(err, search.ErrInvalidQuery), errors.Is(err, search.ErrInvalidOptions), errors.Is(err, search.ErrInvalidCursor), errors.Is(err, categories.ErrInvalidInput), errors.Is(err, lrr.ErrInvalidBackup), errors.Is(err, lrr.ErrLimit):

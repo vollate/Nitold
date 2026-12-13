@@ -8,7 +8,7 @@ Nitold 是一款面向单机和 NAS 的自托管多用户漫画与图集书库�
 - **浏览与阅读**：支持单页、双页与竖向条漫模式；提供标签检索、分类整理、批量操作，以及跨设备同步的阅读进度、收藏、书签和笔记（也支持切换为本地进度）。
 - **自动维护**：支持后台扫描、文件系统变更监听、封面与缩略图缓存管理及缺失作品清理。
 - **多用户与权限控制**：支持账号、邀请注册与用户组，可按书库和标签（Gate）控制访问与管理权限；界面提供中文、英文、日文及明暗主题。
-- **隔离与扩展**：派生图渲染可交由无网络的 `nitold-media-worker` 执行，可选启用无网络的 Deno 插件运行器（`nitold-plugin-runner`）扩展元数据与自动化能力。
+- **隔离与扩展**：派生图渲染可交由无网络的 `nitold-media-worker` 执行，JS 插件默认开启，Compose 使用独立的无网络 Deno 运行器扩展元数据与自动化能力。
 
 ## 服务组件
 
@@ -18,7 +18,7 @@ Nitold 是一款面向单机和 NAS 的自托管多用户漫画与图集书库�
 | `PostgreSQL 16/17` | 存储书库目录、权限策略与个人数据 |
 | `Redis 7.4` | 共享缓存、限流与实时通知 |
 | `nitold-media-worker` | 可选（Docker Compose 默认启用），独立无网络容器渲染派生图 |
-| `nitold-plugin-runner` | 可选（通过 `plugins` profile 启用），独立无网络容器执行 JS 插件 |
+| `nitold-plugin-runner` | Docker Compose 默认启动，在独立无网络容器中执行 JS 插件 |
 
 ---
 
@@ -76,7 +76,7 @@ NITOLD_LIBRARY_ROOT=./library
 构建镜像并启动 PostgreSQL：
 
 ```sh
-docker compose build app nitold-media-worker
+docker compose build app nitold-media-worker nitold-plugin-runner
 docker compose up -d --wait postgres
 ```
 
@@ -117,11 +117,7 @@ docker compose up -d
 
 服务默认仅监听 `127.0.0.1:8080`，配合反向代理对外提供 HTTPS 即可使用（配置要点见下文）。
 
-如需启用 JS 插件，在 `.env` 中设置 `NITOLD_PLUGINS_ENABLED=true`，并使用 `plugins` profile 启动：
-
-```sh
-docker compose --profile plugins up -d --build
-```
+JS 插件默认开启，`nitold-plugin-runner` 随上述命令启动。若要禁止插件执行，在 `.env` 中设置 `NITOLD_PLUGINS_ENABLED=false` 后重新运行 `docker compose up -d`。该设置不会停止运行器容器。
 
 ---
 
@@ -181,6 +177,8 @@ MIGRATOR_DATABASE_URL_FILE=/etc/nitold/migrator_url ./nitold migrate
 ./nitold serve
 ```
 
+JS 插件默认开启，无需设置环境变量。未配置 `PLUGIN_ENDPOINT` 时，执行插件会调用本地 `deno`（通过 Flake 运行 `just dev-serve` 时已提供）。缺少 Deno 或配置的运行器未启动时，主服务仍可启动，插件配置接口返回 `runtime.available=false`。如需关闭插件执行，设置 `PLUGINS_ENABLED=false`。
+
 如需启用独立的 `nitold-media-worker`，先用同一用户创建 `0700` 权限的 `/run/nitold-media` 并启动 worker，再为 `nitold serve` 设置 `MEDIA_ENDPOINT`：
 
 ```sh
@@ -238,7 +236,9 @@ ZIP 快扫按中央目录索引，不验证每一页是否能解码；原图和�
 | `NITOLD_WATCH_ENABLED` | `true` | 是否启用书库文件系统变更自动监听 |
 | `NITOLD_POPPLER_BIN_DIR` | 空 | 自定义 `pdfinfo` / `pdftoppm` 所在目录 |
 | `MEDIA_ENDPOINT` | 空 | 独立媒体 worker Unix Socket 地址，如 `unix:///run/nitold-media/media.sock` |
-| `PLUGINS_ENABLED` | `false` | 是否启用 JS 插件（需配合 `PLUGIN_ENDPOINT` 与 `VAULT_KEK`） |
+| `PLUGINS_ENABLED` | `true` | 设为 `false` 禁止执行 JS 插件 |
+| `PLUGIN_ENDPOINT` | 空 | 独立插件运行器 Unix Socket 地址，留空使用本地 Deno |
+| `NITOLD_DENO_BIN` | `deno` | 本地 Deno 可执行文件名或路径 |
 
 ---
 

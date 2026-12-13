@@ -26,7 +26,7 @@ services:
       NITOLD_SCRATCH_DIR: /scratch
       MEDIA_ENDPOINT: unix:///run/nitold-media/media.sock
       PLUGIN_ENDPOINT: unix:///run/nitold-plugin/plugin.sock
-      PLUGINS_ENABLED: ${NITOLD_PLUGINS_ENABLED:-false}
+      PLUGINS_ENABLED: ${NITOLD_PLUGINS_ENABLED:-true}
     secrets: [pg_app_url, redis_app_url, vault_kek, rate_limit_key]
     depends_on:
       postgres:
@@ -102,7 +102,6 @@ services:
       - scratch:/scratch
 
   nitold-plugin-runner:
-    profiles: [plugins]
     image: nitold/plugin-runner:${NITOLD_VERSION:-local}
     build:
       context: .

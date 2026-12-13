@@ -23,6 +23,7 @@ var harness []byte
 
 const maxFrame = 16 << 20
 
+var ErrRuntimeUnavailable = errors.New("plugin runtime unavailable")
 var errExecution = errors.New("plugin execution failed")
 
 type Invocation struct {
@@ -131,7 +132,10 @@ func (r *Runner) Run(ctx context.Context, in Invocation, h Handler) (json.RawMes
 		}
 		conn, e := (&net.Dialer{}).DialContext(ctx, "unix", u.Path)
 		if e != nil {
-			return nil, e
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errors.Join(ErrRuntimeUnavailable, e)
 		}
 		defer conn.Close()
 		stop := context.AfterFunc(ctx, func() { conn.Close() })
@@ -167,7 +171,10 @@ func (r *Runner) Run(ctx context.Context, in Invocation, h Handler) (json.RawMes
 	}
 	defer out.Close()
 	if e = cmd.Start(); e != nil {
-		return nil, e
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.Join(ErrRuntimeUnavailable, e)
 	}
 	defer func() { cmd.Cancel(); cmd.Wait() }()
 	patch, e := converse(ctx, out, w, in, h)

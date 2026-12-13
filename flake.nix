@@ -17,6 +17,7 @@
           packages = [
             pkgs.poppler-utils
             pkgs.go
+            pkgs.deno
             pkgs.nodejs_24
             pkgs.pnpm
             pkgs.just

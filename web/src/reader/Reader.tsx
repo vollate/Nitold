@@ -716,15 +716,6 @@ export function Viewport({
         >
           <Grid />
         </button>
-        <a
-          className="button icon-btn"
-          href={media.download(a.id)}
-          download
-          title={t('drawer.download')}
-          aria-label={t('drawer.download')}
-        >
-          <Download />
-        </a>
         <button
           ref={infoButton}
           className="icon-btn"
@@ -921,6 +912,15 @@ export function Viewport({
             {navRtl ? <ChevronsLeft /> : <ChevronsRight />}
           </button>
         </div>
+        <a
+          className="button icon-btn"
+          href={media.download(a.id)}
+          download
+          title={t('drawer.download')}
+          aria-label={t('drawer.download')}
+        >
+          <Download />
+        </a>
         <div role="status" className="sync">
           {mode !== 'webtoon' && last === total && nextTarget === null && (
             <span>{t('reader.endOfList')} </span>

@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/google/uuid"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"nitold/internal/auth"
+	"nitold/internal/config"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,6 +122,31 @@ func TestBroker(t *testing.T) {
 		t.Fatal("ignored grants")
 	}
 }
+func TestRunnerUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	for name, r := range map[string]*Runner{
+		"local":   NewRunner(filepath.Join(dir, "missing-deno"), ""),
+		"sidecar": NewRunner("deno", "unix://"+filepath.Join(dir, "missing.sock")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if r.Available(t.Context()) {
+				t.Fatal("missing runtime reported as available")
+			}
+			_, err := r.Run(t.Context(), Invocation{TimeoutMs: 5000, Source: `export default () => ({})`}, nil)
+			if !errors.Is(err, ErrRuntimeUnavailable) {
+				t.Fatalf("expected unavailable runtime, got %v", err)
+			}
+		})
+	}
+}
+
+func TestPluginsDisabled(t *testing.T) {
+	s := NewService(nil, nil, nil, config.Config{PluginsEnabled: false}, nil)
+	if _, err := s.RunArchive(t.Context(), uuid.New(), RunInput{}); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatalf("expected forbidden, got %v", err)
+	}
+}
+
 func TestRunner(t *testing.T) {
 	if _, e := exec.LookPath("deno"); e != nil {
 		t.Skip("requires Deno")

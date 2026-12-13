@@ -1029,7 +1029,7 @@ button.pill.tag[aria-pressed='true'] {
   align-items: center;
   font-size: 0.85rem;
 }
-.card-tools > button,
+.card-tools > :is(button, a),
 .card-tools > div > button {
   display: grid;
   place-items: center;
@@ -1044,8 +1044,15 @@ button.pill.tag[aria-pressed='true'] {
   color: var(--destructive);
   background: var(--accent);
 }
-.card-tools button:focus-visible {
+.card-tools > :is(button, a):focus-visible,
+.card-tools > div > button:focus-visible {
   background: var(--accent);
+}
+.card-tools > .form-dialog {
+  font-size: 1rem;
+}
+.card-tools > .form-dialog .pills {
+  margin-top: 0.4rem;
 }
 .work-check {
   appearance: none;
@@ -2256,6 +2263,15 @@ fieldset.stack {
   bottom: 0;
   --chrome-slide: 100%;
   border-top: 1px solid var(--border);
+  /* Only the navigation reverses in RTL; download stays at the outer edge. */
+  display: grid;
+  grid-template-columns: minmax(0, 64rem) auto;
+  justify-content: center;
+  align-items: center;
+  column-gap: 0.65rem;
+}
+.reader-foot > :is(.alert, .sync) {
+  grid-column: 1 / -1;
 }
 .reader[data-bars-visible='false'] :is(.reader-head, .reader-foot) {
   opacity: 0;
@@ -2397,8 +2413,6 @@ fieldset.stack {
   transform: translate(-50%, -50%);
 }
 .reader-nav {
-  margin: auto;
-  max-width: 64rem;
   white-space: nowrap;
 }
 .reader-nav .icon-btn[data-work-step] {
@@ -2449,9 +2463,11 @@ fieldset.stack {
   display: none;
 }
 .sync {
+  /* Status messages grow upwards, never shifting the controls on the last page. */
+  order: -1;
   text-align: center;
   font-size: 0.8rem;
-  margin-top: 0.3rem;
+  margin-bottom: 0.3rem;
 }
 /* Opening info from hidden fullscreen chrome must reveal the header in the same frame. */
 .reader:has(> .drawer) .reader-head {
@@ -2680,7 +2696,7 @@ fieldset.stack {
   .book-meta .badge {
     padding-inline: 0.18rem;
   }
-  .book-meta .card-tools > button,
+  .book-meta .card-tools > :is(button, a),
   .book-meta .card-tools > div > button {
     width: 24px;
   }
@@ -2753,7 +2769,7 @@ fieldset.stack {
   .minimal .card-tools {
     gap: 0.1rem;
   }
-  .gallery-row .card-tools > button,
+  .gallery-row .card-tools > :is(button, a),
   .gallery-row .card-tools > div > button {
     height: 30px;
   }

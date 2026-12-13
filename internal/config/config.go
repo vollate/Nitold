@@ -140,7 +140,7 @@ func Load() (Config, error) {
 	if c.DenoBin, err = setting("NITOLD_DENO_BIN", "deno"); err != nil {
 		return Config{}, err
 	}
-	enabled, err := setting("PLUGINS_ENABLED", "false")
+	enabled, err := setting("PLUGINS_ENABLED", "true")
 	if err != nil {
 		return Config{}, err
 	}

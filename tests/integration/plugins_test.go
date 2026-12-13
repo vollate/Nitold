@@ -7,9 +7,46 @@ import (
 	"nitold/internal/app"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestPluginRuntimeUnavailable(t *testing.T) {
+	owner, redis := os.Getenv("NITOLD_TEST_DATABASE_URL"), os.Getenv("NITOLD_TEST_REDIS_URL")
+	if owner == "" || redis == "" {
+		t.Skip("requires PostgreSQL and Redis")
+	}
+	for _, mode := range []string{"local", "sidecar"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, _ := database(t, owner, redis)
+			cfg.PluginsEnabled = true
+			if mode == "local" {
+				cfg.DenoBin = filepath.Join(t.TempDir(), "missing-deno")
+			} else {
+				cfg.PluginEndpoint = "unix://" + filepath.Join(t.TempDir(), "missing.sock")
+			}
+			ts := httptest.NewUnstartedServer(nil)
+			cfg.PublicBaseURL = "https://" + ts.Listener.Addr().String()
+			a, err := app.New(t.Context(), cfg)
+			check(t, err)
+			defer a.Close()
+			_, err = a.Auth.BootstrapAdmin(t.Context(), "admin", "Admin", "secret")
+			check(t, err)
+			ts.Config.Handler = a.Handler
+			ts.StartTLS()
+			defer ts.Close()
+			h := apiTest{t, ts.URL, cfg.PublicBaseURL, ts.Client()}
+			boss := h.login("admin")
+			runtime := h.get("plugins/configs", boss)["runtime"].(obj)
+			assertFields(t, runtime, obj{"enabled": true, "available": false})
+			pkg := h.post("admin/plugins", 201, obj{"builtin_name": "eh-login"}, boss)
+			login := h.post("admin/plugin-configs", 201, obj{"plugin_id": pkg["id"], "name": "Login"}, boss)
+			result := h.post("admin/plugin-configs/"+login["id"].(string)+"/test-login", 503, obj{}, boss)
+			assertFields(t, result, obj{"code": "plugin_runtime_unavailable"})
+		})
+	}
+}
 
 func TestPlugins(t *testing.T) {
 	owner, redis := os.Getenv("NITOLD_TEST_DATABASE_URL"), os.Getenv("NITOLD_TEST_REDIS_URL")

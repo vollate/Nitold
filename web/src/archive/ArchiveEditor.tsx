@@ -31,10 +31,12 @@ export default function ArchiveEditor({
   draft,
   setDraft,
   searchLibraryId,
+  onTagClick,
   showDescription = true,
 }: {
   a: ArchiveDetail
   searchLibraryId?: string
+  onTagClick?: () => void
   showDescription?: boolean
   update: (next: ArchiveDetail) => void
   draft: MetadataDraft
@@ -88,6 +90,7 @@ export default function ArchiveEditor({
             <Link
               className="tag-link"
               to={tagSearchHref(l, searchLibraryId || a.library_id)}
+              onClick={onTagClick}
               title={t('browser.filter', { label: l.normalized_key })}
             >
               {l.normalized_key}

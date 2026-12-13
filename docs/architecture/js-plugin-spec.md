@@ -11,7 +11,7 @@
 
 ## 1. 运行时与隔离架构（Deno Sidecar）
 
-插件运行在标准 Docker Compose 可选容器 **`nitold-plugin-runner`**（`--profile plugins`）中，不进入 Go Web 进程，无需嵌套 OCI daemon 或 Docker socket：
+插件运行在标准 Docker Compose 默认启动的容器 **`nitold-plugin-runner`** 中，不进入 Go Web 进程，无需嵌套 OCI daemon 或 Docker socket：
 
 ```text
 Go App / Coordinator / Broker

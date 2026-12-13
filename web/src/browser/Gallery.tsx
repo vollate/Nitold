@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
 import type { Archive, Label } from '../api/types'
 import { filterTerms } from '../filters'
@@ -9,7 +9,9 @@ import { cardLabels, type DisplaySettings } from './display'
 import { useTagStyle } from './preferences'
 import { AddToCategory } from './MembershipPicker'
 import Favorite from '../Favorite'
-import Rename from '../Rename'
+import ArchiveEditor, { type MetadataDraft } from '../archive/ArchiveEditor'
+import { Dialog, ErrorBox, Loading } from '../ui'
+import { Download, Pencil } from '../ui/Icons'
 import { isUserLabel, labelTerm } from './tagSearch'
 
 import type { CatalogQueue } from '../reader/nextArchive'
@@ -47,23 +49,61 @@ function TagPill({
     </button>
   )
 }
+// Mount the detail query and the draft only for the lifetime of the open dialog.
+function EditDialog({ a, close }: { a: Archive; close: () => void }) {
+  const { t } = useI18n(),
+    [params] = useSearchParams(),
+    [draft, setDraft] = useState<MetadataDraft>({}),
+    client = useQueryClient(),
+    key = ['archive', a.id],
+    detail = useQuery({ queryKey: key, queryFn: () => api.detail(a.id) })
+  return (
+    <Dialog title={t('overview.edit')} close={close}>
+      {detail.error ? (
+        <ErrorBox error={detail.error} retry={detail.refetch} />
+      ) : !detail.data ? (
+        <Loading />
+      ) : (
+        <ArchiveEditor
+          a={detail.data}
+          update={(next) => client.setQueryData(key, next)}
+          draft={draft}
+          setDraft={setDraft}
+          searchLibraryId={params.get('library_id') || a.library_id}
+          onTagClick={close}
+        />
+      )}
+    </Dialog>
+  )
+}
 function Tools({ a }: { a: Archive }) {
-  const client = useQueryClient()
+  const { t } = useI18n(),
+    [open, setOpen] = useState(false)
   return (
     <div className="actions card-tools">
       <Favorite iconOnly id={a.id} value={a.is_favorite} />
       {a.can_manage && (
-        <Rename
-          compact
-          value={a.title}
-          label="common.title"
-          save={async (title) => {
-            await api.patch(a.id, { title })
-            await client.invalidateQueries({ queryKey: ['archives'] })
-          }}
-        />
+        <button
+          type="button"
+          title={t('common.edit')}
+          aria-label={t('common.edit')}
+          aria-haspopup="dialog"
+          onClick={() => setOpen(true)}
+        >
+          <Pencil size={15} />
+        </button>
       )}
       <AddToCategory compact archiveId={a.id} libraryId={a.library_id} />
+      <a
+        className="button icon-btn"
+        href={media.download(a.id)}
+        download
+        title={t('drawer.download')}
+        aria-label={t('drawer.download')}
+      >
+        <Download size={15} />
+      </a>
+      {a.can_manage && open && <EditDialog a={a} close={() => setOpen(false)} />}
     </div>
   )
 }

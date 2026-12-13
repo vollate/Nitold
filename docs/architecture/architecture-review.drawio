@@ -73,7 +73,7 @@
           <mxGeometry x="15" y="46" width="490" height="130" as="geometry" />
         </mxCell>
 
-        <mxCell id="s-plugin-runner" value="nitold-plugin-runner (--profile plugins, network_mode: none, 512 MiB, 128 PID)" style="swimlane;whiteSpace=wrap;html=1;startSize=34;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;rounded=1;" vertex="1" parent="1">
+        <mxCell id="s-plugin-runner" value="nitold-plugin-runner (默认启动, network_mode: none, 512 MiB, 128 PID)" style="swimlane;whiteSpace=wrap;html=1;startSize=34;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;rounded=1;" vertex="1" parent="1">
           <mxGeometry x="1130" y="430" width="520" height="180" as="geometry" />
         </mxCell>
 

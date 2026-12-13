@@ -830,20 +830,21 @@ for (const [mode, direction, viewport] of [
     async function measure(pageNumber) {
       assert.equal(await nav.getByRole('slider').inputValue(), String(pageNumber))
       return nav.evaluate((el) => {
-        const [, prev, next] = el.querySelectorAll('.icon-btn')
-        const { width, left } = el.querySelector('input[type="range"]').getBoundingClientRect()
-        return {
-          prev: prev.getBoundingClientRect().width,
-          next: next.getBoundingClientRect().width,
-          width,
-          left,
-        }
+        const download = el.parentElement.querySelector('a[download]')
+        return [...el.children, download].map((control) => {
+          const { x, y, width, height } = control.getBoundingClientRect()
+          return { x, y, width, height }
+        })
       })
     }
     const prev = nav.getByRole('button', { name: 'Previous work: Work a' })
     assert.equal(await prev.getAttribute('title'), 'Previous work: Work a')
     assert.equal(await prev.innerText(), '')
     const first = await measure(1)
+    assert.equal(first.length, 7)
+    const download = first.at(-1)
+    assert.ok(first.slice(0, -1).every((box) => box.x + box.width < download.x))
+    assert.ok(download.x + download.width <= viewport.width)
     await nav.getByRole('button', { name: 'Next page' }).click()
     await nav.getByRole('button', { name: 'Previous page' }).waitFor()
     const middle = await measure(2)
@@ -863,10 +864,12 @@ for (const [mode, direction, viewport] of [
     await input.press('Escape')
     await readout.waitFor()
     const restored = await measure(total)
-    for (const key of Object.keys(first)) {
-      const values = [first, middle, last, editing, restored].map((state) => state[key])
-      assert.ok(Math.max(...values) - Math.min(...values) <= 1, `${key} changed: ${values}`)
-    }
+    await readout.click()
+    await input.fill('600')
+    await input.press('Enter')
+    await readout.waitFor()
+    const jumped = await measure(600)
+    for (const state of [middle, last, editing, restored, jumped]) assert.deepEqual(state, first)
   })
 }
 
@@ -1082,7 +1085,10 @@ test('overview and reader show memberships inline and a reader script refreshes 
   await checkCategories(page.locator('.overview-hero'))
   await page.getByRole('link', { name: 'Read', exact: true }).click()
   const head = page.locator('.reader-head')
-  const download = head.getByRole('link', { name: 'Download original archive' })
+  assert.equal(await head.locator('a[download]').count(), 0)
+  const download = page
+    .locator('.reader-foot')
+    .getByRole('link', { name: 'Download original archive' })
   await download.locator('svg').waitFor()
   assert.equal(await download.getAttribute('href'), '/media/v1/archives/a/download')
   assert.ok(await download.evaluate((el) => el.hasAttribute('download')))
@@ -2062,7 +2068,8 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
     read_status: 'in_progress',
     pages: Array.from({ length: 10 }, (_, i) => ({ page_no: i + 1, width: 100, height: 200 })),
   }
-  const scanGate = Promise.withResolvers()
+  const scanGate = Promise.withResolvers(),
+    detailGate = Promise.withResolvers()
   let version = 7,
     inShelf = true
   await page.route('**/api/v1/**', async (route) => {
@@ -2108,17 +2115,23 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
         json = { removed: 1 }
         break
       case 'GET /archives/a':
-        json = a
-        break
-      case 'PATCH /archives/a':
-        writes.push(req.postDataJSON())
-        if (req.postDataJSON().title) a.title = req.postDataJSON().title
-        if (req.postDataJSON().add_labels) {
-          a.labels = [tagged]
-          a.is_untagged = false
+        if (calls.filter((call) => call === key).length === 1) {
+          await detailGate.promise
+          return route.fulfill({ status: 503, json: { code: 'unavailable' } })
         }
         json = a
         break
+      case 'PATCH /archives/a': {
+        const patch = req.postDataJSON()
+        writes.push(patch)
+        if (patch.title) a.title = patch.title
+        if (patch.description !== undefined) a.description = patch.description
+        if (patch.add_labels) a.labels = [tagged]
+        if (patch.remove_labels) a.labels = []
+        a.is_untagged = !a.labels.length
+        json = a
+        break
+      }
       case 'POST /archives/a/open':
         a.is_new = false
         json = {
@@ -2180,6 +2193,20 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   await page.route('**/reader-settings', archiveSettingsFixture())
   await page.goto(origin)
   await page.getByText('新书', { exact: true }).waitFor()
+  const card = page.getByRole('article')
+  const edit = card.locator('.card-tools').getByRole('button', { name: '编辑', exact: true })
+  const editor = card.getByRole('dialog', { name: zhCN['overview.edit'] })
+  const close = editor.getByRole('button', { name: '关闭' })
+  assert.ok(!calls.includes('GET /archives/a'))
+  await edit.click()
+  await editor.getByText(zhCN['common.loading']).waitFor()
+  detailGate.resolve()
+  await editor.getByRole('alert').getByRole('button', { name: '重试' }).click()
+  await editor.getByLabel('标题').fill('未保存')
+  await editor.getByLabel('简介').fill('草稿')
+  await assertHeaderClose(editor, close)
+  await close.click()
+  await editor.waitFor({ state: 'detached' })
   await page.getByRole('link', { name: '阅读《星图》' }).click()
   await page.getByAltText('第 2 页', { exact: true }).waitFor()
   await page.waitForLoadState('networkidle')
@@ -2215,23 +2242,38 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   assert.deepEqual(writes.at(-1), { add_labels: ['artist:alice'] })
   await page.keyboard.press('Escape')
   await page.getByRole('link', { name: zhCN['reader.library'], exact: true }).click()
-  const card = page.getByRole('article')
+  const cardTag = card.locator('.card-labels [title="artist:alice"]')
+  await cardTag.waitFor()
   const cardHeight = await card.evaluate((el) => el.offsetHeight)
-  const rename = card.getByRole('button', { name: '重命名「星图」' })
-  await rename.locator('svg').waitFor()
-  await rename.click()
-  const renameDialog = card.getByRole('dialog')
-  const close = renameDialog.getByRole('button', { name: '关闭' })
-  await assertHeaderClose(renameDialog, close)
-  await close.click()
-  await renameDialog.waitFor({ state: 'detached' })
-  await rename.click()
-  await renameDialog.getByLabel('标题').fill('新星图')
+  await edit.click()
+  assert.equal(await editor.getByLabel('标题').inputValue(), '星图')
+  assert.equal(await editor.getByLabel('简介').inputValue(), '')
+  await editor.getByLabel('标题').fill('新星图')
+  await editor.getByLabel('简介').fill('星图简介')
   assert.equal(await card.evaluate((el) => el.offsetHeight), cardHeight)
+  assert.ok(await editor.evaluate((el) => el.scrollWidth <= el.clientWidth))
   await checkResponsiveLayout(page)
-  await renameDialog.locator('button.primary').filter({ hasText: '保存' }).click()
-  await card.getByRole('link', { name: '新星图', exact: true }).waitFor()
-  assert.deepEqual(writes.at(-1), { title: '新星图' })
+  const tag = editor.getByRole('link', { name: 'artist:alice' })
+  await editor.getByRole('button', { name: '移除 artist:alice' }).click()
+  await tag.waitFor({ state: 'detached' })
+  await cardTag.waitFor({ state: 'detached' })
+  assert.deepEqual(writes.at(-1), { remove_labels: ['artist:alice'] })
+  await editor.getByLabel('添加标签').fill('artist:alice')
+  await editor.getByRole('button', { name: '添加', exact: true }).click()
+  await tag.waitFor()
+  await cardTag.waitFor()
+  assert.deepEqual(writes.at(-1), { add_labels: ['artist:alice'] })
+  await editor.getByRole('button', { name: '保存修改' }).click()
+  await card.locator('.book-title').filter({ hasText: '新星图' }).waitFor()
+  assert.deepEqual(writes.at(-1), { title: '新星图', description: '星图简介' })
+  await close.click()
+  await edit.click()
+  assert.equal(await editor.getByLabel('标题').inputValue(), '新星图')
+  assert.equal(await editor.getByLabel('简介').inputValue(), '星图简介')
+  await tag.click()
+  await editor.waitFor({ state: 'detached' })
+  await page.waitForURL((url) => url.searchParams.get('q') === 'artist:alice')
+  assert.equal(new URL(page.url()).searchParams.get('library_id'), 'lib')
   await openSettings(page)
   await page.getByRole('button', { name: '触发扫描' }).click()
   assert.ok(await page.getByRole('button', { name: zhCN['libraries.startScan'] }).isDisabled())
@@ -4550,7 +4592,29 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
         1,
         'only the title opens details',
       )
-      assert.equal(await row.locator('.card-tools button > svg').count(), 3)
+      const tools = row.locator('.card-tools')
+      const edit = btn('Edit', tools)
+      assert.equal(await edit.getAttribute('title'), 'Edit')
+      await assertSvgIcon(edit, 15)
+      const download = tools.getByRole('link', { name: 'Download original archive' })
+      await assertSvgIcon(download, 15)
+      assert.equal(await download.getAttribute('href'), '/media/v1/archives/0/download')
+      assert.equal(await download.getAttribute('download'), '')
+      const icons = await tools.locator('button > svg, a > svg').evaluateAll((els) =>
+        els.map((svg) => {
+          const { x, y, width, height } = svg.parentElement.getBoundingClientRect()
+          return { x, y, width, height }
+        }),
+      )
+      assert.equal(icons.length, 4)
+      const box = await row.boundingBox()
+      assert.ok(icons[0].x >= box.x && icons[3].x + icons[3].width <= box.x + box.width)
+      for (const [i, icon] of icons.entries()) {
+        assert.equal(icon.y, icons[0].y)
+        assert.equal(icon.height, icons[0].height)
+        assert.equal(icon.width, icons[0].width)
+        if (i) assert.ok(icon.x >= icons[i - 1].x + icons[i - 1].width)
+      }
       await assertNoHorizontalOverflow(page)
       if (width === 1280) {
         const check = row.locator('.work-check')
@@ -4732,6 +4796,7 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   for (const target of [
     first.locator('.card-labels .pill').first(),
     first.locator('.card-tools button').first(),
+    first.locator('.card-tools a[download]'),
     title(0),
     first.locator('.cover'),
   ]) {

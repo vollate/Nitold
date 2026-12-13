@@ -21,7 +21,7 @@ const initial = {
   row_version: 12,
 }
 
-test('reader starts with both bars visible and only the header offers fullscreen', async (t) => {
+test('reader starts with both bars visible, fullscreen in the header and download in the footer', async (t) => {
   const vite = await createServer({
     root: import.meta.dirname + '/..',
     configFile: false,
@@ -65,12 +65,13 @@ test('reader starts with both bars visible and only the header offers fullscreen
   assert.match(html, /data-bars-visible="true"/)
   assert.doesNotMatch(html, /data-immersive|chrome-toggle|\binert=/)
   const header = html.match(/<header.*?<\/header>/s)![0]
-  assert.equal(header.match(/icon-btn/g)?.length, 6)
-  assert.match(header, /href="\/media\/v1\/archives\/a\/download" download=""/)
+  assert.equal(header.match(/icon-btn/g)?.length, 5)
+  assert.doesNotMatch(header, /download/i)
   assert.match(header, /aria-keyshortcuts="Shift\+F" aria-pressed="false"/)
   assert.doesNotMatch(header, /aria-keyshortcuts="F"|system fullscreen/i) // No native API on the server.
   const footer = html.match(/<footer.*?<\/footer>/s)![0]
   assert.doesNotMatch(footer, /aria-keyshortcuts|fullscreen/i)
+  assert.match(footer, /href="\/media\/v1\/archives\/a\/download" download=""/)
   assert.match(footer, /class="reader-nav" dir="rtl"/)
   assert.match(footer, /type="range".*3 \/ 4/s)
 
