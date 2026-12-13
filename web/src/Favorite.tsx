@@ -7,13 +7,11 @@ export default function Favorite({
   id,
   value,
   update,
-  compact = false,
   iconOnly = false,
 }: {
   id: string
   value: boolean
   update?: (v: boolean) => void
-  compact?: boolean
   iconOnly?: boolean
 }) {
   const { t } = useI18n()
@@ -31,15 +29,15 @@ export default function Favorite({
     <div>
       <button
         type="button"
-        className={iconOnly ? 'icon-btn' : undefined}
+        className={iconOnly ? 'icon-btn' : 'btn-compact'}
         title={t('browser.favorite')}
         aria-label={t('browser.favorite')}
         aria-pressed={!!value}
         disabled={favorite.isPending}
         onClick={() => favorite.mutate()}
       >
-        {iconOnly ? <Heart filled={value} /> : value ? '♥' : '♡'}
-        {!compact && !iconOnly && ' ' + t('browser.favorite')}
+        <Heart filled={value} />
+        {!iconOnly && t('browser.favorite')}
       </button>
       {favorite.error && <ErrorBox error={favorite.error} />}
     </div>

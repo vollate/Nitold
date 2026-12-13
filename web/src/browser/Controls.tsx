@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '../i18n'
+import { ChevronLeft, ChevronRight } from '../ui/Icons'
 import {
   columnOptions,
   defaultPriority,
@@ -213,10 +214,19 @@ export function DisplayPanel({
   resize,
 }: DisplayProps & { limit: number; resize: (n: number) => void }) {
   const panel = useRef<HTMLDivElement>(null)
+  const [draftId, setDraftId] = useState(0)
   return (
-    <div ref={panel} popover="auto" id={panelId} className="display-panel panel">
+    <div
+      ref={panel}
+      popover="auto"
+      id={panelId}
+      className="display-panel panel"
+      onToggle={(e) => {
+        if (e.newState === 'closed') setDraftId((id) => id + 1)
+      }}
+    >
       <DisplayForm
-        key={JSON.stringify([settings, limit])}
+        key={JSON.stringify([settings, limit, draftId])}
         settings={{ ...settings, perPage: limit }}
         submit={(patch) => {
           if (patch.perPage !== undefined && patch.perPage !== limit) resize(patch.perPage)
@@ -253,7 +263,7 @@ export function Pager({
           disabled={page <= 1}
           onClick={() => go(page - 1)}
         >
-          ←
+          <ChevronLeft size={16} />
         </button>
         <span aria-current="page">
           {page} / {end}
@@ -264,14 +274,19 @@ export function Pager({
           disabled={page >= end}
           onClick={() => go(page + 1)}
         >
-          →
+          <ChevronRight size={16} />
         </button>
       </nav>
     )
   return (
     <nav className="pager pager-bottom" aria-label={t(`gallery.${position}`)}>
-      <button disabled={page <= 1} onClick={() => go(page - 1)}>
-        ← <span className="max-sm:sr-only">{t('common.previous')}</span>
+      <button
+        className="inline-flex items-center gap-1"
+        aria-label={t('common.previous')}
+        disabled={page <= 1}
+        onClick={() => go(page - 1)}
+      >
+        <ChevronLeft size={16} /> <span className="max-sm:sr-only">{t('common.previous')}</span>
       </button>
       {pageNumbers(page, end).map((n, i) =>
         n === '…' ? (
@@ -282,8 +297,13 @@ export function Pager({
           </button>
         ),
       )}
-      <button disabled={page >= end} onClick={() => go(page + 1)}>
-        <span className="max-sm:sr-only">{t('common.next')}</span> →
+      <button
+        className="inline-flex items-center gap-1"
+        aria-label={t('common.next')}
+        disabled={page >= end}
+        onClick={() => go(page + 1)}
+      >
+        <span className="max-sm:sr-only">{t('common.next')}</span> <ChevronRight size={16} />
       </button>
       <form
         onSubmit={(e) => {

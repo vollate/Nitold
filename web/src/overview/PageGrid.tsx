@@ -13,13 +13,24 @@ import type { CatalogQueue } from '../reader/nextArchive'
 
 type Props = { a: ArchiveDetail; update: (a: ArchiveDetail) => void } & (
   | { current: number; choose: (n: number) => void; back?: never; queue?: never }
-  | { current?: never; choose?: never; back: string; queue?: CatalogQueue | null }
+  | {
+      current?: never
+      choose?: never
+      back: string
+      queue?: CatalogQueue | null
+      slice: number
+      onSliceChange: (slice: number) => void
+    }
 )
 
-export default function PageGrid({ a, update, current, choose, back, queue }: Props) {
+export default function PageGrid(props: Props) {
+  const { a, update, current, choose, back, queue } = props
   const { t } = useI18n()
   const client = useQueryClient()
-  const [slice, setSlice] = useState(() => sliceFor(current ?? 1))
+  const [dialogSlice, setDialogSlice] = useState(() => sliceFor(current ?? 1))
+  const end = Math.max(1, sliceFor(a.page_count))
+  const slice = Math.min('slice' in props ? props.slice : dialogSlice, end)
+  const setSlice = 'onSliceChange' in props ? props.onSliceChange : setDialogSlice
   const [picking, setPicking] = useState(false)
   const changing = a.can_manage && picking
   const top = useRef<HTMLDivElement>(null)
@@ -36,7 +47,6 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
     window.addEventListener('keydown', cancel)
     return () => window.removeEventListener('keydown', cancel)
   }, [changing])
-  const end = sliceFor(a.page_count)
   function go(n: number) {
     setSlice(n)
     const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
@@ -86,12 +96,7 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
   return (
     <div ref={top} className="thumbnail-browser">
       {a.can_manage && (
-        <div className="actions">
-          {changing && (
-            <small role="status" className="max-w-fit flex-1">
-              {t('overview.pickCoverHint')}
-            </small>
-          )}
+        <div className="actions ps-0!">
           <button
             type="button"
             className="btn-compact"
@@ -103,6 +108,11 @@ export default function PageGrid({ a, update, current, choose, back, queue }: Pr
           >
             {t(changing ? 'common.cancel' : 'overview.changeCover')}
           </button>
+          {changing && (
+            <small role="status" className="max-w-fit flex-1">
+              {t('overview.pickCoverHint')}
+            </small>
+          )}
           {cover.isSuccess && <small role="status">{t('overview.coverSaved')}</small>}
         </div>
       )}

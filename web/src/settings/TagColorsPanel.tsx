@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTagStyle, type useBrowserPreferences } from '../browser/preferences'
 import {
   DEFAULT_TAG_COLORS,
@@ -7,6 +7,7 @@ import {
   normalizeTagColorKey,
 } from '../browser/tagColors'
 import { useI18n } from '../i18n'
+import { Refresh, X } from '../ui/Icons'
 
 export default function TagColorsPanel({
   settings,
@@ -14,6 +15,7 @@ export default function TagColorsPanel({
 }: ReturnType<typeof useBrowserPreferences>) {
   const { t } = useI18n()
   const tagStyle = useTagStyle()
+  const keyInput = useRef<HTMLInputElement>(null)
   const [input, setInput] = useState('')
   const [color, setColor] = useState(DEFAULT_TAG_COLORS.artist)
   const overrides = settings.tagColors
@@ -49,6 +51,7 @@ export default function TagColorsPanel({
         }}
       >
         <input
+          ref={keyInput}
           aria-label={t('settings.tagColors.key')}
           placeholder="language:chinese"
           maxLength={maxTagColorKeyBytes}
@@ -94,15 +97,22 @@ export default function TagColorsPanel({
                 onChange={(e) => update(name, e.target.value)}
               />
               <code>{value}</code>
-              <button
-                className="ghost"
-                title={action}
-                aria-label={action}
-                disabled={!changed}
-                onClick={() => update(name)}
-              >
-                {builtin ? '↺' : '×'}
-              </button>
+              {changed ? (
+                <button
+                  className="icon-btn ghost"
+                  title={action}
+                  aria-label={action}
+                  onClick={(e) => {
+                    if (builtin) e.currentTarget.parentElement?.querySelector('input')?.focus()
+                    else keyInput.current?.focus()
+                    update(name)
+                  }}
+                >
+                  {builtin ? <Refresh size={14} /> : <X size={14} />}
+                </button>
+              ) : (
+                <span className="icon-btn" aria-hidden />
+              )}
             </div>
           )
         })}

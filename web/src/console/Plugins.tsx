@@ -94,6 +94,7 @@ function RunCard({ run, name, enabled }: { run: PluginRun; name: string; enabled
       {run.apply_status === 'preview' && (
         <div className="actions">
           <button
+            className="primary"
             disabled={!enabled || decision.isPending}
             onClick={() => decision.mutate({ id: run.id, apply: true })}
           >
@@ -160,15 +161,16 @@ function DeleteDialog({ config, close }: { config: PluginConfig; close: () => vo
       <div className="plugin-form stack">
         <p>{t('plugin.deleteHint', { name: config.name })}</p>
         {action.error && <ErrorBox error={action.error} />}
-        <div className="actions">
+        <div className="actions dialog-actions">
+          <button className="ghost" disabled={action.isPending} onClick={close}>
+            {t('common.cancel')}
+          </button>
           <button
+            className="danger"
             disabled={action.isPending}
             onClick={() => action.mutate(() => admin.deletePluginConfig(config.id))}
           >
             {t('common.delete')}
-          </button>
-          <button disabled={action.isPending} onClick={close}>
-            {t('common.cancel')}
           </button>
         </div>
       </div>
@@ -321,9 +323,7 @@ function PluginRow({
         <div className="plugin-row-body stack">
           {builtinDiffers && <small>{t('plugin.resyncHint')}</small>}
           {manifest.description && (
-            <small className="plugin-description" title={manifest.description}>
-              {manifest.description}
-            </small>
+            <small className="plugin-description">{manifest.description}</small>
           )}
           {action.error && <ErrorBox error={action.error} />}
           {error != null && <ErrorBox error={error} />}
@@ -350,7 +350,7 @@ function PluginRow({
               remove={
                 current && (
                   <div>
-                    <button type="button" onClick={() => setDeleting(current)}>
+                    <button type="button" className="danger" onClick={() => setDeleting(current)}>
                       {t('plugin.deleteConfig')}
                     </button>
                   </div>

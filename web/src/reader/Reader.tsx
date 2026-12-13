@@ -119,6 +119,11 @@ function ReturnLink() {
   )
 }
 
+// Only the hidden width sample sizes the grid, not the page text or input.
+const readoutClass =
+  'page-readout grid grid-cols-1 items-center before:col-start-1 before:row-start-1'
+const readoutCell = 'col-start-1 row-start-1 [contain:inline-size]'
+
 type Panel = 'info' | 'overview' | 'settings' | null
 type ReaderProps = { id: string; userId: string; role: Role; preferences: ReaderPreferences }
 
@@ -335,7 +340,8 @@ export function Viewport({
     nav = useNavigate()
   const id = a.id,
     rid = initial.open.revision_id,
-    total = a.page_count
+    total = a.page_count,
+    widthSample = double ? `${total}–${total} / ${total}` : `${total} / ${total}`
   const [writer] = useState(() => {
     if (local)
       return {
@@ -423,7 +429,8 @@ export function Viewport({
   }, [writer])
   const pages = useMemo(() => spread(page, total, double, offset), [page, total, double, offset]),
     first = pages[0],
-    last = pages[pages.length - 1]
+    last = pages[pages.length - 1],
+    pageRange = scrubPage ?? (first === last ? first : `${first}–${last}`)
   const [catalog] = useState(() => ({
     currentId: id,
     libraryId: a.library_id,
@@ -497,15 +504,20 @@ export function Viewport({
         e.target.closest('.reader-settings-panel,[aria-controls="reader-settings"]')
       )
         return
+      // Keep the zones inert through pointerup and consume the dismissing click itself.
+      if (e.type === 'click' && e.target instanceof Element && e.target.closest('.canvas')) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
       // Release the header's focus lock before unmounting a focused setting.
       const active = document.activeElement
       if (active instanceof HTMLElement && active.closest('.reader-settings-panel')) active.blur()
       setDialog(null)
     }
-    document.addEventListener('pointerdown', outside)
+    document.addEventListener('click', outside, true)
     document.addEventListener('focusin', outside)
     return () => {
-      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('click', outside, true)
       document.removeEventListener('focusin', outside)
     }
   }, [settingsOpen])
@@ -565,11 +577,11 @@ export function Viewport({
           break
         case 'arrowleft':
         case 'a':
-          move(rtl)
+          move(navRtl)
           break
         case 'arrowright':
         case 'd':
-          move(!rtl)
+          move(!navRtl)
           break
         case ' ':
           if (!e.shiftKey && e.target instanceof HTMLElement && e.target.closest('button,a')) return
@@ -577,6 +589,7 @@ export function Viewport({
             move(!e.shiftKey)
           break
         case 'f':
+          if (!e.shiftKey && !display.nativeSupported) return
           if (!e.repeat) {
             if (e.shiftKey) void display.toggleWebFullscreen()
             else void display.toggleNativeFullscreen()
@@ -683,17 +696,18 @@ export function Viewport({
         >
           {web ? <ExitWebFullscreen /> : <WebFullscreen />}
         </button>
-        <button
-          className="icon-btn"
-          aria-label={nativeLabel}
-          title={display.nativeSupported ? `${nativeLabel} (F)` : t('reader.fullscreenUnsupported')}
-          aria-keyshortcuts="F"
-          aria-pressed={native}
-          disabled={!display.nativeSupported}
-          onClick={display.toggleNativeFullscreen}
-        >
-          {native ? <ExitNativeFullscreen /> : <NativeFullscreen />}
-        </button>
+        {display.nativeSupported && (
+          <button
+            className="icon-btn"
+            aria-label={nativeLabel}
+            title={`${nativeLabel} (F)`}
+            aria-keyshortcuts="F"
+            aria-pressed={native}
+            onClick={display.toggleNativeFullscreen}
+          >
+            {native ? <ExitNativeFullscreen /> : <NativeFullscreen />}
+          </button>
+        )}
         <button
           className="icon-btn"
           title={t('reader.overviewTitle')}
@@ -780,6 +794,7 @@ export function Viewport({
             pages={pages}
             manifest={a.pages}
             rtl={rtl}
+            settingsOpen={settingsOpen}
             fit={fit}
             preset={preset}
             preload={settings.preload_pages}
@@ -841,27 +856,33 @@ export function Viewport({
           />
           {jumpInput === null ? (
             <button
-              className="page-readout"
-              data-width-sample={double ? `${total}–${total} / ${total}` : `${total} / ${total}`}
+              className={readoutClass}
+              data-width-sample={widthSample}
               dir="ltr"
               title={t('reader.jump')}
               onClick={() => setJumpInput(String(page))}
             >
-              {scrubPage ?? first}
-              {scrubPage === null && last !== first ? '–' + last : ''} / {total}
+              <span className={`${readoutCell} truncate`}>{`${pageRange} / ${total}`}</span>
             </button>
           ) : (
             <form
+              className={`${readoutClass} page-jump-form border-x border-transparent`}
+              data-width-sample={widthSample}
+              style={{ width: 'auto', overflow: 'visible' }}
               dir="ltr"
               onSubmit={(e) => {
                 e.preventDefault()
-                turn(Number(jumpInput))
+                const n = Number(jumpInput)
+                if (/^\d+$/.test(jumpInput) && n >= 1 && n <= total) turn(n)
                 closeJump()
               }}
             >
               <input
                 ref={jumpField}
+                className={`${readoutCell} text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none`}
+                style={{ paddingInline: '0.2rem' }}
                 type="number"
+                inputMode="numeric"
                 aria-label={t('reader.jump')}
                 autoFocus
                 required
@@ -959,12 +980,13 @@ export function Viewport({
       )}
       {pendingPanel !== undefined && (
         <Dialog title={t('drawer.discardChanges')} close={() => setPendingPanel(undefined)}>
-          <div className="actions">
-            <button autoFocus onClick={() => setPendingPanel(undefined)}>
+          <div className="actions dialog-actions">
+            <button className="ghost" autoFocus onClick={() => setPendingPanel(undefined)}>
               {t('common.cancel')}
             </button>
             <button onClick={() => showPanel(pendingPanel)}>{t('drawer.keepDraft')}</button>
             <button
+              className="danger"
               onClick={() => {
                 setMetadata({})
                 showPanel(pendingPanel)

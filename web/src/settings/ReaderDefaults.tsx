@@ -7,6 +7,7 @@ import {
 } from '../reader/localProgress'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
+import { useConfirmation } from '../console/shared'
 import { useI18n } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
 import { ReaderFields } from '../reader/SettingsPanel'
@@ -51,7 +52,9 @@ function Editors({
   preferences: ReaderPreferences
 }) {
   const { t } = useI18n()
+  const { confirm, dialog } = useConfirmation()
   const count = useSyncExternalStore(subscribeLocalProgress, () => countLocalProgress(userId))
+  const clearLabel = t('reader.clearLocalProgress', { count })
   const [account, setAccount] = useState(initial)
   const [globalDraft, setGlobalDraft] = useState(initial)
   const [cookie, setCookie] = useState(readDeviceReaderSettings)
@@ -91,46 +94,58 @@ function Editors({
         </section>
         <section className="panel stack" aria-labelledby="device-heading">
           <h3 id="device-heading">{t('settings.reader.device')}</h3>
-          <p>{t(active ? 'reader.deviceActive' : 'settings.reader.inactive')}</p>
-          <ReaderFields
-            all
-            settings={device}
-            change={(patch) => {
-              setDeviceSaved(false)
-              setDevicePatch({ ...devicePatch, ...settingChange(device, patch) })
-            }}
-          />
-          <div className="actions">
-            <button
-              onClick={() => {
-                setCookie(writeDeviceReaderSettings(device))
-                setDevicePatch({})
-                setDeviceSaved(true)
-              }}
-            >
-              {t('reader.saveDevice')}
-            </button>
-            {active && (
-              <button
-                onClick={() => {
-                  clearDeviceReaderSettings()
-                  setCookie({})
-                  setDevicePatch({})
+          <details className="device-defaults-disclosure" open={active}>
+            <summary>{t(active ? 'reader.deviceActive' : 'settings.reader.inactive')}</summary>
+            <div className="stack mt-4">
+              <ReaderFields
+                all
+                settings={device}
+                change={(patch) => {
                   setDeviceSaved(false)
+                  setDevicePatch({ ...devicePatch, ...settingChange(device, patch) })
                 }}
-              >
-                {t('reader.clearDevice')}
-              </button>
-            )}
-          </div>
-          {deviceSaved && <small role="status">{t('reader.deviceSaved')}</small>}
+              />
+              <div className="actions">
+                <button
+                  onClick={() => {
+                    setCookie(writeDeviceReaderSettings(device))
+                    setDevicePatch({})
+                    setDeviceSaved(true)
+                  }}
+                >
+                  {t('reader.saveDevice')}
+                </button>
+                {active && (
+                  <button
+                    onClick={() => {
+                      clearDeviceReaderSettings()
+                      setCookie({})
+                      setDevicePatch({})
+                      setDeviceSaved(false)
+                    }}
+                  >
+                    {t('reader.clearDevice')}
+                  </button>
+                )}
+              </div>
+              {deviceSaved && <small role="status">{t('reader.deviceSaved')}</small>}
+            </div>
+          </details>
           <LocalProgressToggle userId={userId} />
           <small>{t('reader.localProgressHint')}</small>
           <div className="actions">
-            <button disabled={!count} onClick={() => clearLocalProgress(userId)}>
-              {t('reader.clearLocalProgress', { count })}
+            <button
+              className="danger"
+              disabled={!count}
+              onClick={async () => {
+                if (await confirm(clearLabel, t('reader.confirmClearLocalProgress', { count })))
+                  clearLocalProgress(userId)
+              }}
+            >
+              {clearLabel}
             </button>
           </div>
+          {dialog}
         </section>
       </div>
     </div>

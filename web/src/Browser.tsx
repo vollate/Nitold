@@ -12,6 +12,7 @@ import { api } from './api/client'
 import type { Archive, Role } from './api/types'
 import { useI18n } from './i18n'
 import { ErrorBox, Loading } from './ui'
+import { ArrowDown, ArrowUp } from './ui/Icons'
 import CategoriesSidebar, { CreateCategory, useCategories } from './CategoriesSidebar'
 import LabelSearch from './LabelSearch'
 import { filterTerms, toggleFilter } from './filters'
@@ -255,42 +256,30 @@ export default function Browser({
             <label className="sr-only" htmlFor="search">
               {t('search.label')}
             </label>
-            <div className="filter-row">
-              <div className="search-entry">
-                <LabelSearch
-                  q={q}
-                  libraryId={library_id}
-                  update={(s, r) => update('q', s, r)}
-                  submit={submitSearch}
-                />
-                {q && (
-                  <button
-                    aria-label={t('gallery.clearQuery')}
-                    onClick={() => {
-                      setText('')
-                      update('q', '')
-                    }}
-                  >
-                    ×
-                  </button>
-                )}
-                <button className="primary" onClick={submitSearch}>
-                  {t('gallery.search')}
-                </button>
-                <button
-                  className="help-trigger ghost"
-                  aria-label={t('gallery.help')}
-                  title={t('gallery.help')}
-                  popoverTarget="syntax-help"
-                >
-                  ?
-                </button>
-              </div>
-              {filters && (
-                <button className="ghost" onClick={clearFilters}>
-                  {t('browser.clear')}
-                </button>
-              )}
+            <div className="search-entry">
+              <LabelSearch
+                q={q}
+                libraryId={library_id}
+                update={(s, r) => update('q', s, r)}
+                submit={submitSearch}
+                clear={() => {
+                  setText('')
+                  update('q', '')
+                }}
+              />
+              <button className="primary" onClick={submitSearch}>
+                {t('gallery.search')}
+              </button>
+              <button
+                className="help-trigger ghost"
+                aria-label={t('gallery.help')}
+                title={t('gallery.help')}
+                popoverTarget="syntax-help"
+              >
+                ?
+              </button>
+            </div>
+            <div className="filter-row [&>.check]:min-h-10">
               <label className="check">
                 <input
                   type="checkbox"
@@ -315,15 +304,22 @@ export default function Browser({
                 />
                 {t('gallery.favoritesOnly')}
               </label>
-              {(q.trim() || flags.length > 0) && (
-                <button
-                  aria-label={t('gallery.saveSearch')}
-                  title={t('gallery.saveSearch')}
-                  onClick={() => setCreating(true)}
-                >
-                  {t('gallery.saveShort')}
-                </button>
-              )}
+              <button
+                className="ghost disabled:invisible"
+                disabled={!filters}
+                onClick={clearFilters}
+              >
+                {t('browser.clear')}
+              </button>
+              <button
+                className="disabled:invisible"
+                disabled={!q.trim() && !flags.length}
+                aria-label={t('gallery.saveSearch')}
+                title={t('gallery.saveSearch')}
+                onClick={() => setCreating(true)}
+              >
+                {t('gallery.saveShort')}
+              </button>
             </div>
             <div id="syntax-help" className="syntax-help display-panel panel" popover="auto">
               <h2>{t('gallery.help')}</h2>
@@ -384,7 +380,7 @@ export default function Browser({
                 disabled={categoryOnly}
                 onClick={() => update('order', order === 'desc' ? 'asc' : 'desc')}
               >
-                {order === 'desc' ? '↓' : '↑'}
+                {order === 'desc' ? <ArrowDown size={15} /> : <ArrowUp size={15} />}
               </button>
               <DisplayControls settings={settings} change={change}>
                 <button onClick={() => setSelecting(true)}>{t('gallery.multi')}</button>

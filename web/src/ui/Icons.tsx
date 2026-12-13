@@ -33,6 +33,7 @@ export const ArrowUp = icon(<path d="M12 20V4m-7 7 7-7 7 7" />)
 export const ArrowDown = icon(<path d="M12 4v16m-7-7 7 7 7-7" />)
 export const ChevronLeft = icon(<path d="m15 6-6 6 6 6" />)
 export const ChevronRight = icon(<path d="m9 6 6 6-6 6" />)
+export const ChevronDown = icon(<path d="m6 9 6 6 6-6" />)
 export const ChevronsLeft = icon(<path d="m18 6-6 6 6 6M11 6l-6 6 6 6" />)
 export const ChevronsRight = icon(<path d="m6 6 6 6-6 6m7-12 6 6-6 6" />)
 export const BookNext = icon(
@@ -81,6 +82,7 @@ export const Puzzle = icon(
 export const FolderPlus = icon(
   <path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM9 13h6m-3-3v6" />,
 )
+export const Plus = icon(<path d="M5 12h14M12 5v14" />)
 export const Pencil = icon(<path d="m3 21 1-5L16.5 3.5a2.83 2.83 0 0 1 4 4L8 20zM14 6l4 4" />)
 export const GripVertical = icon(
   <>

@@ -32,7 +32,7 @@ function MembershipPicker({
         popoverTarget={id}
         className={withIcon ? (compact ? 'icon-btn' : 'btn-compact') : undefined}
       >
-        {withIcon ? <FolderPlus size={15} /> : compact && '＋'}
+        {(compact || withIcon) && <FolderPlus size={15} />}
         {!compact && title}
       </button>
       <div

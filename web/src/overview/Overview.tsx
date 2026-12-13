@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import ArchiveEditor, { SourceLink, type MetadataDraft } from '../archive/ArchiveEditor'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -12,21 +12,28 @@ import { useI18n } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
 import { ArrowLeft, BookOpen, Download } from '../ui/Icons'
 import { RunPluginButton } from '../plugins/RunPlugin'
+import {
+  clampLocalPage,
+  isLocalProgressEnabled,
+  readLocalProgress,
+  subscribeLocalProgress,
+} from '../reader/localProgress'
 import { catalogQueue } from '../reader/nextArchive'
 import PageGrid from './PageGrid'
 import { catalogBack } from './pages'
 
-type Props = { role: User['role'] }
+type Props = { userId: string; role: User['role'] }
 
-export default function Overview({ role }: Props) {
+export default function Overview(props: Props) {
   const { archiveId = '' } = useParams()
-  return <ArchiveOverview key={archiveId} archiveId={archiveId} role={role} />
+  return <ArchiveOverview key={archiveId} archiveId={archiveId} {...props} />
 }
 
 const sections = ['overview.pages', 'overview.edit'] as const
-function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
+function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: string }) {
   const { state } = useLocation()
   const [tab, setTab] = useState<(typeof sections)[number]>('overview.pages'),
+    [slice, setSlice] = useState(1),
     [draft, setDraft] = useState<MetadataDraft>({})
   const back = catalogBack(state?.back),
     queue = catalogQueue(state?.queue)
@@ -40,6 +47,17 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
     readerState = { back, queue, from: '/archives/' + encodeURIComponent(archiveId) },
     catalogLibrary = new URLSearchParams(back.slice(1)).get('library_id'),
     update = (next: ArchiveDetail) => client.setQueryData(key, next)
+  // undefined uses cloud progress; null is an unread work in local mode.
+  const local = useSyncExternalStore(subscribeLocalProgress, () =>
+    isLocalProgressEnabled(userId) ? readLocalProgress(userId, archiveId) : undefined,
+  )
+  const progress =
+    local === undefined || !a
+      ? a
+      : {
+          read_status: local?.read_status ?? 'unread',
+          current_page: local ? clampLocalPage(local.current_page, a.page_count) : null,
+        }
   const groups = new Map<string, Label[]>()
   for (const l of a?.labels ?? []) {
     if (!isUserLabel(l)) continue
@@ -53,7 +71,7 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
       </Link>
       {detail.error ? (
         <ErrorBox error={detail.error} retry={detail.refetch} />
-      ) : !a ? (
+      ) : !a || !progress ? (
         <Loading />
       ) : (
         <>
@@ -77,7 +95,7 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
                       : a.format.toUpperCase()}
                   </span>
                   <span>{t('drawer.pages', { count: a.page_count })}</span>
-                  <span className="badge">{t(`overview.status.${a.read_status}`)}</span>
+                  <span className="badge">{t(`overview.status.${progress.read_status}`)}</span>
                 </div>
                 <small>
                   {t('browser.sort.created_at')} ·{' '}
@@ -91,10 +109,10 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
                   className="button primary btn-compact"
                   to={readPath}
                   state={readerState}
-                  aria-label={t(a.current_page ? 'overview.continue' : 'overview.read')}
+                  aria-label={t(progress.current_page ? 'overview.continue' : 'overview.read')}
                 >
                   <BookOpen />{' '}
-                  {t(a.current_page ? 'overview.continue.short' : 'overview.read.short')}
+                  {t(progress.current_page ? 'overview.continue.short' : 'overview.read.short')}
                 </Link>
                 <Favorite
                   iconOnly
@@ -163,7 +181,14 @@ function ArchiveOverview({ archiveId, role }: Props & { archiveId: string }) {
                 setDraft={setDraft}
               />
             ) : (
-              <PageGrid a={a} back={back} queue={queue} update={update} />
+              <PageGrid
+                a={a}
+                back={back}
+                queue={queue}
+                update={update}
+                slice={slice}
+                onSliceChange={setSlice}
+              />
             )}
           </section>
         </>

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useConfirmation } from '../console/shared'
 import { useI18n } from '../i18n'
-import { ErrorBox, Loading } from '../ui'
+import { ErrorBox, Loading, useDebounce } from '../ui'
 import { LibraryScope, useMaintenanceLibraries, type ScopeLibrary } from './Maintenance'
 
 const limit = 50
@@ -17,19 +17,25 @@ function MissingList({
 }) {
   const { t, locale } = useI18n()
   const client = useQueryClient()
-  const { confirm, dialog } = useConfirmation()
+  const { confirm, cancel, dialog } = useConfirmation()
   const [q, setQuery] = useState('')
+  const search = useDebounce(q, 240)
+  const debouncing = search !== q
   const [offset, setOffset] = useState(0)
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const scope = library?.id
   const list = useQuery({
-    queryKey: ['missing-archives', scope, q, offset],
-    queryFn: () => api.listMissingArchives({ library_id: scope, q, limit, offset }),
+    queryKey: ['missing-archives', scope, search, offset],
+    queryFn: () => api.listMissingArchives({ library_id: scope, q: search, limit, offset }),
+    enabled: !debouncing,
   })
-  const items = list.data?.items ?? []
-  const total = list.data?.total
+  // Disabled queries can still expose cached rows for the previous search.
+  const results = !debouncing && list.isSuccess ? list.data : undefined
+  const items = results?.items ?? []
+  const total = results?.total
   const selected = items.filter((item) => checked.has(item.id)).map((item) => item.id)
   function go(next: number) {
+    if (dialog) cancel()
     setOffset(next)
     setChecked(new Set())
   }
@@ -53,6 +59,7 @@ function MissingList({
   })
   const deleteLabel = t('missing.deleteSelected', { count: selected.length })
   async function remove(all: boolean) {
+    if (all ? !total : !selected.length) return
     const ok = await confirm(
       all ? t('missing.clear') : deleteLabel,
       all
@@ -83,7 +90,7 @@ function MissingList({
               }}
             />
           </label>
-          <button disabled={list.isFetching} onClick={() => list.refetch()}>
+          <button disabled={list.isFetching || debouncing} onClick={() => list.refetch()}>
             {t('common.refresh')}
           </button>
         </div>
@@ -104,41 +111,43 @@ function MissingList({
             {t('missing.clear')}
           </button>
         </div>
-        {list.error ? (
-          <ErrorBox error={list.error} retry={list.refetch} />
-        ) : list.isPending ? (
+        {debouncing || list.isPending ? (
           <Loading />
+        ) : list.error ? (
+          <ErrorBox error={list.error} retry={list.refetch} />
         ) : items.length ? (
           <ul className="missing-list">
             {items.map((item) => (
-              <li key={item.id} className="missing-row">
-                <input
-                  type="checkbox"
-                  aria-label={t('gallery.select', { title: item.title })}
-                  checked={checked.has(item.id)}
-                  onChange={(e) => {
-                    const next = new Set(checked)
-                    if (e.target.checked) next.add(item.id)
-                    else next.delete(item.id)
-                    setChecked(next)
-                  }}
-                />
-                <div>
-                  <strong>{item.title}</strong> <span className="badge">{item.library_name}</span>
-                  <small className="mono">{item.last_path}</small>
-                  <small>
-                    {t('missing.details', {
-                      pages: item.page_count,
-                      labels: item.label_count,
-                      date: new Date(item.updated_at).toLocaleDateString(locale),
-                    })}
-                  </small>
-                </div>
+              <li key={item.id}>
+                <label className="missing-row">
+                  <input
+                    type="checkbox"
+                    aria-label={t('gallery.select', { title: item.title })}
+                    checked={checked.has(item.id)}
+                    onChange={(e) => {
+                      const next = new Set(checked)
+                      if (e.target.checked) next.add(item.id)
+                      else next.delete(item.id)
+                      setChecked(next)
+                    }}
+                  />
+                  <span>
+                    <strong>{item.title}</strong> <span className="badge">{item.library_name}</span>
+                    <small className="mono">{item.last_path}</small>
+                    <small>
+                      {t('missing.details', {
+                        pages: item.page_count,
+                        labels: item.label_count,
+                        date: new Date(item.updated_at).toLocaleDateString(locale),
+                      })}
+                    </small>
+                  </span>
+                </label>
               </li>
             ))}
           </ul>
         ) : (
-          <p className="empty">{t(q ? 'missing.noMatches' : 'missing.empty')}</p>
+          <p className="empty">{t(search ? 'missing.noMatches' : 'missing.empty')}</p>
         )}
         {total !== undefined && total > limit && (
           <div className="actions">

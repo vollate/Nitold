@@ -289,6 +289,7 @@ export const zhCN: Record<MessageKey, string> = {
   'plugin.revoked': '撤销于 {{date}}',
   'plugin.rotate': '轮换密钥',
   'plugin.revoke': '撤销',
+  'plugin.confirmRevoke': '撤销已保存的凭据「{{name}}」？撤销后需重新输入才能使用。',
   'plugin.recent': '最近的插件运行',
   'plugin.noRuns': '暂无运行记录。',
   'plugin.preview': '预览',
@@ -340,8 +341,9 @@ export const zhCN: Record<MessageKey, string> = {
   'reader.mode.double.short': '双页',
   'reader.mode.webtoon.short': '条漫',
   'reader.coverAlone': '封面单列',
+  'reader.direction': '翻页方向',
   'reader.rtl': 'RTL · 从右至左',
-  'reader.ltr': 'LTR · 左至右',
+  'reader.ltr': 'LTR · 从左至右',
   'reader.fit': '页面缩放',
   'reader.fit.height': '适应高度',
   'reader.fit.width': '适应宽度',
@@ -359,6 +361,8 @@ export const zhCN: Record<MessageKey, string> = {
   'reader.localProgressHint':
     '在此浏览器中停用该账号的云端阅读进度同步，改为将阅读进度保存在本地。',
   'reader.clearLocalProgress': '清除本地阅读进度 ({{count}})',
+  'reader.confirmClearLocalProgress':
+    '将永久清除此账号在此浏览器中的 {{count}} 条阅读进度记录，不影响云端进度。',
   'reader.saving': '正在保存…',
   'reader.saved': '默认设置已同步',
   'reader.saveDefaults': '保存为全局默认值',

@@ -5,6 +5,7 @@ import { isUserLabel, labelTerm } from './browser/tagSearch'
 import { useI18n } from './i18n'
 import { editingTerm } from './filters'
 import { ErrorBox } from './ui'
+import { X } from './ui/Icons'
 
 type Result = {
   prefix: string
@@ -17,11 +18,13 @@ export default function LabelSearch({
   libraryId,
   update,
   submit,
+  clear,
   acceptLabel,
   id = 'search',
 }: {
   id?: string
   submit?: () => void
+  clear?: () => void
   acceptLabel?: (label: Label) => void
   q: string
   libraryId?: string
@@ -108,6 +111,7 @@ export default function LabelSearch({
         ref={input}
         id={id}
         type="search"
+        className={clear ? 'pe-10!' : undefined}
         value={q}
         placeholder={t(acceptLabel ? 'drawer.tagPlaceholder' : 'search.placeholder')}
         aria-autocomplete="list"
@@ -143,6 +147,22 @@ export default function LabelSearch({
           }
         }}
       />
+      {clear && q && (
+        <button
+          type="button"
+          className="search-clear ghost icon-btn absolute end-1 top-1/2 -translate-y-1/2 [--compact-size:28px]"
+          aria-label={t('gallery.clearQuery')}
+          title={t('gallery.clearQuery')}
+          onFocus={() => setOpen(false)}
+          onClick={() => {
+            input.current?.focus()
+            setOpen(false)
+            clear()
+          }}
+        >
+          <X size={14} />
+        </button>
+      )}
       {open && (
         <div className="suggest" id={listId} role="listbox" aria-label={t('search.visible')}>
           <strong>{t('search.visible')}</strong>

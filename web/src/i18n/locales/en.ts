@@ -293,6 +293,8 @@ export const en = {
   'plugin.revoked': 'Revoked {{date}}',
   'plugin.rotate': 'Rotate',
   'plugin.revoke': 'Revoke',
+  'plugin.confirmRevoke':
+    'Revoke the saved secret “{{name}}”? You’ll need to enter it again to use it.',
   'plugin.recent': 'Recent Runs',
   'plugin.noRuns': 'No runs yet.',
   'plugin.preview': 'Preview',
@@ -344,6 +346,7 @@ export const en = {
   'reader.mode.double.short': 'Double',
   'reader.mode.webtoon.short': 'Webtoon',
   'reader.coverAlone': 'Show cover separately',
+  'reader.direction': 'Reading direction',
   'reader.rtl': 'RTL · right to left',
   'reader.ltr': 'LTR · left to right',
   'reader.fit': 'Page scaling',
@@ -363,6 +366,8 @@ export const en = {
   'reader.localProgressHint':
     'Disable cloud reading progress sync for this account in this browser and store reading progress locally instead.',
   'reader.clearLocalProgress': 'Clear local progress ({{count}})',
+  'reader.confirmClearLocalProgress':
+    'Permanently clear this account’s reading progress in this browser (records: {{count}})? Cloud progress will not change.',
   'reader.saving': 'Saving…',
   'reader.saved': 'Defaults synced',
   'reader.saveDefaults': 'Save as global defaults',

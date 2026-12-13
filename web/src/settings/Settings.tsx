@@ -6,6 +6,7 @@ import { LocaleSwitcher, useI18n } from '../i18n'
 import { ThemeSwitcher } from '../theme'
 import { catalogBack } from '../overview/pages'
 import { Heading } from '../ui'
+import { ArrowLeft } from '../ui/Icons'
 import { ToastRegion } from '../console/shared'
 import { AdminLibraries, ManagerLibraries } from '../console/Libraries'
 import People from '../console/People'
@@ -98,8 +99,8 @@ export default function Settings({
   }
   return (
     <main className="shell settings-shell">
-      <Link className="text-link" to={catalogBack(state?.back)}>
-        ← {t('console.back')}
+      <Link className="text-link inline-flex items-center gap-1.5" to={catalogBack(state?.back)}>
+        <ArrowLeft size={15} /> {t('console.back')}
       </Link>
       <Heading title={t('settings.title')} kicker={t('settings.kicker')}>
         {t('settings.hint')}

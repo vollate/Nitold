@@ -229,7 +229,7 @@ function PrivateRoutes({ user }: { user: User }) {
           element={
             <>
               <Header user={user} />
-              <Overview role={user.role} />
+              <Overview userId={user.id} role={user.role} />
             </>
           }
         />

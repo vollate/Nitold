@@ -107,11 +107,11 @@ export function InstallDialog({ close }: { close: () => void }) {
           <SourceField name="plugin.json" value={manifest} change={setManifest} max={65536} />
           <SourceField name="index.js" value={source} change={setSource} max={2 << 20} />
           {action.error && <ErrorBox error={action.error} />}
-          <div className="actions">
-            <button className="primary">{t('plugin.install')}</button>
-            <button type="button" onClick={close}>
+          <div className="actions dialog-actions">
+            <button type="button" className="ghost" onClick={close}>
               {t('common.cancel')}
             </button>
+            <button className="primary">{t('plugin.install')}</button>
           </div>
         </fieldset>
       </form>

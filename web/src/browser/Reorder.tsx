@@ -94,6 +94,9 @@ export function Reorder({ id, close }: { id: string; close: () => void }) {
           {oversized && <p>{t('gallery.orderLimit')}</p>}
           {save.error && <ErrorBox error={save.error} />}
           <div className="actions dialog-actions">
+            <button type="button" className="ghost" disabled={save.isPending} onClick={close}>
+              {t('common.cancel')}
+            </button>
             <button
               type="button"
               className="primary"
@@ -101,9 +104,6 @@ export function Reorder({ id, close }: { id: string; close: () => void }) {
               onClick={() => save.mutate()}
             >
               {t('common.save')}
-            </button>
-            <button type="button" disabled={save.isPending} onClick={close}>
-              {t('common.cancel')}
             </button>
           </div>
         </div>

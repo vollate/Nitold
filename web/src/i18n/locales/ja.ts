@@ -292,6 +292,8 @@ export const ja: Record<MessageKey, string> = {
   'plugin.revoked': '失効：{{date}}',
   'plugin.rotate': '更新',
   'plugin.revoke': '失効させる',
+  'plugin.confirmRevoke':
+    '保存済みの認証情報「{{name}}」を失効させますか？再度使用するには再入力が必要です。',
   'plugin.recent': '最近の実行履歴',
   'plugin.noRuns': '実行履歴はありません。',
   'plugin.preview': 'プレビュー',
@@ -343,6 +345,7 @@ export const ja: Record<MessageKey, string> = {
   'reader.mode.double.short': '見開き',
   'reader.mode.webtoon.short': '縦読み',
   'reader.coverAlone': '表紙を単独で表示',
+  'reader.direction': 'ページ送りの方向',
   'reader.rtl': 'RTL・右から左',
   'reader.ltr': 'LTR・左から右',
   'reader.fit': '表示倍率',
@@ -362,6 +365,8 @@ export const ja: Record<MessageKey, string> = {
   'reader.localProgressHint':
     'このブラウザーでは、このアカウントの読書の進捗をクラウドと同期せず、ローカルに保存します。',
   'reader.clearLocalProgress': 'ローカルの進捗を消去 ({{count}})',
+  'reader.confirmClearLocalProgress':
+    'このブラウザーに保存されたこのアカウントの読書の進捗 {{count}} 件を完全に消去します。クラウドの進捗には影響しません。',
   'reader.saving': '保存中…',
   'reader.saved': '既定の設定を同期しました',
   'reader.saveDefaults': '全作品の既定値として保存',

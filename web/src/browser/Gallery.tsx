@@ -14,7 +14,6 @@ import { isUserLabel, labelTerm } from './tagSearch'
 
 import type { CatalogQueue } from '../reader/nextArchive'
 
-type CatalogState = { back: string; queue?: CatalogQueue }
 type Filter = (term: string) => void
 function TagPill({
   label,
@@ -48,21 +47,11 @@ function TagPill({
     </button>
   )
 }
-function Tools({ a, state }: { a: Archive; state: CatalogState }) {
-  const { t } = useI18n()
+function Tools({ a }: { a: Archive }) {
   const client = useQueryClient()
   return (
     <div className="actions card-tools">
-      <Link
-        className="button ghost"
-        aria-label={t('browser.overview')}
-        title={t('browser.overview')}
-        to={'/archives/' + encodeURIComponent(a.id)}
-        state={state}
-      >
-        ⊞
-      </Link>
-      <Favorite compact id={a.id} value={a.is_favorite} />
+      <Favorite iconOnly id={a.id} value={a.is_favorite} />
       {a.can_manage && (
         <Rename
           compact
@@ -322,7 +311,7 @@ export function Gallery({
               <span title={pages}>
                 {done} / {a.page_count}
               </span>
-              <Tools a={a} state={state} />
+              <Tools a={a} />
             </div>
             <CardLabels nameOnly visible={visible} rest={rest} filter={filter} terms={terms} />
           </div>
@@ -345,7 +334,7 @@ export function Gallery({
               <time title={t('browser.sort.created_at')} dateTime={a.created_at}>
                 {Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString(locale)}
               </time>
-              <Tools a={a} state={state} />
+              <Tools a={a} />
             </div>
             {compact && <CardLabels visible={visible} rest={rest} filter={filter} terms={terms} />}
             {extended && (

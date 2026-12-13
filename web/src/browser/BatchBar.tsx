@@ -49,16 +49,18 @@ function EditLabels({
       <fieldset className="stack" disabled={mutation.isPending}>
         <p>{t('gallery.manageable', { n: manageable.length, total: items.length })}</p>
         <label htmlFor="batch-tag">{t('drawer.addTag')}</label>
-        <LabelSearch
-          id="batch-tag"
-          q={text}
-          update={setText}
-          acceptLabel={(l) => add(l.normalized_key)}
-          submit={() => add(text)}
-        />
-        <button disabled={!text.trim() || added.length >= 50} onClick={() => add(text)}>
-          {t('common.add')}
-        </button>
+        <div className="inline-form">
+          <LabelSearch
+            id="batch-tag"
+            q={text}
+            update={setText}
+            acceptLabel={(l) => add(l.normalized_key)}
+            submit={() => add(text)}
+          />
+          <button disabled={!text.trim() || added.length >= 50} onClick={() => add(text)}>
+            {t('common.add')}
+          </button>
+        </div>
         <div className="pills">
           {added.map((v) => (
             <button
@@ -89,14 +91,17 @@ function EditLabels({
             {l.normalized_key}
           </label>
         ))}
-        <div className="actions">
+        <div className="actions dialog-actions">
+          <button className="ghost" onClick={close}>
+            {t('common.cancel')}
+          </button>
           <button
+            className="primary"
             disabled={invalid || (!all.length && !remove.length)}
             onClick={() => mutation.mutate()}
           >
             {t('common.save')}
           </button>
-          <button onClick={close}>{t('common.cancel')}</button>
         </div>
         {mutation.error && <ErrorBox error={mutation.error} />}
       </fieldset>

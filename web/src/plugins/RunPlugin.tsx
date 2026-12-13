@@ -358,7 +358,7 @@ function RunPluginDialog({
           )}
           {(start.error || decision.error) && <ErrorBox error={start.error || decision.error} />}
           {(canStart || canDecide) && (
-            <div className="actions">
+            <div className="actions dialog-actions">
               {canStart && (
                 <button type="submit" className="primary" disabled={!config}>
                   {t(batch ? 'plugin.startBatch' : failed ? 'common.retry' : 'plugin.dry')}
@@ -368,16 +368,17 @@ function RunPluginDialog({
                 <>
                   <button
                     type="button"
+                    className="ghost"
+                    onClick={() => decision.mutate({ id: preview.id, apply: false })}
+                  >
+                    {t('plugin.discard')}
+                  </button>
+                  <button
+                    type="button"
                     className="primary"
                     onClick={() => decision.mutate({ id: preview.id, apply: true })}
                   >
                     {t('plugin.apply')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => decision.mutate({ id: preview.id, apply: false })}
-                  >
-                    {t('plugin.discard')}
                   </button>
                 </>
               )}

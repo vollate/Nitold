@@ -116,13 +116,16 @@ export function ReaderFields({ settings, change, all = false }: FieldsProps & { 
         </button>
       )}
       {(all || mode !== 'webtoon') && (
-        <button
-          onClick={() => change({ direction: direction === 'rtl' ? 'ltr' : 'rtl' })}
-          title={all ? undefined : t(`reader.${direction}`)}
-          aria-label={all ? undefined : t(`reader.${direction}`)}
-        >
-          {all ? t(`reader.${direction}`) : direction.toUpperCase()}
-        </button>
+        <label>
+          {t('reader.direction')}
+          <button
+            type="button"
+            onClick={() => change({ direction: direction === 'rtl' ? 'ltr' : 'rtl' })}
+            aria-label={t(`reader.${direction}`)}
+          >
+            {t(`reader.${direction}`)}
+          </button>
+        </label>
       )}
       <label>
         {t('reader.fit')}

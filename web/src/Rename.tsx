@@ -55,12 +55,17 @@ export default function Rename({
         />
       </label>
       {rename.error && <ErrorBox error={rename.error} />}
-      <div className="actions">
+      <div className="actions dialog-actions">
+        <button
+          type="button"
+          className="ghost"
+          disabled={rename.isPending}
+          onClick={() => setDraft(null)}
+        >
+          {t('common.cancel')}
+        </button>
         <button className="primary" disabled={rename.isPending || !name || name === value}>
           {t('common.save')}
-        </button>
-        <button type="button" disabled={rename.isPending} onClick={() => setDraft(null)}>
-          {t('common.cancel')}
         </button>
       </div>
     </form>

@@ -49,6 +49,15 @@ test('compact reader controls retain full accessible names without shortening de
   )
   assert.match(defaults, />Two-page spread</)
   assert.match(defaults, />Fit width</)
+  for (const html of [panel, defaults]) {
+    assert.match(html, /<label>Reading direction<button[^>]*>RTL · right to left<\/button>/)
+  }
+  const fields = (mode: 'single' | 'webtoon') =>
+    renderToStaticMarkup(
+      h(I18nProvider, null, h(ReaderFields, { settings: { ...settings, mode, direction: 'ltr' } })),
+    )
+  assert.match(fields('single'), /aria-label="LTR · left to right">LTR · left to right</)
+  assert.doesNotMatch(fields('webtoon'), /Reading direction|LTR · left to right/)
 })
 
 test('device cookies round-trip valid overrides and use matching attributes for deletion', () => {

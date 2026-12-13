@@ -65,10 +65,10 @@ test('reader starts with both bars visible and only the header offers fullscreen
   assert.match(html, /data-bars-visible="true"/)
   assert.doesNotMatch(html, /data-immersive|chrome-toggle|\binert=/)
   const header = html.match(/<header.*?<\/header>/s)![0]
-  assert.equal(header.match(/icon-btn/g)?.length, 7)
+  assert.equal(header.match(/icon-btn/g)?.length, 6)
   assert.match(header, /href="\/media\/v1\/archives\/a\/download" download=""/)
   assert.match(header, /aria-keyshortcuts="Shift\+F" aria-pressed="false"/)
-  assert.match(header, /aria-keyshortcuts="F" aria-pressed="false"/)
+  assert.doesNotMatch(header, /aria-keyshortcuts="F"|system fullscreen/i) // No native API on the server.
   const footer = html.match(/<footer.*?<\/footer>/s)![0]
   assert.doesNotMatch(footer, /aria-keyshortcuts|fullscreen/i)
   assert.match(footer, /class="reader-nav" dir="rtl"/)

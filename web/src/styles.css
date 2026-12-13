@@ -282,6 +282,7 @@ article:not(.multi) .book-title:hover {
 .actions,
 .section-line,
 .chips,
+.filters,
 .filter-row,
 .reader-head,
 .reader-nav,
@@ -512,11 +513,22 @@ article:not(.multi) .book-title:hover {
     opacity: 0;
   }
 }
+.category-head button[aria-expanded] {
+  min-height: 32px;
+  padding-block: 0.3rem;
+}
+.category-head button[aria-expanded] > svg {
+  vertical-align: middle;
+}
+.category-head button:last-child,
 .category-row > :nth-child(2) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
   min-height: 30px;
-  padding-inline: 0.35rem;
+  padding: 0;
   color: var(--muted-foreground);
-  font-size: 0.85rem;
 }
 .catalog-results,
 .search-wrap {
@@ -527,6 +539,7 @@ article:not(.multi) .book-title:hover {
   padding-block: 0.65rem;
   border-bottom: 1px solid var(--border);
 }
+.filters,
 .filter-row {
   flex-wrap: wrap;
   gap: 0.45rem;
@@ -537,7 +550,7 @@ article:not(.multi) .book-title:hover {
 .search-entry {
   display: flex;
   align-items: center;
-  flex: 1 1 12rem;
+  flex: 1 1 20rem;
   min-width: 0;
   gap: 0.45rem;
 }
@@ -595,6 +608,7 @@ article:not(.multi) .book-title:hover {
 }
 .catalog-results {
   container-type: inline-size;
+  scroll-margin-top: calc(var(--mast-height) + 0.75rem);
 }
 @container (max-width: 65rem) {
   .segmented span {
@@ -632,6 +646,20 @@ article:not(.multi) .book-title:hover {
 .search-wrap {
   position: relative;
   flex: 1;
+}
+.search-entry .search-wrap input {
+  padding-inline-end: 2.5rem;
+}
+.search-wrap .search-clear {
+  --compact-size: 28px;
+  position: absolute;
+  inset-inline-end: 0.25rem;
+  top: 50%;
+  translate: 0 -50%;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted-foreground);
 }
 .syntax-help,
 .syntax-help code {
@@ -1001,21 +1029,16 @@ button.pill.tag[aria-pressed='true'] {
   align-items: center;
   font-size: 0.85rem;
 }
-.card-tools > div:last-child {
-  min-width: 0;
-}
-.card-tools > .button,
 .card-tools > button,
 .card-tools > div > button {
-  min-height: 0;
+  display: grid;
+  place-items: center;
+  width: 26px;
   height: 26px;
-  min-width: 1.55rem;
-  padding: 0 0.18rem;
+  min-height: 0;
+  padding: 0;
   border: 0;
   background: transparent;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .card-tools button[aria-pressed='true'] {
   color: var(--destructive);
@@ -1742,8 +1765,15 @@ fieldset.stack {
   padding-top: 0.75rem;
   border-top: 1px solid var(--border);
 }
-.category-form .actions .danger {
+.category-edit-actions {
+  flex-wrap: nowrap;
+}
+.category-edit-actions > .danger {
   margin-inline-end: auto;
+}
+.category-edit-actions button {
+  padding-inline: 0.35rem;
+  text-align: center;
 }
 .category-form .primary {
   background-color: var(--primary);
@@ -1838,11 +1868,6 @@ fieldset.stack {
 }
 .tag-colors button {
   flex: none;
-}
-.tag-color-rule button {
-  width: 36px;
-  padding: 0;
-  font-size: 1.25rem;
 }
 .maintenance-stats {
   display: grid;
@@ -2384,25 +2409,41 @@ fieldset.stack {
   min-width: 2rem;
   flex: 1;
 }
-.reader-nav form {
-  width: 4.5rem;
-  min-width: 0;
-}
+/* The readout button and jump form share a single, sample-sized grid cell. */
 .reader-nav .page-readout {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
   padding-inline: 0.45rem;
   font:
     600 0.9rem ui-monospace,
     monospace;
   font-variant-numeric: tabular-nums;
 }
-/* Reserve the widest page or spread without moving the slider as digits change. */
+.reader-nav .page-readout::before,
+.reader-nav .page-readout > * {
+  grid-area: 1 / 1;
+}
 .reader-nav .page-readout::before {
   content: attr(data-width-sample);
-  display: block;
-  height: 0;
   visibility: hidden;
+}
+.reader-nav .page-readout > * {
+  contain: inline-size;
+}
+.reader-nav .page-jump-form {
+  border-inline: 1px solid transparent;
+}
+.page-jump-form input[type='number'] {
+  appearance: textfield;
+  padding-inline: 0.2rem;
+  text-align: center;
+}
+.page-jump-form input::-webkit-inner-spin-button,
+.page-jump-form input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
 }
 .sync:empty {
   display: none;
@@ -2619,13 +2660,11 @@ fieldset.stack {
   .book-body {
     padding: 0.6rem;
   }
-  .search-entry {
-    flex-basis: 100%;
-  }
   .filter-row .check {
     padding-inline: 0.42rem;
     gap: 0.3rem;
   }
+  .filters,
   .filter-row {
     gap: 0.35rem;
   }
@@ -2641,8 +2680,9 @@ fieldset.stack {
   .book-meta .badge {
     padding-inline: 0.18rem;
   }
-  .book-meta .card-tools button {
-    min-width: 24px;
+  .book-meta .card-tools > button,
+  .book-meta .card-tools > div > button {
+    width: 24px;
   }
   .chips code {
     display: none;
@@ -2713,11 +2753,8 @@ fieldset.stack {
   .minimal .card-tools {
     gap: 0.1rem;
   }
-  .minimal .card-tools button {
-    min-width: 1.45rem;
-    padding-inline: 0.15rem;
-  }
-  .gallery-row .card-tools button {
+  .gallery-row .card-tools > button,
+  .gallery-row .card-tools > div > button {
     height: 30px;
   }
   .tag-group {
@@ -2749,7 +2786,8 @@ fieldset.stack {
   padding: 0;
 }
 .missing-row {
-  display: grid;
+  cursor: pointer;
+  font-weight: inherit;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   gap: 0.65rem;
@@ -2840,9 +2878,7 @@ fieldset.stack {
   border-top: 1px solid var(--border);
 }
 .plugin-description {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-line;
 }
 .plugin-primary-actions > :is([role='status'], [role='alert']) {
   flex-basis: 100%;
@@ -3070,7 +3106,6 @@ fieldset.stack {
   border-radius: var(--radius);
 }
 .thumbnail-browser > .actions:has(~ [data-picking-cover='true']) {
-  padding-inline-start: 0.65rem;
   background: var(--muted);
 }
 .thumbnail-browser > .actions > small {
@@ -3080,9 +3115,6 @@ fieldset.stack {
 }
 .thumbnail-browser > .actions > button {
   flex: none;
-}
-.thumbnail-browser > .actions > small + button {
-  margin-inline-start: auto;
 }
 .overview-pager {
   justify-content: flex-start;

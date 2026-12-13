@@ -52,6 +52,7 @@ export default function PagedStage({
   preset,
   preload,
   rtl,
+  settingsOpen,
   previous,
   next,
   move,
@@ -64,6 +65,7 @@ export default function PagedStage({
   preset: ReaderSettings['preset']
   preload: number
   rtl: boolean
+  settingsOpen: boolean
   previous: boolean
   next: boolean
   move: (forward: boolean) => void
@@ -139,7 +141,10 @@ export default function PagedStage({
         onTouchStart={(e) => {
           const s = e.currentTarget
           touch.current =
-            s.scrollWidth <= s.clientWidth && !s.scrollLeft && e.touches.length === 1
+            !settingsOpen &&
+            s.scrollWidth <= s.clientWidth &&
+            !s.scrollLeft &&
+            e.touches.length === 1
               ? { x: e.touches[0].clientX, y: e.touches[0].clientY }
               : null
         }}
@@ -161,7 +166,13 @@ export default function PagedStage({
           if (performance.now() - lastSwipe.current < 350) e.stopPropagation()
         }}
         onWheel={(e) => {
-          if (fit !== 'height' || e.ctrlKey || !e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY))
+          if (
+            settingsOpen ||
+            fit !== 'height' ||
+            e.ctrlKey ||
+            !e.deltaY ||
+            Math.abs(e.deltaX) > Math.abs(e.deltaY)
+          )
             return
           if (performance.now() - lastWheel.current >= 180) {
             lastWheel.current = performance.now()
@@ -169,7 +180,7 @@ export default function PagedStage({
           }
         }}
       >
-        <div className="page-zones">
+        <div className="page-zones" inert={settingsOpen}>
           {(['left', 'right'] as const).map((side) => {
             const forward = (side === 'left') === rtl
             return (

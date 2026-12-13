@@ -4,6 +4,7 @@ import { api } from './api/client'
 import type { CategoryDTO, CategoryInput, Role, Visibility } from './api/types'
 import { useI18n } from './i18n'
 import { Dialog, ErrorBox, Loading, useRequiredFieldMessages } from './ui'
+import { ChevronDown, ChevronRight, Pencil, Plus } from './ui/Icons'
 
 const groups = ['personal', 'shared', 'global'] as const
 export function useCategories(libraryId?: string, enabled = true) {
@@ -123,6 +124,7 @@ function EditCategory({
   const [query, setQuery] = useState(c.query_text || '')
   const [enabled, setEnabled] = useState(c.enabled)
   const [confirming, setConfirming] = useState(false)
+  const cancel = useRef<HTMLButtonElement>(null)
   const update = useMutation({
     mutationFn: () =>
       api.updateCategory(c.id, {
@@ -180,16 +182,20 @@ function EditCategory({
         </label>
         {update.error && <ErrorBox error={update.error} />}
         {remove.error && <ErrorBox error={remove.error} />}
-        <div className="actions">
+        <div className="actions category-edit-actions">
           <button
             type="button"
             className="danger ghost"
-            disabled={busy}
-            onClick={() => (confirming ? remove.mutate() : setConfirming(true))}
+            disabled={busy || confirming}
+            onClick={() => {
+              setConfirming(true)
+              cancel.current?.focus()
+            }}
           >
-            {t(confirming ? 'common.confirmDelete' : 'common.delete')}
+            {t('common.delete')}
           </button>
           <button
+            ref={cancel}
             type="button"
             className="ghost"
             disabled={busy}
@@ -197,14 +203,24 @@ function EditCategory({
           >
             {t('common.cancel')}
           </button>
-          {!confirming && (
+          <div className="grid min-w-0 *:col-start-1 *:row-start-1">
             <button
-              className="primary"
-              disabled={busy || !name.trim() || (c.kind === 'dynamic' && !query.trim())}
+              className={confirming ? 'primary invisible' : 'primary'}
+              disabled={
+                busy || confirming || !name.trim() || (c.kind === 'dynamic' && !query.trim())
+              }
             >
               {t('common.save')}
             </button>
-          )}
+            <button
+              type="button"
+              className={confirming ? 'danger' : 'danger invisible'}
+              disabled={busy || !confirming}
+              onClick={() => remove.mutate()}
+            >
+              {t('common.confirmDelete')}
+            </button>
+          </div>
         </div>
       </form>
     </Dialog>
@@ -255,19 +271,20 @@ export default function CategoriesSidebar({
       <div className="category-head">
         <button
           ref={toggle}
+          className="[&>svg]:inline-block"
           aria-controls={panelId}
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
           {activeName ? t('categories.filtered', { name: activeName }) : t('categories.title')}{' '}
-          {open ? '▾' : '▸'}
+          {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
         </button>
         <button
           aria-label={t('categories.new')}
           title={t('categories.new')}
           onClick={() => setCreating(true)}
         >
-          ＋
+          <Plus size={15} />
         </button>
       </div>
       <div className="category-fold" id={panelId} inert={!open}>
@@ -311,7 +328,7 @@ export default function CategoriesSidebar({
                               aria-label={t('categories.edit', { name: c.name })}
                               onClick={() => setEditing(c)}
                             >
-                              ✎
+                              <Pencil size={14} />
                             </button>
                           )}
                         </div>

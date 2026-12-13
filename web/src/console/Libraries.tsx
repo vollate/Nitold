@@ -24,7 +24,8 @@ function ScanTools({ id }: { id: string }) {
   const { t } = useI18n()
   const [report, setReport] = useState<Scan>(),
     [job, setJob] = useState<JobDTO>(),
-    { busy, run, feedback } = useActions()
+    [pending, setPending] = useState<'background' | 'sync'>(),
+    { run, feedback } = useActions()
   const jobs = useQuery({
     queryKey: ['jobs', 'library', id],
     queryFn: () => api.listJobs({ library_id: id, limit: 5 }),
@@ -34,31 +35,33 @@ function ScanTools({ id }: { id: string }) {
   useEffect(() => {
     if (active) setJob((previous) => (previous?.id === active.id ? previous : active))
   }, [active])
-  const scanDisabled = busy || jobs.isPending || !!(job && !terminal(job))
+  const scanDisabled = !!pending || jobs.isPending || !!(job && !terminal(job))
+  async function scan(mode: 'background' | 'sync') {
+    setPending(mode)
+    if (mode === 'background') {
+      await run(async () => {
+        setJob((await api.startScanJob(id)).job)
+        setReport(undefined)
+      }, 'libraries.scanSubmitted')
+    } else {
+      await run(async () => setReport(await api.scan(id)), 'libraries.scanComplete')
+    }
+    setPending(undefined)
+  }
   return (
     <div className="scan">
       <div className="actions">
-        <button
-          className="primary"
-          disabled={scanDisabled}
-          onClick={() =>
-            run(async () => {
-              setJob((await api.startScanJob(id)).job)
-              setReport(undefined)
-            }, 'libraries.scanSubmitted')
-          }
-        >
-          {t('libraries.startScan')}
+        <button className="primary" disabled={scanDisabled} onClick={() => scan('background')}>
+          {t(pending === 'background' ? 'libraries.scanning' : 'libraries.startScan')}
         </button>
-        <Link className="button" to={'/?' + new URLSearchParams({ library_id: id, q: 'untag' })}>
+        <Link
+          className="button"
+          to={'/?' + new URLSearchParams({ library_id: id, untaggedonly: '1' })}
+        >
           {t('libraries.organize')} →
         </Link>
-        <button
-          className="ghost"
-          disabled={scanDisabled}
-          onClick={() => run(async () => setReport(await api.scan(id)), 'libraries.scanComplete')}
-        >
-          {t(busy ? 'libraries.scanning' : 'libraries.scanNow')}
+        <button className="ghost" disabled={scanDisabled} onClick={() => scan('sync')}>
+          {t(pending === 'sync' ? 'libraries.scanning' : 'libraries.scanNow')}
         </button>
       </div>
       {feedback}
@@ -361,11 +364,11 @@ export function AdminLibraries() {
             <fieldset disabled={busy} className="stack">
               <LibraryFields />
               <ToastRegion>{feedback}</ToastRegion>
-              <div className="actions">
-                <button className="primary">{t('libraries.create')}</button>
-                <button type="button" onClick={() => setCreating(false)}>
+              <div className="actions dialog-actions">
+                <button type="button" className="ghost" onClick={() => setCreating(false)}>
                   {t('common.cancel')}
                 </button>
+                <button className="primary">{t('libraries.create')}</button>
               </div>
             </fieldset>
           </form>

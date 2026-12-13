@@ -26,7 +26,11 @@ export function useReaderDisplay({
 }) {
   const [web, setWeb] = useState(false)
   const [native, setNative] = useState(false)
-  const [nativeSupported, setNativeSupported] = useState(false)
+  const nativeSupported =
+    typeof document !== 'undefined' &&
+    document.fullscreenEnabled !== false &&
+    typeof document.documentElement.requestFullscreen === 'function' &&
+    typeof document.exitFullscreen === 'function'
   const [atEdge, setAtEdge] = useState(false)
   const [hovering, setHovering] = useState(false)
   const [focused, setFocused] = useState(false)
@@ -61,11 +65,6 @@ export function useReaderDisplay({
   useEffect(() => {
     const reader = readerRef.current
     if (!reader) return
-    setNativeSupported(
-      document.fullscreenEnabled !== false &&
-        typeof reader.requestFullscreen === 'function' &&
-        typeof document.exitFullscreen === 'function',
-    )
     function sync() {
       const active = document.fullscreenElement === reader
       setNative(active)
@@ -118,7 +117,7 @@ export function useReaderDisplay({
 
   async function toggleNativeFullscreen() {
     const reader = readerRef.current
-    if (!reader || !nativeSupported) return onError('reader.fullscreenUnsupported')
+    if (!reader || !nativeSupported) return
     try {
       if (document.fullscreenElement === reader) await document.exitFullscreen()
       else {

@@ -44,16 +44,18 @@ export function useConfirmation() {
     pending?.resolve(yes)
     setPending(undefined)
   }
+  const cancel = () => finish(false)
   return {
     confirm,
+    cancel,
     dialog: pending && (
-      <Dialog title={pending.title} close={() => finish(false)}>
+      <Dialog title={pending.title} close={cancel}>
         <p>{pending.detail}</p>
-        <div className="actions">
-          <button autoFocus onClick={() => finish(false)}>
+        <div className="actions dialog-actions">
+          <button type="button" className="ghost" autoFocus onClick={cancel}>
             {t('common.cancel')}
           </button>
-          <button className="danger" onClick={() => finish(true)}>
+          <button type="button" className="danger" onClick={() => finish(true)}>
             {t('common.confirm')}
           </button>
         </div>

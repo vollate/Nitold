@@ -5,6 +5,7 @@ import type { PluginSecretMeta } from '../api/types'
 import { useI18n } from '../i18n'
 import { ErrorBox } from '../ui'
 import { cookieDraft, secretFieldSpec } from './pluginSchema'
+import { useConfirmation } from './shared'
 
 // Consume every password before validating any of them or starting a request.
 // Inputs are uncontrolled. Only the current submit handler receives these values.
@@ -32,6 +33,7 @@ export function takeSecrets(form: HTMLFormElement, properties: Record<string, un
 function SecretStatus({ id, meta }: { id: string; meta: PluginSecretMeta }) {
   const { t, locale } = useI18n(),
     client = useQueryClient()
+  const { confirm, dialog } = useConfirmation()
   const revoke = useMutation({
     mutationFn: () => admin.deletePluginSecret(id, meta.secret_name),
     onSuccess: () => client.invalidateQueries({ queryKey: ['plugin-secrets', id] }),
@@ -44,11 +46,25 @@ function SecretStatus({ id, meta }: { id: string; meta: PluginSecretMeta }) {
           : t('plugin.savedSecret', { version: meta.row_version })}
       </span>
       {!meta.revoked_at && (
-        <button type="button" disabled={revoke.isPending} onClick={() => revoke.mutate()}>
+        <button
+          type="button"
+          className="danger"
+          disabled={revoke.isPending}
+          onClick={async () => {
+            if (
+              await confirm(
+                t('plugin.revoke'),
+                t('plugin.confirmRevoke', { name: meta.secret_name }),
+              )
+            )
+              revoke.mutate()
+          }}
+        >
           {t('plugin.revoke')}
         </button>
       )}
       {revoke.error && <ErrorBox error={revoke.error} />}
+      {dialog}
     </div>
   )
 }
