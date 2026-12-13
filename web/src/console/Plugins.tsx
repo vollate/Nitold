@@ -12,7 +12,7 @@ import type {
 } from '../api/types'
 import { useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading } from '../ui'
-import { PatchPreview, useRunDecision } from '../plugins/RunPlugin'
+import { PatchPreview, PluginLogs, useRunDecision } from '../plugins/RunPlugin'
 import { Capabilities, InstallDialog, usePluginWrite } from './PluginForms'
 import { accessLevel } from './pluginSchema'
 import { PluginSettings } from './PluginSettings'
@@ -64,6 +64,7 @@ function LoginTest({ id, enabled }: { id: string; enabled: boolean }) {
           {t(test.data.ok ? 'plugin.loginSuccess' : 'plugin.loginFailure')} {test.data.message}
         </p>
       )}
+      <PluginLogs logs={test.data?.logs} />
       {test.error && <ErrorBox error={test.error} />}
     </>
   )
@@ -91,6 +92,7 @@ function RunCard({ run, name, enabled }: { run: PluginRun; name: string; enabled
       </small>
       {run.patch_diff && <PatchPreview diff={run.patch_diff} />}
       {run.error_code && <ErrorBox error={{ code: run.error_code }} />}
+      <PluginLogs logs={run.logs} />
       {run.apply_status === 'preview' && (
         <div className="actions">
           <button

@@ -21,6 +21,11 @@ import (
 	"nitold/internal/storage/pg"
 )
 
+const pluginRunDTO = `to_jsonb(r) || jsonb_build_object('logs', coalesce((
+ select jsonb_agg(e.payload->'log' order by e.seq) from qi.job_events e
+ where e.job_id=r.job_id and e.event_type='plugin.log' and e.payload->>'run_id'=r.id::text
+), '[]'::jsonb))`
+
 type RunInput struct {
 	ConfigID  uuid.UUID      `json:"config_id"`
 	ArchiveID uuid.UUID      `json:"archive_id"`
@@ -183,6 +188,18 @@ func (s *Service) run(ctx context.Context, actor uuid.UUID, in RunInput, batch u
 	if e != nil {
 		return nil, e
 	}
+	b := s.invocationBroker(&v, in.ConfigID, func(ctx context.Context, fn func(pgx.Tx) error) error {
+		current, e := s.policy(ctx, actor)
+		if e != nil {
+			return e
+		}
+		return pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
+			if e := v.authorize(ctx, tx, current, in.ConfigID); e != nil {
+				return e
+			}
+			return fn(tx)
+		})
+	})
 	defer func() {
 		if e == nil {
 			return
@@ -195,13 +212,16 @@ func (s *Service) run(ctx context.Context, actor uuid.UUID, in RunInput, batch u
 		}
 		cleanup := pg.WithUserTx(op, s.pool, actor, func(tx pgx.Tx) error {
 			var cancelled bool
-			if err := tx.QueryRow(op, `select cancel_requested from qi.jobs where id=$1 for share`, v.job).Scan(&cancelled); err != nil {
+			if err := tx.QueryRow(op, `select cancel_requested from qi.jobs where id=$1 for no key update`, v.job).Scan(&cancelled); err != nil {
 				return err
 			}
 			if cancelled {
 				status = "cancelled"
 			}
 			if _, err := tx.Exec(op, `update qi.plugin_runs set status=$2,finished_at=now(),error_code='execution_failed' where id=$1 and status='running'`, v.run, status); err != nil {
+				return err
+			}
+			if err := recordLogs(op, tx, v.job, v.run, b.logs); err != nil {
 				return err
 			}
 			if batch == uuid.Nil {
@@ -219,18 +239,6 @@ func (s *Service) run(ctx context.Context, actor uuid.UUID, in RunInput, batch u
 		in.Input = map[string]any{}
 	}
 	invoke := Invocation{Source: s.devSource(v.raw, v.source), Context: map[string]any{"invocationId": v.run, "type": v.manifest.Types[0], "config": v.config, "input": in.Input, "dryRun": dry}, TimeoutMs: v.manifest.Execution.TimeoutMs}
-	b := s.invocationBroker(&v, in.ConfigID, func(ctx context.Context, fn func(pgx.Tx) error) error {
-		current, e := s.policy(ctx, actor)
-		if e != nil {
-			return e
-		}
-		return pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
-			if e := v.authorize(ctx, tx, current, in.ConfigID); e != nil {
-				return e
-			}
-			return fn(tx)
-		})
-	})
 	patch, e := s.runner.Run(ctx, invoke, func(ctx context.Context, method string, raw Document) (any, error) {
 		if method == "http.fetch" || method == "log" {
 			return b.handle(ctx, method, raw)
@@ -282,7 +290,7 @@ func (s *Service) run(ctx context.Context, actor uuid.UUID, in RunInput, batch u
 		if err := recordLogs(ctx, tx, v.job, v.run, b.logs); err != nil {
 			return err
 		}
-		e := tx.QueryRow(ctx, `update qi.plugin_runs r set status='succeeded',finished_at=now(),apply_status='preview',patch_diff=$2,dry_run=true where id=$1 and status='running' returning to_jsonb(r)`, v.run, diff).Scan(&out)
+		e := tx.QueryRow(ctx, `update qi.plugin_runs r set status='succeeded',finished_at=now(),apply_status='preview',patch_diff=$2,dry_run=true where id=$1 and status='running' returning `+pluginRunDTO, v.run, diff).Scan(&out)
 		if e != nil {
 			return e
 		}
@@ -401,7 +409,7 @@ func (s *Service) decide(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, id
 	}
 	if !apply {
 		f := authz.BuildArchiveSQL(*p, nil, true, 3)
-		e = tx.QueryRow(ctx, `update qi.plugin_runs r set apply_status='rejected' from qi.archives a where r.id=$1 and r.apply_status='preview' and a.id=$2 and `+f.SQL+` returning to_jsonb(r)`, append([]any{id, in.ArchiveID}, f.Args...)...).Scan(&out)
+		e = tx.QueryRow(ctx, `update qi.plugin_runs r set apply_status='rejected' from qi.archives a where r.id=$1 and r.apply_status='preview' and a.id=$2 and `+f.SQL+` returning `+pluginRunDTO, append([]any{id, in.ArchiveID}, f.Args...)...).Scan(&out)
 		return
 	}
 	v, e := s.snapshot(ctx, tx, p, in, true)
@@ -424,7 +432,7 @@ func (s *Service) decide(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, id
 		return nil, e
 	}
 	key := sha256.Sum256(append([]byte("plugin.apply:"), id[:]...))
-	e = tx.QueryRow(ctx, `update qi.plugin_runs r set dry_run=false,apply_status='applied',applied_at=now(),applied_by=$2,audit_event_id=$3,apply_idempotency_key=$4 where id=$1 returning to_jsonb(r)`, id, p.UserID, audit, key[:]).Scan(&out)
+	e = tx.QueryRow(ctx, `update qi.plugin_runs r set dry_run=false,apply_status='applied',applied_at=now(),applied_by=$2,audit_event_id=$3,apply_idempotency_key=$4 where id=$1 returning `+pluginRunDTO, id, p.UserID, audit, key[:]).Scan(&out)
 	return
 }
 func (s *Service) decision(ctx context.Context, actor, id uuid.UUID, apply bool) (out Document, e error) {
@@ -469,7 +477,7 @@ func (s *Service) ListRuns(ctx context.Context, actor uuid.UUID, q RunFilter) (o
 		f.SQL = "true"
 	}
 	e = pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
-		out, e = getList(ctx, tx, `select to_jsonb(r) from qi.plugin_runs r join qi.archives a on a.id=r.archive_id where ($1::uuid is null or r.archive_id=$1) and ($2::uuid is null or r.config_id=$2) and `+f.SQL+` order by started_at desc,r.id limit $3`, append([]any{q.ArchiveID, q.ConfigID, q.Limit}, f.Args...)...)
+		out, e = getList(ctx, tx, `select `+pluginRunDTO+` from qi.plugin_runs r join qi.archives a on a.id=r.archive_id where ($1::uuid is null or r.archive_id=$1) and ($2::uuid is null or r.config_id=$2) and `+f.SQL+` order by started_at desc,r.id limit $3`, append([]any{q.ArchiveID, q.ConfigID, q.Limit}, f.Args...)...)
 		return e
 	})
 	return

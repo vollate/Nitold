@@ -119,11 +119,6 @@ function ReturnLink() {
   )
 }
 
-// Only the hidden width sample sizes the grid, not the page text or input.
-const readoutClass =
-  'page-readout grid grid-cols-1 items-center before:col-start-1 before:row-start-1'
-const readoutCell = 'col-start-1 row-start-1 [contain:inline-size]'
-
 type Panel = 'info' | 'overview' | 'settings' | null
 type ReaderProps = { id: string; userId: string; role: Role; preferences: ReaderPreferences }
 
@@ -340,8 +335,7 @@ export function Viewport({
     nav = useNavigate()
   const id = a.id,
     rid = initial.open.revision_id,
-    total = a.page_count,
-    widthSample = double ? `${total}–${total} / ${total}` : `${total} / ${total}`
+    total = a.page_count
   const [writer] = useState(() => {
     if (local)
       return {
@@ -797,6 +791,7 @@ export function Viewport({
       </div>
       <footer
         className="reader-foot"
+        dir="ltr"
         inert={!display.barsVisible || dialog === 'info'}
         {...display.barHoverHandlers}
       >
@@ -847,19 +842,16 @@ export function Viewport({
           />
           {jumpInput === null ? (
             <button
-              className={readoutClass}
-              data-width-sample={widthSample}
+              className="page-readout"
               dir="ltr"
               title={t('reader.jump')}
               onClick={() => setJumpInput(String(page))}
             >
-              <span className={`${readoutCell} truncate`}>{`${pageRange} / ${total}`}</span>
+              <span className="truncate">{`${pageRange} / ${total}`}</span>
             </button>
           ) : (
             <form
-              className={`${readoutClass} page-jump-form border-x border-transparent`}
-              data-width-sample={widthSample}
-              style={{ width: 'auto', overflow: 'visible' }}
+              className="page-readout page-jump-form"
               dir="ltr"
               onSubmit={(e) => {
                 e.preventDefault()
@@ -870,8 +862,6 @@ export function Viewport({
             >
               <input
                 ref={jumpField}
-                className={`${readoutCell} text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none`}
-                style={{ paddingInline: '0.2rem' }}
                 type="number"
                 inputMode="numeric"
                 aria-label={t('reader.jump')}
@@ -913,7 +903,7 @@ export function Viewport({
           </button>
         </div>
         <a
-          className="button icon-btn"
+          className="button icon-btn reader-download"
           href={media.download(a.id)}
           download
           title={t('drawer.download')}

@@ -536,9 +536,9 @@ var legacyBuiltinInputs = sync.OnceValues(func() (map[string]map[string]any, err
 		}
 		schemas[hex.EncodeToString(sum)] = b.Parsed.InputSchema
 		if b.Name == "neo-ehentai" {
-			// Original pre-inputSchema package (before uploader decoding).
-			// A source change must not hide its URL input before admin resync.
+			// Keep URL input for pre-schema packages before and after uploader decoding.
 			schemas["bef95a16da26a45ae2468316c8a88beca1412a35985a64e99b586d88dd69b4a5"] = b.Parsed.InputSchema
+			schemas["a4dc6535e90c222d79284f452fa828796ee32300bd5efcc45ebe159890adb7d5"] = b.Parsed.InputSchema
 		}
 	}
 	return schemas, nil

@@ -6,6 +6,7 @@ import { api } from '../api/client'
 import type {
   Archive,
   PluginDiff,
+  PluginLog,
   PluginRun,
   RunnableConfig,
   RunInputSchema,
@@ -53,6 +54,30 @@ export function PatchPreview({ diff }: { diff: PluginDiff }) {
             </div>
           ),
       )}
+    </div>
+  )
+}
+
+export function PluginLogs({ logs }: { logs?: PluginLog[] }) {
+  const { t } = useI18n()
+  if (!logs?.length) return null
+  return (
+    <div className="plugin-logs" role="status">
+      <strong>{t('plugin.logs')}</strong>
+      {logs.map(({ level, message, fields }, i) => (
+        <div key={i}>
+          <span className="badge" data-level={level}>
+            {level.toUpperCase()}
+          </span>
+          <span>
+            {message}
+            {fields &&
+              Object.entries(fields).map(([key, value]) => (
+                <small key={key}>{` ${key}=${value}`}</small>
+              ))}
+          </span>
+        </div>
+      ))}
     </div>
   )
 }
@@ -354,6 +379,7 @@ function RunPluginDialog({
               ) : (
                 preview?.patch_diff && <PatchPreview diff={preview.patch_diff} />
               )}
+              <PluginLogs logs={preview?.logs} />
             </>
           )}
           {(start.error || decision.error) && <ErrorBox error={start.error || decision.error} />}

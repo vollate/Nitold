@@ -132,10 +132,15 @@ export type RunnableConfigList = {
   runtime: { enabled: boolean; available: boolean }
   items: RunnableConfig[]
 }
+export type PluginLog = {
+  level: 'info' | 'warn' | 'error'
+  message: string
+  fields?: Record<string, string | number | boolean | null>
+}
 export interface PluginLoginResult {
   ok: boolean
   message?: string
-  logs?: { level?: string; message?: string }[]
+  logs: PluginLog[]
 }
 export interface PluginConfig extends PluginConfigBase {
   login_config_id: string | null
@@ -202,6 +207,7 @@ export interface PluginRun {
   dry_run: boolean
   apply_status: 'none' | 'preview' | 'applied' | 'rejected'
   patch_diff: PluginDiff | null
+  logs?: PluginLog[]
   applied_at: string | null
   applied_by: string | null
   audit_event_id: number | null

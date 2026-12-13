@@ -190,6 +190,32 @@ func (s *Store) ReapExpired(ctx context.Context) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET `+retry+`,error_code=CASE WHEN NOT cancel_requested THEN 'lease_expired' END,run_after=now() WHERE status='running' AND lease_until<=now()`)
 	return tag.RowsAffected(), err
 }
+
+// PruneEvents keeps active jobs' replay streams intact and commits each batch separately.
+func (s *Store) PruneEvents(ctx context.Context, retention time.Duration) (int64, error) {
+	if retention <= 0 {
+		return 0, nil
+	}
+	const batchSize = 5000
+	var total int64
+	for ctx.Err() == nil {
+		tag, err := s.pool.Exec(ctx, `WITH expired AS (
+            SELECT e.job_id,e.seq FROM qi.job_events e JOIN qi.jobs j ON j.id=e.job_id
+            WHERE e.created_at < now() - $1::bigint * interval '1 microsecond'
+              AND j.status NOT IN ('queued','running')
+            ORDER BY e.created_at LIMIT $2
+        ) DELETE FROM qi.job_events e USING expired x WHERE e.job_id=x.job_id AND e.seq=x.seq`, retention.Microseconds(), batchSize)
+		if err != nil {
+			return total, err
+		}
+		total += tag.RowsAffected()
+		if tag.RowsAffected() < batchSize {
+			break
+		}
+	}
+	return total, ctx.Err()
+}
+
 func (s *Store) Get(ctx context.Context, id uuid.UUID) (Job, error) {
 	return readJob(s.pool.QueryRow(ctx, `SELECT `+cols+` FROM qi.jobs WHERE id=$1`, id))
 }

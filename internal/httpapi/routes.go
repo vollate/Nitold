@@ -39,6 +39,7 @@ type API struct {
 	Plugins    *plugins.Service
 	TLS        *tlsutil.Reloader
 	locations  locationCache
+	downloads  downloadTickets
 	Categories *categories.Service
 	Jobs       *jobs.Store
 	Imports    *lrr.Service
@@ -177,6 +178,7 @@ func (a *API) Router() http.Handler {
 			r.Use(a.authenticate(false), a.csrf, a.limit("api"))
 			a.m2Writes(r)
 			r.Post("/libraries/{id}/scan", handle(a.scan))
+			r.Post("/archives/download", handle(a.createBatchDownload))
 			r.Patch("/archives/{id}", handle(a.patchArchive))
 			r.Post("/archives/{id}/open", handle(a.openArchive))
 			r.Put("/archives/{id}/progress", handle(a.progress))
@@ -213,6 +215,7 @@ func (a *API) Router() http.Handler {
 		r.With(a.limit("page")).Get(base+"/revisions/{rid}/pages/{pageNo}/tiles/{tile}", handle(a.page(false)))
 		r.With(a.limit("page")).Get(base+"/cover", handle(a.page(true)))
 		r.Get(base+"/download", handle(a.download))
+		r.Get("/media/v1/downloads/{token}", handle(a.batchDownload))
 	})
 	spa := web.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

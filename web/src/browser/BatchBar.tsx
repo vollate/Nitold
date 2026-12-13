@@ -4,7 +4,7 @@ import { api, media } from '../api/client'
 import type { CategoryDTO } from '../api/types'
 import { useI18n } from '../i18n'
 import { isLocalProgressEnabled, markLocalReadStatus } from '../reader/localProgress'
-import { Dialog, ErrorBox } from '../ui'
+import { Dialog, ErrorBox, Loading } from '../ui'
 import { useRunPlugin } from '../plugins/RunPlugin'
 import LabelSearch from '../LabelSearch'
 import { MembershipFields } from './MembershipPicker'
@@ -161,6 +161,20 @@ export function BatchBar({
       markLocalReadStatus(userId, a.id, a.active_revision_id, status, a.page_count)
   }
   const action = useMutation({ mutationFn: (f: () => Promise<unknown>) => f(), onSuccess: saved })
+  const download = useMutation({
+    mutationFn: async (selectedIds: string[]) => {
+      const url =
+        selectedIds.length === 1
+          ? media.download(selectedIds[0])
+          : (await api.createBatchDownload(selectedIds)).url
+      const link = document.createElement('a')
+      link.href = url
+      link.download = ''
+      document.body.append(link)
+      link.click()
+      link.remove()
+    },
+  })
   const empty = !items.length
   const summary = t(other ? 'gallery.selectedOffPage' : 'gallery.selected', {
     n: ids.length,
@@ -191,7 +205,7 @@ export function BatchBar({
   const caret = <span aria-hidden="true"> ▾</span>
   return (
     <aside className="batch-bar" aria-label={t('gallery.multi')}>
-      <fieldset disabled={action.isPending} className="batch-row">
+      <fieldset disabled={action.isPending || download.isPending} className="batch-row">
         <button className="batch-count" popoverTarget={id} aria-expanded={tray} title={summary}>
           <span>{summary}</span>
           {caret}
@@ -244,6 +258,9 @@ export function BatchBar({
           </button>
           <div id={id + '-actions'} popover="auto" className="batch-menu panel" onClick={closeMenu}>
             <div className="batch-narrow">{primary}</div>
+            <button disabled={empty} onClick={() => download.mutate(ids)}>
+              {t('gallery.download')}
+            </button>
             <button onClick={() => action.mutate(() => api.batchFavorite(ids, true))}>
               {t('gallery.fav')}
             </button>
@@ -277,6 +294,8 @@ export function BatchBar({
           <button onClick={exit}>{t('gallery.exit')}</button>
         </div>
       </fieldset>
+      {download.isPending && <Loading />}
+      {download.error && <ErrorBox error={download.error} />}
       {action.error && <ErrorBox error={action.error} />}
       {dialog === 'categories' && (
         <Dialog title={t('gallery.batchCategories')} close={close}>

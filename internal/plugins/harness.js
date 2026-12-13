@@ -31,7 +31,8 @@ function rpc(method, params = {}, signal) {
     const seq = ++id;
     await send({ jsonrpc: "2.0", id: seq, method, params });
     const r = await receive();
-    if (r.id !== seq || r.error) throw Error("broker denied request");
+    if (r.id !== seq) throw Error("broker denied request");
+    if (r.error) throw Error(r.error.message);
     return r.result;
   });
   tail = call.catch(() => {});
@@ -236,5 +237,6 @@ try {
   await tail;
   await send({ jsonrpc: "2.0", method: "result", params: patch });
 } catch {
+  await tail;
   await send({ jsonrpc: "2.0", method: "failed" });
 }

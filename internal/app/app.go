@@ -206,6 +206,7 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 		}()
 	}
 	runner := jobs.NewRunner(queue, c.JobWorkers)
+	runner.SetLogRetention(c.LogRetention)
 	runner.RegisterLibraryScan(api.Scanner)
 	runner.RegisterCoversGenerate(c.LibraryRoot, opener, artifacts, renderer)
 	runner.Register(jobs.KindPluginBatch, api.Plugins.HandleBatch)

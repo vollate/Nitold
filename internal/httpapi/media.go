@@ -60,7 +60,15 @@ type location struct {
 }
 
 func (a *API) location(r *http.Request, rid uuid.UUID) (loc location, err error) {
-	id, p, err := a.scopedID(r)
+	id, err := pathID(r)
+	if err != nil {
+		return loc, err
+	}
+	return a.locationFor(r, id, rid)
+}
+
+func (a *API) locationFor(r *http.Request, id, rid uuid.UUID) (loc location, err error) {
+	p, err := a.policy(r)
 	if err != nil {
 		return loc, err
 	}
@@ -364,22 +372,16 @@ func (d *downloadWriter) Write(b []byte) (int, error) {
 	}
 	return d.Writer.Write(b)
 }
-func (a *API) download(w http.ResponseWriter, r *http.Request) error {
+
+// A batch updates current between entries without resetting the session clock.
+func (a *API) newDownloadWriter(w http.ResponseWriter, r *http.Request, current *location) (*downloadWriter, error) {
 	ctx := r.Context()
-	l, err := a.location(r, uuid.Nil)
-	if err != nil {
-		return err
-	}
-	if !a.Limiter.Allow(ctx, actor(r).User.ID.String(), "download") {
-		problem(w, 429, "rate_limited")
-		return nil
-	}
 	cookie, err := r.Cookie(a.cookieName())
 	if err != nil {
-		return auth.ErrSessionInvalid
+		return nil, auth.ErrSessionInvalid
 	}
 	principal := actor(r)
-	writer := &downloadWriter{Writer: w, last: time.Now(), check: func() error {
+	return &downloadWriter{Writer: w, last: time.Now(), check: func() error {
 		h := principal.Session.TokenHash
 		gen := a.Cache.Generation()
 		s, hit := a.Cache.GetSession(h)
@@ -395,23 +397,100 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 			return auth.ErrSessionInvalid
 		}
 		// Reuse archive visibility only under the current policy snapshot.
-		_, err := a.location(r, l.revision)
+		_, err := a.locationFor(r, current.archive, current.revision)
 		return err
-	}}
-	if l.format != media.FormatFolder {
-		root, err := a.libraryRoot(l)
+	}}, nil
+}
+
+func (a *API) openDownloadArchive(ctx context.Context, l location) (source.RawArchive, error) {
+	root, err := a.libraryRoot(l)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, err := source.OpenRawArchive(ctx, root, l.key, l.format)
+	if err != nil {
+		return nil, err
+	}
+	if err := source.VerifyRevision(ctx, file, l.sourceDigest, l.fast, l.mtime); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func (a *API) folderPages(ctx context.Context, l location) ([]manifestPage, error) {
+	rows, err := a.Pool.Query(ctx, `SELECT `+pageCols+` FROM qi.archive_pages p WHERE p.archive_id=$1 AND p.revision_id=$2 ORDER BY p.page_no`, l.archive, l.revision)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (manifestPage, error) {
+		var p manifestPage
+		if err := r.Scan(p.dest()...); err != nil {
+			return p, err
+		}
+		if !fs.ValidPath(p.Key) || p.Key == "." || strings.ContainsAny(p.Key, `/\:`) {
+			return p, source.ErrSourceChanged
+		}
+		return p, nil
+	})
+}
+
+type downloadZip struct {
+	*zip.Writer
+	buf []byte
+}
+
+func newDownloadZip(dst io.Writer) downloadZip {
+	return downloadZip{zip.NewWriter(dst), make([]byte, 32<<10)}
+}
+
+func (z downloadZip) store(name string, raw io.ReadCloser, size int64) error {
+	defer raw.Close()
+	dst, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+	if err != nil {
+		return err
+	}
+	n, err := io.CopyBuffer(dst, raw, z.buf)
+	if err == nil && n != size {
+		return source.ErrSourceChanged
+	}
+	return err
+}
+
+func (z downloadZip) folder(ctx context.Context, prefix string, s media.MediaSource, fast bool, pages []manifestPage) error {
+	for _, p := range pages {
+		raw, _, size, err := p.openMember(ctx, s, fast)
 		if err != nil {
 			return err
 		}
-		file, err := source.OpenRawArchive(ctx, root, l.key, l.format)
-		root.Close()
+		if err := z.store(prefix+p.Key, raw, size); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *API) download(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	l, err := a.location(r, uuid.Nil)
+	if err != nil {
+		return err
+	}
+	if !a.Limiter.Allow(ctx, actor(r).User.ID.String(), "download") {
+		problem(w, 429, "rate_limited")
+		return nil
+	}
+	writer, err := a.newDownloadWriter(w, r, &l)
+	if err != nil {
+		return err
+	}
+	if l.format != media.FormatFolder {
+		file, err := a.openDownloadArchive(ctx, l)
 		if err != nil {
 			return err
 		}
 		defer file.Close()
-		if err := source.VerifyRevision(ctx, file, l.sourceDigest, l.fast, l.mtime); err != nil {
-			return err
-		}
 		return streamRawDownload(w, r, l, file, writer)
 	}
 	s, close, err := a.openSource(ctx, l)
@@ -419,39 +498,16 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer close()
-	rows, err := a.Pool.Query(ctx, `SELECT `+pageCols+` FROM qi.archive_pages p WHERE p.archive_id=$1 AND p.revision_id=$2 ORDER BY p.page_no`, l.archive, l.revision)
+	pages, err := a.folderPages(ctx, l)
 	if err != nil {
 		return err
-	}
-	pages, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (p manifestPage, err error) { err = r.Scan(p.dest()...); return })
-	if err != nil {
-		return err
-	}
-	for _, p := range pages {
-		if !fs.ValidPath(p.Key) || strings.ContainsAny(p.Key, `/\`) {
-			return source.ErrSourceChanged
-		}
 	}
 	if downloadHeaders(w, r, l, ".zip", "application/zip") {
 		return nil
 	}
 	w.WriteHeader(200)
-	zw := zip.NewWriter(writer)
-	for _, p := range pages {
-		raw, _, _, err := p.openMember(ctx, s, l.fast)
-		if err != nil {
-			panic(http.ErrAbortHandler)
-		}
-		dst, err := zw.CreateHeader(&zip.FileHeader{Name: p.Key, Method: zip.Store})
-		if err == nil {
-			_, err = io.Copy(dst, raw)
-		}
-		raw.Close()
-		if err != nil {
-			panic(http.ErrAbortHandler)
-		}
-	}
-	if zw.Close() != nil {
+	z := newDownloadZip(writer)
+	if z.folder(ctx, "", s, l.fast, pages) != nil || z.Close() != nil {
 		panic(http.ErrAbortHandler)
 	}
 	return nil
@@ -460,7 +516,19 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) error {
 // Windows reserves device names even when followed by an extension.
 var downloadDeviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)`)
 
-func (l location) downloadDisposition(ext string) string {
+func downloadEdge(r rune) bool { return r == '.' || unicode.IsSpace(r) }
+
+func truncateStem(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return strings.TrimRightFunc(s[:n], downloadEdge)
+}
+
+func downloadFilename(title, ext string, id uuid.UUID) string {
 	stem := strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r), r == '\u2028', r == '\u2029':
@@ -469,32 +537,26 @@ func (l location) downloadDisposition(ext string) string {
 			return ' '
 		}
 		return r
-	}, l.title)
-	edge := func(r rune) bool { return r == '.' || unicode.IsSpace(r) }
-	stem = strings.TrimRightFunc(stem, edge)
+	}, title)
+	stem = strings.TrimRightFunc(stem, downloadEdge)
 	if i := len(stem) - len(ext); i >= 0 && strings.EqualFold(stem[i:], ext) {
 		stem = stem[:i]
 	}
 	// Reserve space for the detected extension within a 255-byte path component.
-	truncate := func(s string) string {
-		n := 255 - len(ext)
-		if len(s) <= n {
-			return s
-		}
-		for !utf8.RuneStart(s[n]) {
-			n--
-		}
-		return strings.TrimRightFunc(s[:n], edge)
-	}
-	stem = truncate(strings.TrimFunc(stem, edge))
+	stem = truncateStem(strings.TrimFunc(stem, downloadEdge), 255-len(ext))
 	// Truncation and trimming can expose a previously hidden device name.
 	if downloadDeviceName.MatchString(stem) {
-		stem = truncate("_" + stem)
+		stem = truncateStem("_"+stem, 255-len(ext))
 	}
 	if stem == "" {
-		stem = l.archive.String()
+		stem = id.String()
 	}
+	return stem + ext
+}
 
+func (l location) downloadDisposition(ext string) string {
+	name := downloadFilename(l.title, ext, l.archive)
+	stem := strings.TrimSuffix(name, ext)
 	// Some clients interpret percent escapes even in the quoted fallback.
 	ascii := strings.Map(func(r rune) rune {
 		if r >= utf8.RuneSelf || r == '%' {
@@ -506,7 +568,7 @@ func (l location) downloadDisposition(ext string) string {
 		ascii = "archive"
 	}
 	// RFC 5987 uses percent-encoded UTF-8, not form-encoded '+' for spaces.
-	encoded := strings.ReplaceAll(url.QueryEscape(stem+ext), "+", "%20")
+	encoded := strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
 	return `attachment; filename="` + ascii + ext + `"; filename*=UTF-8''` + encoded
 }
 
@@ -524,21 +586,30 @@ func downloadHeaders(w http.ResponseWriter, r *http.Request, l location, ext, mi
 	return false
 }
 
+func (l location) openRaw(ctx context.Context, file media.RawFileSource) (io.ReadCloser, string, error) {
+	raw, size, ext, err := file.OpenRaw(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if size != l.sourceBytes {
+		raw.Close()
+		return nil, "", source.ErrSourceChanged
+	}
+	return raw, ext, nil
+}
+
 func streamRawDownload(w http.ResponseWriter, r *http.Request, l location, file media.RawFileSource, dst io.Writer) error {
-	raw, n, ext, err := file.OpenRaw(r.Context())
+	raw, ext, err := l.openRaw(r.Context(), file)
 	if err != nil {
 		return err
 	}
 	defer raw.Close()
-	if n != l.sourceBytes {
-		return source.ErrSourceChanged
-	}
 	if downloadHeaders(w, r, l, ext, archiveContentTypes[ext]) {
 		return nil
 	}
-	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(l.sourceBytes, 10))
 	w.WriteHeader(200)
-	if count, err := io.Copy(dst, raw); err != nil || count != n {
+	if count, err := io.Copy(dst, raw); err != nil || count != l.sourceBytes {
 		panic(http.ErrAbortHandler)
 	}
 	return nil

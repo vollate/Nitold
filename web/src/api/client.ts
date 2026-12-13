@@ -260,6 +260,8 @@ export const api = {
     request<{ removed: number }>(category(id) + '/archives/remove', 'POST', { archive_ids }),
   categoryMemberships: (archive_ids: string[], signal?: AbortSignal) =>
     request<Memberships>('/categories/memberships', 'POST', { archive_ids }, { signal }),
+  createBatchDownload: (archive_ids: string[]) =>
+    request<{ url: string }>('/archives/download', 'POST', { archive_ids }),
   batchUpdateLabels: (archive_ids: string[], add_labels: string[], remove_labels: string[]) =>
     request<BatchResult>('/archives/batch-labels', 'POST', {
       archive_ids,

@@ -234,11 +234,14 @@ ZIP 快扫按中央目录索引，不验证每一页是否能解码；原图和�
 | `NITOLD_CACHE_DIR` | 系统临时目录 | 派生图缓存目录（默认配额 `20 GiB`，可用 `NITOLD_CACHE_QUOTA_BYTES` 调整） |
 | `NITOLD_SCRATCH_DIR` | 系统临时目录 | 临时解压与渲染目录（默认配额 `8 GiB`，可用 `NITOLD_SCRATCH_QUOTA_BYTES` 调整） |
 | `NITOLD_WATCH_ENABLED` | `true` | 是否启用书库文件系统变更自动监听 |
+| `NITOLD_LOG_RETENTION` | `720h`（30 天） | 已结束任务的事件和插件运行日志保留期，支持 `168h`、`7d` 等；`0` 关闭自动清理。任务和插件运行记录不删除 |
 | `NITOLD_POPPLER_BIN_DIR` | 空 | 自定义 `pdfinfo` / `pdftoppm` 所在目录 |
 | `MEDIA_ENDPOINT` | 空 | 独立媒体 worker Unix Socket 地址，如 `unix:///run/nitold-media/media.sock` |
 | `PLUGINS_ENABLED` | `true` | 设为 `false` 禁止执行 JS 插件 |
 | `PLUGIN_ENDPOINT` | 空 | 独立插件运行器 Unix Socket 地址，留空使用本地 Deno |
 | `NITOLD_DENO_BIN` | `deno` | 本地 Deno 可执行文件名或路径 |
+
+插件出站请求由主服务（Compose 的 `app`）发起，仅允许 HTTPS 目标。优先使用 `HTTPS_PROXY`，未设置时使用 `ALL_PROXY`（例如 `socks5h://proxy:1080`）。`NO_PROXY` 指定的目标始终直连。这些变量也支持小写形式。代理负责解析目标域名，请仅使用可信代理。
 
 ---
 

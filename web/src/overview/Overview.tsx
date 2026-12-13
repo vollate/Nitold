@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react'
 import ArchiveEditor, { SourceLink, type MetadataDraft } from '../archive/ArchiveEditor'
-import { Link, useLocation, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
 import type { ArchiveDetail, Label, User } from '../api/types'
@@ -32,7 +32,7 @@ export default function Overview(props: Props) {
 const sections = ['overview.pages', 'overview.edit'] as const
 function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: string }) {
   const { state } = useLocation()
-  const [tab, setTab] = useState<(typeof sections)[number]>('overview.pages'),
+  const [params, setParams] = useSearchParams(),
     [slice, setSlice] = useState(1),
     [draft, setDraft] = useState<MetadataDraft>({})
   const back = catalogBack(state?.back),
@@ -43,10 +43,18 @@ function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: strin
   const { t, locale } = useI18n()
   const tagStyle = useTagStyle()
   const a = detail.data,
+    tab = a?.can_manage && params.get('tab') === 'edit' ? 'overview.edit' : 'overview.pages',
     readPath = '/read/' + encodeURIComponent(archiveId),
     readerState = { back, queue, from: '/archives/' + encodeURIComponent(archiveId) },
     catalogLibrary = new URLSearchParams(back.slice(1)).get('library_id'),
     update = (next: ArchiveDetail) => client.setQueryData(key, next)
+  function setTab(section: (typeof sections)[number]) {
+    if (section === tab) return
+    const next = new URLSearchParams(params)
+    if (section === 'overview.edit') next.set('tab', 'edit')
+    else next.delete('tab')
+    setParams(next, { state })
+  }
   // undefined uses cloud progress; null is an unread work in local mode.
   const local = useSyncExternalStore(subscribeLocalProgress, () =>
     isLocalProgressEnabled(userId) ? readLocalProgress(userId, archiveId) : undefined,
@@ -172,7 +180,7 @@ function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: strin
                 ))}
               </nav>
             )}
-            {tab === 'overview.edit' && a.can_manage ? (
+            {tab === 'overview.edit' ? (
               <ArchiveEditor
                 a={a}
                 searchLibraryId={catalogLibrary || a.library_id}

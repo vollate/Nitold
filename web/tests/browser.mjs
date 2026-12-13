@@ -273,7 +273,18 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
       if (++attempts === 1)
         return r.fulfill({
           status: 201,
-          json: { ...run, status: 'failed', error_code: 'execution_failed' },
+          json: {
+            ...run,
+            status: 'failed',
+            error_code: 'execution_failed',
+            logs: [
+              {
+                level: 'error',
+                message: 'Request timed out',
+                fields: { retry: false, attempts: 1 },
+              },
+            ],
+          },
         })
       return previewGate.promise.then(() => r.fulfill({ json: run }))
     }
@@ -326,8 +337,7 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   await assertCompactTag(page.locator('.overview-hero .pill.tag-link'))
   await page.setViewportSize(layoutViewports[0])
   for (const name of ['Sky', 'artist:sky']) {
-    if (name === 'artist:sky')
-      await page.getByRole('button', { name: 'Edit metadata & tags' }).click()
+    if (name === 'artist:sky') await page.getByRole('button', { name: 'Edit metadata' }).click()
     const tag = page.getByRole('link', { name, exact: true })
     assert.equal(await tagColor(tag), '#1278df')
     assert.equal(await tag.getAttribute('href'), '/?q=artist%3Asky&library_id=context')
@@ -341,14 +351,18 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   assert.equal(await source.getAttribute('href'), a.source_url)
   assert.equal(await source.getAttribute('target'), '_blank')
   assert.equal(await source.getAttribute('rel'), 'noopener noreferrer')
-  await page.getByRole('button', { name: 'Edit metadata & tags' }).click()
-  await page.getByRole('heading', { name: 'Tags', exact: true }).waitFor()
+  const metadata = page.getByRole('region', { name: 'Edit metadata' })
+  await metadata.getByRole('group', { name: 'Tags' }).getByRole('combobox').waitFor()
+  assert.equal(await metadata.locator('hr').count(), 0)
+  assert.deepEqual(await metadata.getByRole('heading').allTextContents(), ['Edit metadata'])
   await assertCompactTag(page.locator('.pill:has(> .pill-remove)'))
   assert.equal((await page.locator('.pill-remove').boundingBox()).height, 18)
-  await page.getByLabel('Title', { exact: true }).fill('Revised atlas')
-  await page.getByRole('textbox', { name: /^Description/ }).fill('Revised guide')
+  await metadata.getByLabel('Title', { exact: true }).fill('Revised atlas')
+  await metadata.getByRole('textbox', { name: /^Description/ }).fill('Revised guide')
   await page.getByRole('button', { name: 'Page thumbnails' }).click()
-  await page.getByRole('button', { name: 'Edit metadata & tags' }).click()
+  await page.waitForURL(origin + '/archives/atlas')
+  await page.goBack()
+  await page.waitForURL(origin + '/archives/atlas?tab=edit')
   await page.getByText('Unsaved draft', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Save changes' }).click()
   await page.getByText('Changes saved', { exact: true }).waitFor()
@@ -365,7 +379,7 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await page.getByTitle('Remove topic:stars').click()
   await page.getByTitle('Remove topic:stars').waitFor({ state: 'detached' })
-  assert.equal(page.url(), origin + '/archives/atlas')
+  assert.equal(page.url(), origin + '/archives/atlas?tab=edit')
   assert.deepEqual(patches.splice(0), [
     { title: 'Revised atlas', description: 'Revised guide' },
     { add_labels: ['topic:stars'] },
@@ -391,6 +405,9 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   await pluginDialog.getByRole('button', { name: 'Preview (Dry run)' }).click()
   await pluginDialog.getByRole('alert').getByText('execution_failed').waitFor()
   assert.match(await pluginDialog.getByRole('alert').innerText(), /Failed/)
+  const failedLogs = pluginDialog.locator('.plugin-logs')
+  await failedLogs.getByText('ERROR', { exact: true }).waitFor()
+  await failedLogs.getByText('Request timed out retry=false attempts=1').waitFor()
   assert.ok(await pluginDialog.getByLabel('Configuration').isEnabled())
   assert.equal(await pluginDialog.getByRole('button', { name: 'Apply changes' }).count(), 0)
   await pluginDialog.getByRole('button', { name: 'Retry' }).click()
@@ -400,6 +417,7 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   previewGate.resolve()
   await pluginDialog.getByText('+ topic:stars', { exact: true }).waitFor()
   await pluginDialog.getByText('Atlas of stars', { exact: true }).waitFor()
+  assert.equal(await failedLogs.count(), 0)
   assert.ok(configsRequested.every((id) => id === a.library_id))
   await checkPluginLayout(page)
   await pluginDialog.getByRole('button', { name: 'Apply changes' }).click()
@@ -450,7 +468,7 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     .getByRole('button', { name: 'Next page' })
     .click()
   await tile(32).waitFor()
-  await page.getByRole('button', { name: 'Edit metadata & tags' }).click()
+  await page.getByRole('button', { name: 'Edit metadata' }).click()
   await page.getByRole('button', { name: 'Page thumbnails' }).click()
   assert.deepEqual(await page.locator('.overview-pager [aria-current="page"]').allTextContents(), [
     '31–60',
@@ -540,7 +558,10 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
     a.source_url,
   )
   assert.equal(await tagColor(drawer.getByRole('link', { name: 'artist:sky' })), '#1278df')
-  await drawer.getByRole('heading', { name: 'Tags', exact: true }).waitFor()
+  await drawer
+    .getByRole('region', { name: 'Edit metadata' })
+    .getByRole('group', { name: 'Tags' })
+    .waitFor()
   assert.equal(await drawer.locator('.desc, textarea').count(), 0)
   assert.equal(await drawer.getByText('Revised guide').count(), 0)
   await drawer.getByLabel('Title', { exact: true }).fill('  Star atlas  ')
@@ -620,13 +641,14 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   a.can_manage = false
   a.source_url = 'javascript:void(0)'
   const requestsBefore = configsRequested.length
-  await page.goto(origin + '/archives/atlas')
+  await page.goto(origin + '/archives/atlas?tab=edit')
   await tile(1).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Set as cover' }).count(), 0)
   assert.equal(await page.getByRole('button', { name: 'Run plugin' }).count(), 0)
   assert.equal(await page.getByRole('link', { name: /Source URL/ }).count(), 0)
   assert.equal(await page.getByRole('button', { name: 'Change cover' }).count(), 0)
-  assert.equal(await page.getByRole('button', { name: 'Edit metadata & tags' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Edit metadata' }).count(), 0)
+  assert.equal(await metadata.count(), 0)
   assert.equal(configsRequested.length, requestsBefore)
   assert.equal(await page.locator('.overview-shell .tabs').count(), 0)
   await page.getByRole('link', { name: 'Sky', exact: true }).click()
@@ -749,8 +771,8 @@ test('catalog restores cached pages on return but scrolls to results on explicit
   assert.deepEqual(offsets, [0, 24])
 })
 
-async function setupReaderCatalog(t, readerSettings, pageCounts = [5, 5, 5]) {
-  const { origin, page } = await setup(t, layoutViewports[0], 'en')
+async function setupReaderCatalog(t, readerSettings, pageCounts = [5, 5, 5], plugins = []) {
+  const { origin, page } = await setup(t, layoutViewports[0], 'en', plugins)
   const books = ['a', 'b', 'c'].map((id, i) => ({
     id,
     library_id: 'lib',
@@ -817,13 +839,19 @@ async function setupReaderCatalog(t, readerSettings, pageCounts = [5, 5, 5]) {
 
 for (const [mode, direction, viewport] of [
   ['single', 'rtl', layoutViewports[0]],
+  ['double', 'ltr', layoutViewports[0]],
+  ['single', 'rtl', layoutViewports[2]],
   ['double', 'ltr', layoutViewports[1]],
 ]) {
-  test(`reader keeps work steps and slider fixed across pages (${mode}, ${direction})`, async (t) => {
+  test(`reader keeps work steps and slider fixed across pages (${mode}, ${direction}, ${viewport.width}px)`, async (t) => {
     const total = 1234
     const settings = { mode, direction, cover_offset: true }
     const { origin, page } = await setupReaderCatalog(t, settings, [5, total, 5])
     await page.setViewportSize(viewport)
+    if (viewport.width === 390) {
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    }
     await page.goto(origin + '/?sort=title&limit=3')
     await page.getByRole('link', { name: 'Read Work b', exact: true }).click()
     const nav = page.locator('.reader-nav')
@@ -843,8 +871,27 @@ for (const [mode, direction, viewport] of [
     const first = await measure(1)
     assert.equal(first.length, 7)
     const download = first.at(-1)
-    assert.ok(first.slice(0, -1).every((box) => box.x + box.width < download.x))
+    const bounds = await nav.boundingBox()
+    assert.ok(Math.abs(2 * bounds.x + bounds.width - viewport.width) < 1)
+    const rem = await page.evaluate(() =>
+      parseFloat(getComputedStyle(document.documentElement).fontSize),
+    )
+    assert.ok(bounds.width <= 46 * rem)
+    assert.ok(first.slice(0, -1).every((box) => box.x + box.width + 16 <= download.x))
     assert.ok(download.x + download.width <= viewport.width)
+    assert.ok(viewport.width - download.x - download.width <= 12)
+    assert.ok(viewport.height - download.y - download.height <= 10)
+    assert.ok(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth))
+    for (const [i, box] of first.entries()) {
+      for (const other of first.slice(i + 1)) {
+        assert.ok(
+          box.x + box.width <= other.x ||
+            other.x + other.width <= box.x ||
+            box.y + box.height <= other.y ||
+            other.y + other.height <= box.y,
+        )
+      }
+    }
     await nav.getByRole('button', { name: 'Next page' }).click()
     await nav.getByRole('button', { name: 'Previous page' }).waitFor()
     const middle = await measure(2)
@@ -865,11 +912,17 @@ for (const [mode, direction, viewport] of [
     await readout.waitFor()
     const restored = await measure(total)
     await readout.click()
-    await input.fill('600')
+    await input.fill('1200')
     await input.press('Enter')
     await readout.waitFor()
-    const jumped = await measure(600)
-    for (const state of [middle, last, editing, restored, jumped]) assert.deepEqual(state, first)
+    const jumped = await measure(1200)
+    assert.ok(await readout.locator('span').evaluate(fits))
+    await nav.getByRole('button', { name: 'Last page' }).click()
+    await next.click()
+    await page.getByRole('heading', { name: 'Work c' }).waitFor()
+    const switched = await measure(1)
+    for (const state of [middle, last, editing, restored, jumped, switched])
+      assert.deepEqual(state, first)
   })
 }
 
@@ -1432,7 +1485,7 @@ test('built-in packages, structured cookies, login checks and linked metadata co
         return json({
           ok: tests.length === 1,
           message: tests.length === 1 ? 'Cookie accepted' : 'Cookie expired',
-          logs: [],
+          logs: tests.length === 1 ? [] : [{ level: 'info', message: 'Session ended' }],
         })
       default:
         return json({ items: [] })
@@ -1511,6 +1564,7 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   assert.deepEqual(cookies, [{ value: 'ipb_member_id=42; ipb_pass_hash=fixture' }])
   await button('Test Login', login).click()
   await login.getByRole('status').filter({ hasText: 'Login verified. Cookie accepted' }).waitFor()
+  assert.equal(await login.locator('.plugin-logs').count(), 0)
   await member.fill('42')
   await hash.fill('bad;field')
   await button('Save', login).click()
@@ -1539,6 +1593,7 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   ])
   await button('Test Login', login).click()
   await login.getByRole('status').filter({ hasText: 'Login failed. Cookie expired' }).waitFor()
+  await login.locator('.plugin-logs').getByText('Session ended').waitFor()
   await button('Test Login', login).click()
   await login.getByRole('alert').waitFor()
   assert.deepEqual(tests, [{}, {}, {}])
@@ -1691,7 +1746,13 @@ test('admin installs and configures a plugin, rotates a write-only secret and ap
       },
     },
   }
-  let previewed = false
+  const emptyRun = {
+    ...run,
+    id: 'empty-run',
+    patch_diff: { before: {}, patch: {} },
+    logs: [{ level: 'warn', message: 'broker transport failed' }],
+  }
+  const runs = []
   let packages = [],
     configs = [],
     secrets = [],
@@ -1796,10 +1857,10 @@ test('admin installs and configures a plugin, rotates a write-only secret and ap
           archive_id: 'atlas',
           dry_run: true,
         })
-        previewed = true
-        return json(run, 201)
+        runs.unshift(runs.length ? run : emptyRun)
+        return json(runs[0], 201)
       case 'GET /plugins/runs':
-        return json({ items: previewed ? [run] : [] })
+        return json({ items: runs })
       case 'POST /plugins/runs/run/apply':
         run.apply_status = 'applied'
         return json(run)
@@ -1863,13 +1924,24 @@ test('admin installs and configures a plugin, rotates a write-only secret and ap
   await page.goto(origin + '/archives/atlas')
   await button('Run plugin').click()
   await button('Preview (Dry run)', dialog).click()
+  await dialog.getByText('No changes suggested', { exact: true }).waitFor()
+  const logs = dialog.locator('.plugin-logs')
+  await logs.getByText('Run logs', { exact: true }).waitFor()
+  await logs.getByText('WARN', { exact: true }).waitFor()
+  await logs.getByText('broker transport failed', { exact: true }).waitFor()
+  await button('Close', dialog).click()
+  await button('Run plugin').click()
+  await button('Preview (Dry run)', dialog).click()
   await dialog.getByText('+ topic:sky').waitFor()
   await page.goto(settingsUrl)
   await page.getByText('+ topic:sky').waitFor()
   await page.getByText('− topic:old').waitFor()
   await page.getByText(longUrl).waitFor()
+  const cards = page.locator('.plugin-runs-details article')
+  const emptyCard = cards.filter({ hasText: 'No changes suggested' })
+  await emptyCard.locator('.plugin-logs').getByText('broker transport failed').waitFor()
   await checkPluginLayout(page)
-  await button('Apply changes').and(page.locator('.primary')).click()
+  await button('Apply changes', cards.filter({ hasText: '+ topic:sky' })).click()
   await page.getByText('Applied', { exact: true }).waitFor()
   await summary.click()
   await row.getByLabel('Enabled').uncheck()
@@ -2194,19 +2266,23 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   await page.goto(origin)
   await page.getByText('新书', { exact: true }).waitFor()
   const card = page.getByRole('article')
-  const edit = card.locator('.card-tools').getByRole('button', { name: '编辑', exact: true })
-  const editor = card.getByRole('dialog', { name: zhCN['overview.edit'] })
-  const close = editor.getByRole('button', { name: '关闭' })
+  const edit = card.locator('.card-tools').getByRole('link', { name: '编辑', exact: true })
+  const editor = page.getByRole('region', { name: zhCN['drawer.edit'] })
+  const activeEdit = page.getByRole('button', { name: zhCN['overview.edit'], pressed: true })
   assert.ok(!calls.includes('GET /archives/a'))
   await edit.click()
-  await editor.getByText(zhCN['common.loading']).waitFor()
+  await page.waitForURL(origin + '/archives/a?tab=edit')
+  await page.locator('.overview-shell').getByText(zhCN['common.loading']).waitFor()
   detailGate.resolve()
-  await editor.getByRole('alert').getByRole('button', { name: '重试' }).click()
+  await page.getByRole('alert').getByRole('button', { name: '重试' }).click()
+  await activeEdit.waitFor()
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  assert.equal(await page.evaluate(() => history.state.usr.queue.items[0].id), 'a')
+  await page.reload()
+  await activeEdit.waitFor()
   await editor.getByLabel('标题').fill('未保存')
   await editor.getByLabel('简介').fill('草稿')
-  await assertHeaderClose(editor, close)
-  await close.click()
-  await editor.waitFor({ state: 'detached' })
+  await page.goBack()
   await page.getByRole('link', { name: '阅读《星图》' }).click()
   await page.getByAltText('第 2 页', { exact: true }).waitFor()
   await page.waitForLoadState('networkidle')
@@ -2226,7 +2302,7 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   assert.deepEqual(writes[0], { revision_id: 'r', row_version: 7, current_page: 3 })
   await page.keyboard.press('i')
   const drawer = page.locator('aside.drawer')
-  await drawer.getByRole('heading', { name: '标签', exact: true }).waitFor()
+  await drawer.getByRole('group', { name: '标签', exact: true }).waitFor()
   assert.equal(await drawer.locator('.locale-switcher, .locale-control').count(), 0)
   await page.getByRole('dialog').getByRole('button', { name: '加入分类' }).click()
   const heading = page.getByRole('heading', { name: '加入分类' })
@@ -2244,29 +2320,30 @@ test('mobile catalog → reader → cloud save → edit → manager workspace', 
   await page.getByRole('link', { name: zhCN['reader.library'], exact: true }).click()
   const cardTag = card.locator('.card-labels [title="artist:alice"]')
   await cardTag.waitFor()
-  const cardHeight = await card.evaluate((el) => el.offsetHeight)
   await edit.click()
+  await activeEdit.waitFor()
   assert.equal(await editor.getByLabel('标题').inputValue(), '星图')
   assert.equal(await editor.getByLabel('简介').inputValue(), '')
   await editor.getByLabel('标题').fill('新星图')
   await editor.getByLabel('简介').fill('星图简介')
-  assert.equal(await card.evaluate((el) => el.offsetHeight), cardHeight)
   assert.ok(await editor.evaluate((el) => el.scrollWidth <= el.clientWidth))
   await checkResponsiveLayout(page)
   const tag = editor.getByRole('link', { name: 'artist:alice' })
   await editor.getByRole('button', { name: '移除 artist:alice' }).click()
   await tag.waitFor({ state: 'detached' })
-  await cardTag.waitFor({ state: 'detached' })
   assert.deepEqual(writes.at(-1), { remove_labels: ['artist:alice'] })
   await editor.getByLabel('添加标签').fill('artist:alice')
   await editor.getByRole('button', { name: '添加', exact: true }).click()
   await tag.waitFor()
-  await cardTag.waitFor()
   assert.deepEqual(writes.at(-1), { add_labels: ['artist:alice'] })
+  assert.equal(await editor.getByLabel('标题').inputValue(), '新星图')
+  assert.equal(await editor.getByLabel('简介').inputValue(), '星图简介')
   await editor.getByRole('button', { name: '保存修改' }).click()
-  await card.locator('.book-title').filter({ hasText: '新星图' }).waitFor()
+  await page.getByRole('heading', { name: '新星图' }).waitFor()
   assert.deepEqual(writes.at(-1), { title: '新星图', description: '星图简介' })
-  await close.click()
+  await page.goBack()
+  await card.locator('.book-title').filter({ hasText: '新星图' }).waitFor()
+  await cardTag.waitFor()
   await edit.click()
   assert.equal(await editor.getByLabel('标题').inputValue(), '新星图')
   assert.equal(await editor.getByLabel('简介').inputValue(), '星图简介')
@@ -4385,6 +4462,60 @@ test('catalog cards, display preferences and deep-linked search/category paginat
   assert.equal(await columns.inputValue(), '0')
 })
 
+test('read-only batch downloads use the original for one work and a server URL for several', async (t) => {
+  const requests = []
+  const pending = Promise.withResolvers()
+  const singleUrl = '/media/v1/archives/a/download'
+  const batchUrl = '/media/v1/downloads/selection.zip'
+  // Chromium's native download requests bypass page.route().
+  const downloads = {
+    name: 'test-archive-downloads',
+    configurePreviewServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url !== singleUrl && req.url !== batchUrl) return next()
+        res.writeHead(200, { 'Content-Type': 'application/zip' })
+        res.end(req.url === singleUrl ? 'original' : 'batch')
+      })
+    },
+  }
+  const { page, origin } = await setupReaderCatalog(t, {}, [5, 5, 5], [downloads])
+  await page.route('**/api/v1/archives/download', async (route) => {
+    const req = route.request()
+    requests.push([req.method(), req.postDataJSON()])
+    if (requests.length === 1) {
+      await pending.promise
+      return route.fulfill({ status: 503, json: { code: 'unavailable' } })
+    }
+    return route.fulfill({ json: { url: batchUrl } })
+  })
+  await page.goto(origin + '/?limit=3')
+  const bar = page.locator('.batch-bar')
+  const download = async (trigger) => {
+    await bar.getByRole('button', { name: trigger, exact: true }).click()
+    await bar
+      .locator('.batch-menu:popover-open')
+      .getByRole('button', { name: 'Download', exact: true })
+      .click()
+  }
+  await page.getByLabel('Select Work a').click()
+  const [single] = await Promise.all([page.waitForEvent('download'), download('Actions')])
+  assert.equal(single.url(), origin + singleUrl)
+  assert.equal(readFileSync(await single.path(), 'utf8'), 'original')
+  assert.deepEqual(requests, [])
+  await resizeCatalog(page, 1280)
+  await page.getByLabel('Select Work b').click()
+  await download('More')
+  await bar.getByRole('status').waitFor()
+  assert.ok(await bar.getByRole('button', { name: 'More' }).isDisabled())
+  pending.resolve()
+  await bar.getByRole('alert').waitFor()
+  const [batch] = await Promise.all([page.waitForEvent('download'), download('More')])
+  assert.equal(batch.url(), origin + batchUrl)
+  assert.equal(readFileSync(await batch.path(), 'utf8'), 'batch')
+  assert.deepEqual(requests, Array(2).fill(['POST', { archive_ids: ['a', 'b'] }]))
+  assert.equal(await bar.getByRole('alert').count(), 0)
+})
+
 test('gallery search, four layouts, cross-page selection and atomic batch actions', async (t) => {
   const { page, origin } = await setup(t, { width: 1280, height: 900 }, 'en'),
     errors = [],
@@ -4593,7 +4724,8 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
         'only the title opens details',
       )
       const tools = row.locator('.card-tools')
-      const edit = btn('Edit', tools)
+      const edit = tools.getByRole('link', { name: 'Edit', exact: true })
+      assert.equal(await edit.getAttribute('href'), '/archives/0?tab=edit')
       assert.equal(await edit.getAttribute('title'), 'Edit')
       await assertSvgIcon(edit, 15)
       const download = tools.getByRole('link', { name: 'Download original archive' })
@@ -4796,6 +4928,7 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   for (const target of [
     first.locator('.card-labels .pill').first(),
     first.locator('.card-tools button').first(),
+    first.locator('.card-tools a[href$="?tab=edit"]'),
     first.locator('.card-tools a[download]'),
     title(0),
     first.locator('.cover'),

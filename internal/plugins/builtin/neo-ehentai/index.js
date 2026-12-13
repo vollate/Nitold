@@ -127,11 +127,15 @@ export default async function run({ config: c, input }) {
   }
   if (!id) return {};
   const [gid, token] = id;
+  let warning = 'E-Hentai gdata metadata unavailable';
   try {
     const r = await nitold.http.fetch('https://api.e-hentai.org/api.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ method: 'gdata', gidlist: [[Number(gid), token]], namespace: 1 }) });
     const data = await r.json(), g = data?.gmetadata?.[0];
     if (r.ok && !data.error && g && !g.error) return metadata(g, c, `${host}/g/${gid}/${token}`);
-  } catch { /* Don't include response bodies or cookies in logs. */ }
-  nitold.log.warn('E-Hentai gdata metadata unavailable');
+  } catch (e) {
+    // JSON parse errors can contain response text. Only log known broker messages.
+    if (['broker denied request', 'broker transport failed', 'broker request timed out'].includes(e?.message)) warning += ': ' + e.message;
+  }
+  nitold.log.warn(warning);
   return {};
 }

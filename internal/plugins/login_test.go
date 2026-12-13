@@ -148,6 +148,7 @@ func TestBrokerCredentialOwner(t *testing.T) {
 			}
 			return []byte("ipb_member_id=abc"), 9, nil
 		})
+		b.proxyFunc = http.ProxyURL(nil)
 		b.allowLoopbackHTTP = true
 		b.tlsConfig = ts.Client().Transport.(*http.Transport).TLSClientConfig
 		if _, e := b.Fetch(ctx, ts.URL, FetchOptions{Credentials: "plugin-bound"}); e != nil || cookie != "ipb_member_id=abc" {

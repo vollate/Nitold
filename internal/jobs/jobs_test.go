@@ -22,6 +22,45 @@ import (
 	"nitold/internal/media"
 )
 
+func TestPruneEvents(t *testing.T) {
+	ctx := t.Context()
+	pool := jobstest.Pool(t)
+	s := NewStore(pool, nil)
+	_, err := pool.Exec(ctx, `INSERT INTO qi.jobs(kind,status,finished_at,lease_owner,lease_until) VALUES
+        ('queued','queued',NULL,NULL,NULL),
+        ('running','running',NULL,gen_random_uuid(),now()+interval '1 minute'),
+        ('succeeded','succeeded',now(),NULL,NULL),
+        ('failed','failed',now(),NULL,NULL),
+        ('cancelled','cancelled',now(),NULL,NULL);
+        INSERT INTO qi.job_events(job_id,seq,event_type,created_at)
+        SELECT id,i,'plugin.log',now()-interval '31 days' FROM qi.jobs,
+            generate_series(1, CASE WHEN kind='succeeded' THEN 5001 ELSE 1 END) i;
+        INSERT INTO qi.job_events(job_id,seq,event_type)
+        SELECT id,5002,'recent' FROM qi.jobs WHERE kind='succeeded'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []time.Duration{0, -time.Hour} {
+		if n, err := s.PruneEvents(ctx, d); n != 0 || err != nil {
+			t.Fatal("disabled", n, err)
+		}
+	}
+	if n, err := s.PruneEvents(ctx, 30*24*time.Hour); n != 5003 || err != nil {
+		t.Fatal("pruned", n, err)
+	}
+	jobs, err := s.List(ctx, ListFilter{})
+	if err != nil || len(jobs) != 5 {
+		t.Fatal("lost jobs", len(jobs), err)
+	}
+	for _, j := range jobs {
+		events, err := s.ListEventsAfter(ctx, j.ID, 0, 10)
+		want := map[string]string{"queued": "plugin.log", "running": "plugin.log", "succeeded": "recent"}[j.Kind]
+		if err != nil || (want == "" && len(events) != 0) || (want != "" && (len(events) != 1 || events[0].EventType != want)) {
+			t.Fatal(j.Kind, events, err)
+		}
+	}
+}
+
 func TestQueue(t *testing.T) {
 	pool := jobstest.Pool(t)
 	s := NewStore(pool, nil)

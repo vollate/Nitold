@@ -1048,12 +1048,6 @@ button.pill.tag[aria-pressed='true'] {
 .card-tools > div > button:focus-visible {
   background: var(--accent);
 }
-.card-tools > .form-dialog {
-  font-size: 1rem;
-}
-.card-tools > .form-dialog .pills {
-  margin-top: 0.4rem;
-}
 .work-check {
   appearance: none;
   flex: none;
@@ -2263,12 +2257,18 @@ fieldset.stack {
   bottom: 0;
   --chrome-slide: 100%;
   border-top: 1px solid var(--border);
-  /* Only the navigation reverses in RTL; download stays at the outer edge. */
+  padding-inline: 0.6rem;
+  /* Equal gutters keep navigation centered, even when the slider shrinks. */
   display: grid;
-  grid-template-columns: minmax(0, 64rem) auto;
-  justify-content: center;
-  align-items: center;
-  column-gap: 0.65rem;
+  grid-template-columns: minmax(var(--compact-size), 1fr) minmax(0, 46rem) minmax(
+      var(--compact-size),
+      1fr
+    );
+  column-gap: clamp(1.5rem, 4vw, 3rem);
+}
+.reader-download {
+  grid-column: 3;
+  place-self: end;
 }
 .reader-foot > :is(.alert, .sync) {
   grid-column: 1 / -1;
@@ -2413,6 +2413,7 @@ fieldset.stack {
   transform: translate(-50%, -50%);
 }
 .reader-nav {
+  grid-column: 2;
   white-space: nowrap;
 }
 .reader-nav .icon-btn[data-work-step] {
@@ -2423,35 +2424,24 @@ fieldset.stack {
   min-width: 2rem;
   flex: 1;
 }
-/* The readout button and jump form share a single, sample-sized grid cell. */
+/* Reserve a full spread (1233–1234 / 1234) even when switching to a shorter work. */
 .reader-nav .page-readout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
+  flex: 0 0 calc(16ch + 1rem);
   min-width: 0;
-  padding-inline: 0.45rem;
+  height: var(--compact-size);
+  padding: 0 0.35rem;
   font:
     600 0.9rem ui-monospace,
     monospace;
   font-variant-numeric: tabular-nums;
 }
-.reader-nav .page-readout::before,
-.reader-nav .page-readout > * {
-  grid-area: 1 / 1;
-}
-.reader-nav .page-readout::before {
-  content: attr(data-width-sample);
-  visibility: hidden;
-}
-.reader-nav .page-readout > * {
-  contain: inline-size;
-}
-.reader-nav .page-jump-form {
-  border-inline: 1px solid transparent;
-}
 .page-jump-form input[type='number'] {
   appearance: textfield;
-  padding-inline: 0.2rem;
+  padding: 0 0.2rem;
+  height: 100%;
   text-align: center;
 }
 .page-jump-form input::-webkit-inner-spin-button,
@@ -2514,14 +2504,14 @@ fieldset.stack {
 .drawer .archive-categories {
   margin-top: 0.65rem;
 }
-.drawer h3 {
+.drawer .metadata-editor {
   margin-top: 0.9rem;
 }
-.drawer .stack > h3:first-child {
-  margin-top: 0;
+.metadata-editor fieldset {
+  min-width: 0;
 }
-.pills + label {
-  margin-top: 0.55rem;
+.metadata-editor legend {
+  font-weight: 500;
 }
 .inline-form {
   display: flex;
@@ -2530,15 +2520,11 @@ fieldset.stack {
   margin-top: 0.3rem;
   min-width: 0;
 }
-.inline-form + hr {
-  margin: 0.85rem 0;
-}
 :is(.drawer, .overview-shell) section.stack,
-.inline-form ~ form.stack {
+.metadata-editor form.stack {
   gap: 0.65rem;
 }
-:is(.drawer, .overview-shell) .stack > .badge,
-.inline-form ~ form > .primary {
+:is(.drawer, .overview-shell) .stack > .badge {
   justify-self: start;
 }
 
@@ -2775,6 +2761,24 @@ fieldset.stack {
   }
   .tag-group {
     display: block;
+  }
+}
+@media (max-width: 34rem) {
+  /* Leave a full row for scrubbing instead of squeezing it between touch targets. */
+  .reader-nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    justify-items: center;
+  }
+  .reader-nav input[type='range'] {
+    grid-area: 1 / 1 / 2 / 3;
+    width: 100%;
+  }
+  .reader-nav .page-readout {
+    grid-area: 1 / 3 / 2 / 5;
+    width: 100%;
+    padding-inline: 0.1rem;
+    font-size: min(0.85rem, 3.2vw);
   }
 }
 .missing-controls {
@@ -3034,6 +3038,35 @@ fieldset.stack {
 }
 .plugin-diff del {
   color: var(--muted-foreground);
+}
+.plugin-logs {
+  min-width: 0;
+  max-height: min(12rem, 30dvh);
+  overflow-y: auto;
+  font-size: 0.875rem;
+  word-break: break-word;
+}
+.plugin-logs > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  margin-top: 0.25rem;
+}
+.plugin-logs .badge {
+  flex: none;
+  padding: 0.08rem 0.3rem;
+}
+.plugin-logs small,
+.plugin-logs [data-level='info'] {
+  color: var(--muted-foreground);
+}
+.plugin-logs [data-level='warn'] {
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+.plugin-logs [data-level='error'] {
+  color: var(--error);
+  background: var(--error-bg);
 }
 .diff-add {
   background: var(--success-bg);

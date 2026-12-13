@@ -27,6 +27,11 @@ services:
       MEDIA_ENDPOINT: unix:///run/nitold-media/media.sock
       PLUGIN_ENDPOINT: unix:///run/nitold-plugin/plugin.sock
       PLUGINS_ENABLED: ${NITOLD_PLUGINS_ENABLED:-true}
+      NITOLD_LOG_RETENTION: ${NITOLD_LOG_RETENTION-720h}
+      HTTPS_PROXY: ${HTTPS_PROXY:-${https_proxy:-}}
+      HTTP_PROXY: ${HTTP_PROXY:-${http_proxy:-}}
+      ALL_PROXY: ${ALL_PROXY:-${all_proxy:-}}
+      NO_PROXY: ${NO_PROXY:-${no_proxy:-}}
     secrets: [pg_app_url, redis_app_url, vault_kek, rate_limit_key]
     depends_on:
       postgres:

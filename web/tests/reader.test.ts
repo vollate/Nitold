@@ -71,7 +71,8 @@ test('reader starts with both bars visible, fullscreen in the header and downloa
   assert.doesNotMatch(header, /aria-keyshortcuts="F"|system fullscreen/i) // No native API on the server.
   const footer = html.match(/<footer.*?<\/footer>/s)![0]
   assert.doesNotMatch(footer, /aria-keyshortcuts|fullscreen/i)
-  assert.match(footer, /href="\/media\/v1\/archives\/a\/download" download=""/)
+  assert.match(footer, /class="reader-foot" dir="ltr"/)
+  assert.match(footer, /<\/div><a [^>]*href="\/media\/v1\/archives\/a\/download" download=""/)
   assert.match(footer, /class="reader-nav" dir="rtl"/)
   assert.match(footer, /type="range".*3 \/ 4/s)
 
@@ -149,6 +150,11 @@ test('reader starts with both bars visible, fullscreen in the header and downloa
       assert.doesNotMatch(drawer, /locale-switcher|locale-control|<nav|download/)
       assert.equal(drawer.includes('aria-label="Run plugin"'), can_manage)
       assert.equal(drawer.includes('class="pill-remove"'), can_manage)
+      assert.doesNotMatch(drawer, /<hr\b|<textarea/)
+      if (can_manage) {
+        assert.match(drawer, /<h3[^>]*>Edit metadata<\/h3>.*<label>Title.*<legend>Tags<\/legend>/s)
+        assert.equal(drawer.match(/<h3\b/g)?.length, 1)
+      }
     }
   })
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -41,6 +42,7 @@ type Config struct {
 	WatchEnabled                           bool
 	WatchDebounce, WatchSyncInterval       time.Duration
 	JobWorkers                             int
+	LogRetention                           time.Duration
 	CursorKey                              []byte
 	PluginsEnabled                         bool
 	PluginEndpoint, PluginsDevDir, DenoBin string
@@ -172,6 +174,9 @@ func Load() (Config, error) {
 		return Config{}, errors.New("invalid NITOLD_JOB_WORKERS: expected 1..16")
 	}
 	c.JobWorkers = int(workers)
+	if c.LogRetention, err = logRetention(); err != nil {
+		return Config{}, err
+	}
 	if c.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
 	}
@@ -301,6 +306,22 @@ func Load() (Config, error) {
 		c.CursorKey = []byte(cursor)
 	}
 	return c, nil
+}
+
+func logRetention() (time.Duration, error) {
+	raw, err := setting("NITOLD_LOG_RETENTION", "720h")
+	if err != nil || raw == "0" || raw == "0s" {
+		return 0, err
+	}
+	if days, ok := strings.CutSuffix(raw, "d"); ok {
+		const day = 24 * time.Hour
+		if n, err := strconv.ParseUint(days, 10, 64); err == nil && n > 0 && n <= math.MaxInt64/uint64(day) {
+			return time.Duration(n) * day, nil
+		}
+	} else if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d, nil
+	}
+	return 0, errors.New("invalid NITOLD_LOG_RETENTION: expected positive duration, whole days (e.g. 30d), or 0")
 }
 
 func positiveUint(key, def string, bits int) (uint64, error) {

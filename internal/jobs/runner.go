@@ -16,21 +16,26 @@ import (
 )
 
 type Runner struct {
-	store    *Store
-	workers  int
-	beat     time.Duration
-	mu       sync.RWMutex
-	handlers map[string]Handler
+	store            *Store
+	workers          int
+	beat             time.Duration
+	logRetention     time.Duration
+	logPruneInterval time.Duration
+	mu               sync.RWMutex
+	handlers         map[string]Handler
 }
 
 func NewRunner(store *Store, workers int) *Runner {
-	return &Runner{store: store, workers: max(workers, 1), beat: 20 * time.Second, handlers: make(map[string]Handler)}
+	return &Runner{store: store, workers: max(workers, 1), beat: 20 * time.Second, logPruneInterval: time.Hour, handlers: make(map[string]Handler)}
 }
 func (r *Runner) Register(kind string, h Handler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.handlers[kind] = h
 }
+
+// SetLogRetention configures event cleanup before Run. Zero disables it.
+func (r *Runner) SetLogRetention(d time.Duration) { r.logRetention = d }
 
 // Run blocks until cancellation and waits for handlers and heartbeats to exit.
 func (r *Runner) Run(ctx context.Context) {
@@ -51,6 +56,24 @@ func (r *Runner) Run(ctx context.Context) {
 			}
 		}
 	}()
+	if r.logRetention > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(r.logPruneInterval)
+			defer t.Stop()
+			for {
+				if _, err := r.store.PruneEvents(ctx, r.logRetention); err != nil && ctx.Err() == nil {
+					slog.Error("prune job events", "err", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		}()
+	}
 	for range r.workers {
 		go func() {
 			defer wg.Done()

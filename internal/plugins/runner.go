@@ -22,6 +22,7 @@ import (
 var harness []byte
 
 const maxFrame = 16 << 20
+const brokerTimeout = "broker request timed out"
 
 var ErrRuntimeUnavailable = errors.New("plugin runtime unavailable")
 var errExecution = errors.New("plugin execution failed")
@@ -213,7 +214,14 @@ func converse(ctx context.Context, r io.Reader, w io.Writer, in Invocation, h Ha
 			reply.Result, e = json.Marshal(res)
 		}
 		if e != nil {
-			reply.Error = &rpcError{-32000, "broker denied request"}
+			text := "broker denied request"
+			switch {
+			case errors.Is(e, context.DeadlineExceeded):
+				text = brokerTimeout
+			case errors.Is(e, errTransport):
+				text = errTransport.Error()
+			}
+			reply.Error = &rpcError{-32000, text}
 		}
 		if e = frame(w, reply); e != nil {
 			return nil, e
@@ -289,8 +297,18 @@ func (r *Runner) serveConn(ctx context.Context, c net.Conn) {
 		}
 		select {
 		case m := <-replies:
-			if m.ID != seq || m.Error != nil {
+			if m.ID != seq {
 				return nil, errDenied
+			}
+			if m.Error != nil {
+				switch m.Error.Message {
+				case brokerTimeout:
+					return nil, context.DeadlineExceeded
+				case errTransport.Error():
+					return nil, errTransport
+				default:
+					return nil, errDenied
+				}
 			}
 			return m.Result, nil
 		case <-ctx.Done():

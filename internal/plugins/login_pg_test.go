@@ -152,6 +152,26 @@ func TestLoginConfigLifecycle(t *testing.T) {
 	}
 }
 
+func pluginTestArchive(t *testing.T, s *Service) uuid.UUID {
+	t.Helper()
+	ctx := t.Context()
+	// Publish a minimal one-page revision through the same constraints as a real archive.
+	_, e := s.pool.Exec(ctx, `do $$ declare lib uuid; a uuid; r uuid; begin
+ insert into qi.libraries(name) values('library') returning id into lib;
+ insert into qi.archives(library_id,title,title_sort) values(lib,'Test','test') returning id into a;
+ insert into qi.archive_revisions(archive_id,revision_no,format,manifest_sha256,source_bytes,page_count,budget_checked) values(a,1,'zip',decode(repeat('ab',32),'hex'),32,1,true) returning id into r;
+ insert into qi.archive_pages(archive_id,revision_id,page_no,source_member_key,source_member_index,media_type,width,height,content_sha256) values(a,r,1,'a.jpg',0,'image/jpeg',1,1,decode(repeat('cd',32),'hex'));
+ perform qi.publish_revision(a,r);end $$`)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var id uuid.UUID
+	if e = s.pool.QueryRow(ctx, `select id from qi.archives`).Scan(&id); e != nil {
+		t.Fatal(e)
+	}
+	return id
+}
+
 func TestLinkedArchiveSnapshot(t *testing.T) {
 	ctx := t.Context()
 	s, admin := loginService(t)
@@ -168,20 +188,7 @@ func TestLinkedArchiveSnapshot(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// Publish a minimal one-page revision through the same constraints as a real archive.
-	_, e = s.pool.Exec(ctx, `do $$ declare lib uuid; a uuid; r uuid; begin
- insert into qi.libraries(name) values('library') returning id into lib;
- insert into qi.archives(library_id,title,title_sort) values(lib,'Test','test') returning id into a;
- insert into qi.archive_revisions(archive_id,revision_no,format,manifest_sha256,source_bytes,page_count,budget_checked) values(a,1,'zip',decode(repeat('ab',32),'hex'),32,1,true) returning id into r;
- insert into qi.archive_pages(archive_id,revision_id,page_no,source_member_key,source_member_index,media_type,width,height,content_sha256) values(a,r,1,'a.jpg',0,'image/jpeg',1,1,decode(repeat('cd',32),'hex'));
- perform qi.publish_revision(a,r);end $$`)
-	if e != nil {
-		t.Fatal(e)
-	}
-	in := RunInput{ConfigID: docID(t, c)}
-	if e = s.pool.QueryRow(ctx, `select id from qi.archives`).Scan(&in.ArchiveID); e != nil {
-		t.Fatal(e)
-	}
+	in := RunInput{ConfigID: docID(t, c), ArchiveID: pluginTestArchive(t, s)}
 	p, e := s.policy(ctx, admin)
 	if e != nil {
 		t.Fatal(e)

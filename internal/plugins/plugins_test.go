@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"nitold/internal/auth"
+	"nitold/internal/catalog"
 	"nitold/internal/config"
 	"os"
 	"os/exec"
@@ -101,6 +102,7 @@ func TestBroker(t *testing.T) {
 	g := Capabilities{HTTP: &HTTPGrant{Domains: []string{u.Hostname()}, Methods: []string{"GET"}}}
 	name, prefix := "Authorization", "Bearer "
 	b := HTTPBroker{Manifest: Manifest{Capabilities: g, Execution: Execution{MaxHttpRequests: 20}, SecretBindings: []SecretBinding{{Origin: ts.URL, PathPrefix: "/api/", Secret: "token", Inject: Injection{Type: "header", Name: &name, Prefix: &prefix}}}}, Grants: g, tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig, Secret: func(context.Context, SecretBinding, string, string) ([]byte, error) { return []byte("value"), nil }}
+	b.proxyFunc = http.ProxyURL(nil)
 	for _, blocked := range []string{ts.URL, "https://127.0.0.1/", "http://127.0.0.1/", "https://blocked.invalid/"} {
 		if _, e := b.Fetch(t.Context(), blocked, FetchOptions{}); e == nil {
 			t.Fatal(blocked)
@@ -122,6 +124,75 @@ func TestBroker(t *testing.T) {
 		t.Fatal("ignored grants")
 	}
 }
+
+func TestRunArchiveLogs(t *testing.T) {
+	if _, err := exec.LookPath("deno"); err != nil {
+		t.Skip("requires Deno")
+	}
+	ctx := t.Context()
+	s, admin := loginService(t)
+	s.catalog = catalog.NewService(s.pool, s.loader, auth.ErrForbidden)
+	manifest, _, _ := example(t)
+	pkg, err := s.Install(ctx, admin, manifest, `export default ({input}) => {
+		if (input.quiet) return {};
+		nitold.log.info('start');
+		nitold.log.warn('warning', {failed: !!input.fail});
+		if (input.fail) throw Error('failed');
+		return {};
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := s.CreateConfig(ctx, admin, ConfigInput{PluginID: docID(t, pkg), Name: "logs", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := RunInput{ConfigID: docID(t, cfg), ArchiveID: pluginTestArchive(t, s)}
+	check := func(doc Document, failed bool) {
+		t.Helper()
+		var run struct {
+			Status string
+			Logs   []struct {
+				Level, Message string
+				Fields         map[string]bool
+			}
+		}
+		if json.Unmarshal(doc, &run) != nil || (run.Status == "failed") != failed || len(run.Logs) != 2 ||
+			run.Logs[0].Message != "start" || run.Logs[1].Level != "warn" || run.Logs[1].Message != "warning" || run.Logs[1].Fields["failed"] != failed {
+			t.Fatal(string(doc))
+		}
+	}
+	for _, decide := range []func(context.Context, uuid.UUID, uuid.UUID) (Document, error){s.ApplyRun, s.RejectRun} {
+		doc, err := s.RunArchive(ctx, admin, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(doc, false)
+		doc, err = decide(ctx, admin, docID(t, doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(doc, false)
+	}
+	in.Input = map[string]any{"fail": true}
+	if _, err := s.RunArchive(ctx, admin, in); !errors.Is(err, errExecution) {
+		t.Fatal(err)
+	}
+	list, err := s.ListRuns(ctx, admin, RunFilter{ArchiveID: &in.ArchiveID})
+	if err != nil || len(list) != 3 {
+		t.Fatal(len(list), err)
+	}
+	for i, doc := range list {
+		check(doc, i == 0)
+	}
+	in.Input = map[string]any{"quiet": true}
+	doc, err := s.RunArchive(ctx, admin, in)
+	var quiet struct{ Logs []Document }
+	if err != nil || json.Unmarshal(doc, &quiet) != nil || quiet.Logs == nil || len(quiet.Logs) != 0 {
+		t.Fatal(string(doc), err)
+	}
+}
+
 func TestRunnerUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	for name, r := range map[string]*Runner{
@@ -181,6 +252,21 @@ func TestRunner(t *testing.T) {
 		raw, e = r.Run(t.Context(), Invocation{TimeoutMs: 5000, Source: `export default async ()=>{for(const f of [()=>Deno.readTextFile('/etc/hostname'),()=>Deno.env.get('HOME'),()=>fetch('http://127.0.0.1/')]){try{await f();return {denied:false}}catch(e){if(e.name!=='NotCapable'&&e.name!=='PermissionDenied') throw e}};const d=nitold.html.parse('<section id="s"><div class="c"><b data-x="val">ok</b></div></section>');return {denied:Object.isFrozen(nitold)&&d.first('section#s .c > b[data-x="val"]').text()==='ok'}}`}, h)
 		if e != nil || string(raw) != `{"denied":true}` {
 			t.Fatal("sandbox", string(raw), e)
+		}
+		failures := []error{errors.Join(errTransport, context.DeadlineExceeded), errTransport, errors.New("private details")}
+		raw, e = r.Run(t.Context(), Invocation{TimeoutMs: 5000, Source: `export default async () => {
+			const errors = [];
+			for (let i = 0; i < 3; i++) {
+				try { await nitold.http.fetch('https://gallery.test'); } catch (e) { errors.push(e.message); }
+			}
+			return errors;
+		}`}, func(context.Context, string, Document) (any, error) {
+			err := failures[0]
+			failures = failures[1:]
+			return nil, err
+		})
+		if e != nil || string(raw) != `["broker request timed out","broker transport failed","broker denied request"]` {
+			t.Fatal("broker errors", sidecar, string(raw), e)
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)

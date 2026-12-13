@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -14,17 +15,38 @@ import (
 	"net/netip"
 	"net/textproto"
 	"net/url"
+	"os"
 	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/net/http/httpproxy"
 )
 
 const maxRequest = 1 << 20
 const maxResponse = 4 << 20
 
 var errDenied = fmt.Errorf("%w: broker permission denied", ErrInvalid)
+var errTransport = errors.New("broker transport failed")
+
+// Preserve the timeout classification without exposing resolver or upstream details.
+func transportError(ctx context.Context, err error) error {
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded ||
+		(errors.As(err, &netErr) && netErr.Timeout()) {
+		return fmt.Errorf("%w: %w", errTransport, context.DeadlineExceeded)
+	}
+	return errTransport
+}
+
+func brokerProxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	cfg := httpproxy.FromEnvironment()
+	// Apply the fallback before NO_PROXY matching so exclusions still dial directly.
+	cfg.HTTPSProxy = cmp.Or(cfg.HTTPSProxy, os.Getenv("ALL_PROXY"), os.Getenv("all_proxy"))
+	return cfg.ProxyFunc()(req.URL)
+}
 
 // IsGlobalUnicast also includes reserved addresses and transition mechanisms
 // that can route to an embedded IPv4 destination. They are not broker targets.
@@ -76,6 +98,7 @@ type HTTPBroker struct {
 	// Invocation-scoped; broker RPCs are serialized by converse.
 	jars              map[string]*cookieState
 	allowLoopbackHTTP bool
+	proxyFunc         func(*http.Request) (*url.URL, error)
 	lookupIP          func(context.Context, string, string) ([]netip.Addr, error)
 	tlsConfig         *tls.Config
 }
@@ -145,6 +168,25 @@ func (b *HTTPBroker) transport(ctx context.Context, u *url.URL, method string) (
 	if u.Scheme != "https" || u.User != nil || strings.HasSuffix(u.Host, ":") || (!b.allowLoopbackHTTP && port != "443") || strings.Contains(u.Host, "%") {
 		return nil, errDenied
 	}
+	proxyFn := b.proxyFunc
+	if proxyFn == nil {
+		proxyFn = brokerProxyFromEnvironment
+	}
+	proxyURL, err := proxyFn(&http.Request{URL: u})
+	if err != nil {
+		return nil, transportError(ctx, err)
+	}
+	tr := &http.Transport{TLSClientConfig: b.tlsConfig, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}
+	if proxyURL != nil {
+		// The configured proxy resolves the target; only direct dials use local DNS.
+		switch proxyURL.Scheme {
+		case "http", "https", "socks5", "socks5h":
+			tr.Proxy = http.ProxyURL(proxyURL)
+			return tr, nil
+		default:
+			return nil, errTransport
+		}
+	}
 	var ips []netip.Addr
 	if ip, e := netip.ParseAddr(host); e == nil {
 		ips = []netip.Addr{ip}
@@ -157,7 +199,7 @@ func (b *HTTPBroker) transport(ctx context.Context, u *url.URL, method string) (
 		}
 		ips, e = lookup(ctx, "ip", host)
 		if e != nil {
-			return nil, errDenied
+			return nil, transportError(ctx, e)
 		}
 	}
 	if len(ips) == 0 {
@@ -169,9 +211,10 @@ func (b *HTTPBroker) transport(ctx context.Context, u *url.URL, method string) (
 		}
 	}
 	addr := net.JoinHostPort(ips[0].String(), port)
-	return &http.Transport{DialContext: func(c context.Context, network, _ string) (net.Conn, error) {
+	tr.DialContext = func(c context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(c, network, addr)
-	}, TLSClientConfig: b.tlsConfig, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}, nil
+	}
+	return tr, nil
 }
 func sameOrigin(a, b *url.URL) bool {
 	port := func(u *url.URL) string {
@@ -298,7 +341,7 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 		}
 		resp, e := tr.RoundTrip(req)
 		if e != nil {
-			return result, errors.New("broker transport failed")
+			return result, transportError(ctx, e)
 		}
 		if jar != nil {
 			if e := jar.update(u, resp.Cookies()); e != nil {
@@ -329,7 +372,10 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 		}
 		data, e := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 		resp.Body.Close()
-		if e != nil || len(data) > limit {
+		if e != nil {
+			return result, transportError(ctx, e)
+		}
+		if len(data) > limit {
 			return result, ErrInvalid
 		}
 		headers := map[string]string{}

@@ -1,7 +1,6 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, media } from '../api/client'
+import { media } from '../api/client'
 import type { Archive, Label } from '../api/types'
 import { filterTerms } from '../filters'
 import { useI18n } from '../i18n'
@@ -9,8 +8,6 @@ import { cardLabels, type DisplaySettings } from './display'
 import { useTagStyle } from './preferences'
 import { AddToCategory } from './MembershipPicker'
 import Favorite from '../Favorite'
-import ArchiveEditor, { type MetadataDraft } from '../archive/ArchiveEditor'
-import { Dialog, ErrorBox, Loading } from '../ui'
 import { Download, Pencil } from '../ui/Icons'
 import { isUserLabel, labelTerm } from './tagSearch'
 
@@ -49,49 +46,21 @@ function TagPill({
     </button>
   )
 }
-// Mount the detail query and the draft only for the lifetime of the open dialog.
-function EditDialog({ a, close }: { a: Archive; close: () => void }) {
-  const { t } = useI18n(),
-    [params] = useSearchParams(),
-    [draft, setDraft] = useState<MetadataDraft>({}),
-    client = useQueryClient(),
-    key = ['archive', a.id],
-    detail = useQuery({ queryKey: key, queryFn: () => api.detail(a.id) })
-  return (
-    <Dialog title={t('overview.edit')} close={close}>
-      {detail.error ? (
-        <ErrorBox error={detail.error} retry={detail.refetch} />
-      ) : !detail.data ? (
-        <Loading />
-      ) : (
-        <ArchiveEditor
-          a={detail.data}
-          update={(next) => client.setQueryData(key, next)}
-          draft={draft}
-          setDraft={setDraft}
-          searchLibraryId={params.get('library_id') || a.library_id}
-          onTagClick={close}
-        />
-      )}
-    </Dialog>
-  )
-}
-function Tools({ a }: { a: Archive }) {
-  const { t } = useI18n(),
-    [open, setOpen] = useState(false)
+function Tools({ a, state }: { a: Archive; state: { back: string; queue?: CatalogQueue } }) {
+  const { t } = useI18n()
   return (
     <div className="actions card-tools">
       <Favorite iconOnly id={a.id} value={a.is_favorite} />
       {a.can_manage && (
-        <button
-          type="button"
+        <Link
+          to={'/archives/' + encodeURIComponent(a.id) + '?tab=edit'}
+          state={state}
+          className="button icon-btn"
           title={t('common.edit')}
           aria-label={t('common.edit')}
-          aria-haspopup="dialog"
-          onClick={() => setOpen(true)}
         >
           <Pencil size={15} />
-        </button>
+        </Link>
       )}
       <AddToCategory compact archiveId={a.id} libraryId={a.library_id} />
       <a
@@ -103,7 +72,6 @@ function Tools({ a }: { a: Archive }) {
       >
         <Download size={15} />
       </a>
-      {a.can_manage && open && <EditDialog a={a} close={() => setOpen(false)} />}
     </div>
   )
 }
@@ -351,7 +319,7 @@ export function Gallery({
               <span title={pages}>
                 {done} / {a.page_count}
               </span>
-              <Tools a={a} />
+              <Tools a={a} state={state} />
             </div>
             <CardLabels nameOnly visible={visible} rest={rest} filter={filter} terms={terms} />
           </div>
@@ -374,7 +342,7 @@ export function Gallery({
               <time title={t('browser.sort.created_at')} dateTime={a.created_at}>
                 {Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString(locale)}
               </time>
-              <Tools a={a} />
+              <Tools a={a} state={state} />
             </div>
             {compact && <CardLabels visible={visible} rest={rest} filter={filter} terms={terms} />}
             {extended && (
