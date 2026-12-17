@@ -18,7 +18,7 @@ export type TLSStatus =
 type MetadataKey = 'title' | 'description' | 'sourceUrl' | 'coverPageNo'
 export interface PluginCapabilities {
   http?: { domains: string[]; methods: ('GET' | 'HEAD' | 'POST')[] }
-  'archive.read'?: ('meta' | 'coverThumb' | 'imageHash')[]
+  'archive.read'?: ('meta' | 'coverThumb' | 'imageHash' | 'coverSha1')[]
   'metadata.write'?: MetadataKey[]
   'labels.write'?: { add: boolean; remove: boolean; namespaces: string[] }
 }
@@ -75,6 +75,7 @@ export interface PluginBatchInput {
   config_id: string
   archive_ids: string[]
   dry_run?: boolean
+  delay_ms?: number
 }
 // Batch returns the newly inserted jobs row rather than the projected Jobs REST DTO.
 export interface PluginBatchJob extends Omit<
@@ -94,7 +95,7 @@ export interface PluginBatchJob extends Omit<
   lease_token: number
   dedupe_key: null
   event_seq: number
-  result: null
+  result: NonNullable<JobDTO['result']> | null
   error_code: null
   finished_at: null
 }
@@ -123,6 +124,7 @@ export type RunInputSchema = {
 }
 export interface RunnableConfig extends PluginConfigBase {
   plugin_key: string
+  builtin_differs?: boolean
   version: string
   types: PluginManifest['types']
   description: string
@@ -194,10 +196,11 @@ export interface PluginRun {
   job_id: string
   apply_job_id: string | null
   archive_id: string
+  archive_title?: string
   revision_id: string
   requested_by: string
-  idempotency_key: string
-  apply_idempotency_key: string | null
+  idempotency_key?: string
+  apply_idempotency_key?: string | null
   config_version: number
   grant_version: number
   credential_version: number
@@ -206,6 +209,7 @@ export interface PluginRun {
   status: Exclude<JobStatus, 'queued'>
   dry_run: boolean
   apply_status: 'none' | 'preview' | 'applied' | 'rejected'
+  changed?: boolean | null
   patch_diff: PluginDiff | null
   logs?: PluginLog[]
   applied_at: string | null

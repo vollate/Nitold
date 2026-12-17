@@ -7,10 +7,10 @@
   "entry": "index.js",
   "types": ["metadata", "tagger"],
   "loginFrom": "org.nitold.eh-login",
-  "description": "Fetch titles, source URLs and namespaced tags from E-Hentai or ExHentai via gallery URL, title search or cover reverse-image lookup and the E-Hentai gdata API.",
+  "description": "Fetch titles, source URLs and tags from E-Hentai or ExHentai by gallery reference, title or cover lookup.",
   "capabilities": {
-    "http": { "domains": ["e-hentai.org", "exhentai.org", "api.e-hentai.org", "upld.e-hentai.org"], "methods": ["GET", "POST"] },
-    "archive.read": ["meta", "coverThumb"],
+    "http": { "domains": ["e-hentai.org", "exhentai.org", "upld.e-hentai.org"], "methods": ["GET", "POST"] },
+    "archive.read": ["meta", "coverThumb", "coverSha1"],
     "metadata.write": ["title", "sourceUrl"],
     "labels.write": { "add": true, "remove": false, "namespaces": ["", "artist", "group", "parody", "character", "female", "male", "mixed", "language", "reclass", "other", "cosplayer", "location", "temp", "source", "uploader", "category", "rating", "timestamp"] }
   },
@@ -18,14 +18,17 @@
     "url": { "type": "string", "title": "Gallery URL", "description": "Optional gallery URL or id/token." }
   } },
   "configSchema": { "type": "object", "properties": {
-    "useExhentai": { "type": "boolean", "default": false, "description": "Search ExHentai using bound login cookies instead of public E-Hentai." },
+    "useExhentai": { "type": "boolean", "default": false, "description": "Search ExHentai instead of E-Hentai. A linked login is used for searches on either site. ExHentai requires a login." },
+    "strictMatch": { "type": "boolean", "default": false, "description": "Check candidate titles and reject uncertain matches instead of taking the first gallery like LANraragi. Recommended for automatic application." },
     "useJapaneseTitle": { "type": "boolean", "default": false, "description": "Prefer the Japanese gallery title when available." },
     "overwriteTitle": { "type": "boolean", "default": true, "description": "Set the archive title from gallery metadata." },
-    "includeExpunged": { "type": "boolean", "default": false, "description": "Include expunged galleries in searches." },
-    "useCoverSearch": { "type": "boolean", "default": true, "description": "Allow reverse-image lookup using the archive cover thumbnail." },
-    "searchByCoverFirst": { "type": "boolean", "default": false, "description": "Search by cover before searching by title." },
-    "stripBrackets": { "type": "boolean", "default": true, "description": "Retry empty title searches without bracketed text or file extension." },
-    "languageFilter": { "type": "string", "default": "", "description": "Optional language tag to append to title queries." },
+    "includeExpunged": { "type": "boolean", "default": false, "description": "Send f_sh=on for title searches (LANraragi: Search only expunged galleries). Leave off for normal searches." },
+    "useCoverSearch": { "type": "boolean", "default": false, "description": "Search using the SHA-1 of the original cover file, as in LANraragi. Only the hash is sent unless thumbnail upload is also enabled." },
+    "allowCoverUpload": { "type": "boolean", "default": false, "description": "Send the rendered cover thumbnail to the selected service if the cover hash has no match. Off by default; only used when cover search is enabled." },
+    "searchByCoverFirst": { "type": "boolean", "default": true, "description": "When cover search is enabled, try it before gallery ID and title as in LANraragi. Turn off to try it last instead." },
+    "searchByGid": { "type": "boolean", "default": false, "description": "Try the first numeric gallery ID in square brackets in the cleaned title before title search." },
+    "stripBrackets": { "type": "boolean", "default": true, "description": "Remove translation badges, DL版 and decorative symbols as in ANeo-EHentai 2.8." },
+    "languageFilter": { "type": "string", "default": "", "description": "Try this language for title searches, then retry without the language restriction if there is no confident match." },
     "includeSourceTag": { "type": "boolean", "default": true, "description": "Add the gallery URL as a source label." },
     "includeCategoryTag": { "type": "boolean", "default": true, "description": "Add the gallery category label." },
     "includeUploaderTag": { "type": "boolean", "default": true, "description": "Add the gallery uploader label." },
@@ -36,8 +39,7 @@
   "secretsSchema": {},
   "secretBindings": [
     { "secret": "eh_cookie", "origin": "https://exhentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } },
-    { "secret": "eh_cookie", "origin": "https://e-hentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } },
-    { "secret": "eh_cookie", "origin": "https://upld.e-hentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } }
+    { "secret": "eh_cookie", "origin": "https://e-hentai.org", "pathPrefix": "/", "inject": { "type": "cookie" } }
   ],
   "execution": { "timeoutMs": 60000, "maxHttpRequests": 10 }
 }

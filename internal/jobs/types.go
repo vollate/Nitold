@@ -14,6 +14,27 @@ import (
 const KindCoversGenerate = "covers.generate"
 const KindLibraryScan = "library.scan"
 const KindPluginBatch = "plugin.batch"
+const KindPluginRun = "plugin.run"
+
+// PluginCounts describes completed steps, not search hits. Cancelled or
+// unstarted steps need not contribute to Done.
+type PluginCounts struct {
+	Done      int `json:"done"`
+	Total     int `json:"total"`
+	Failed    int `json:"failed"`
+	Changed   int `json:"changed"`
+	Unchanged int `json:"unchanged"`
+}
+
+func (p PluginCounts) Event() map[string]any {
+	return map[string]any{"done": p.Done, "total": p.Total, "failed": p.Failed, "changed": p.Changed, "unchanged": p.Unchanged}
+}
+
+func (p PluginCounts) Result() map[string]any {
+	v := p.Event()
+	v["completed"] = p.Done // legacy result field
+	return v
+}
 
 var ErrLeaseLost = errors.New("job lease lost")
 

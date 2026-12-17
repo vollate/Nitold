@@ -75,7 +75,7 @@ nitold-plugin-runner (network_mode: none, read_only, cap_drop: ALL, 512 MiB, 128
             "methods": { "type": "array", "uniqueItems": true, "items": { "enum": ["GET", "HEAD", "POST"] } }
           }
         },
-        "archive.read": { "type": "array", "uniqueItems": true, "items": { "enum": ["meta", "coverThumb", "imageHash"] } },
+        "archive.read": { "type": "array", "uniqueItems": true, "items": { "enum": ["meta", "coverThumb", "imageHash", "coverSha1"] } },
         "metadata.write": { "type": "array", "uniqueItems": true, "items": { "enum": ["title", "description", "sourceUrl", "coverPageNo"] } },
         "labels.write": {
           "type": "object",
@@ -153,6 +153,8 @@ declare global {
       readonly invocationId: string;
       readonly type: PluginType;
       readonly dryRun: boolean;
+      /** Archive runs only. A login is linked; the broker still checks both grants. */
+      readonly loginLinked?: boolean;
       readonly config: Readonly<C>;
       readonly input: Readonly<Record<string, unknown>>;
     }
@@ -227,6 +229,8 @@ declare global {
       readonly html: { parse(html: string): HtmlDocument };
       readonly archive: {
         getMeta(): Promise<ArchiveMeta>;
+        /** SHA-1 of the selected cover file before rendering. Requires coverSha1. */
+        readCoverSha1(): Promise<string>;
         readCoverThumb(options?: { maxWidth?: number; maxBytes?: number }): Promise<CoverThumb>;
         readImageHash(pageNo?: number): Promise<{ algorithm: "phash64-v1"; value: string }>;
       };

@@ -47,7 +47,11 @@ const statuses: Partial<Record<number, MessageKey>> = {
 export function formatApiError(error: unknown, t: Translate): string {
   if (error && typeof error === 'object') {
     if ('code' in error && typeof error.code === 'string') {
-      const key = `errors.${error.code}`
+      // The runner stores runtime_unavailable; the HTTP API prefixes it.
+      const key =
+        error.code === 'runtime_unavailable'
+          ? 'errors.plugin_runtime_unavailable'
+          : `errors.${error.code}`
       if (isMessageKey(key)) return t(key)
     }
     if ('status' in error && typeof error.status === 'number') {

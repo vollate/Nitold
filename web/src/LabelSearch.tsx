@@ -25,7 +25,7 @@ export default function LabelSearch({
   id?: string
   submit?: () => void
   clear?: () => void
-  acceptLabel?: (label: Label) => void
+  acceptLabel?: (label: Label, enter: boolean) => void
   q: string
   libraryId?: string
   update: (text: string, replace?: boolean) => void
@@ -70,9 +70,9 @@ export default function LabelSearch({
     setCaret(selectionStart ?? value.length)
     setOpen(!!value.trim())
   }
-  function insert(l: Label) {
+  function insert(l: Label, enter = false) {
     if (acceptLabel) {
-      acceptLabel(l)
+      acceptLabel(l, enter)
       setOpen(false)
       return
     }
@@ -138,7 +138,8 @@ export default function LabelSearch({
             )
           } else if (((e.key === 'Tab' && !e.shiftKey) || e.key === 'Enter') && highlighted) {
             e.preventDefault()
-            insert(items[selected])
+            e.stopPropagation()
+            insert(items[selected], e.key === 'Enter')
           } else if ((e.key === 'Escape' && open) || e.key === 'Enter') {
             e.preventDefault()
             e.stopPropagation()

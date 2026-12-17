@@ -1,6 +1,6 @@
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type { User } from '../api/types'
-import type { useBrowserPreferences } from '../browser/preferences'
+import { useMetadataAutoSave, type useBrowserPreferences } from '../browser/preferences'
 import type { ReaderPreferences } from '../reader/preferences'
 import { LocaleSwitcher, useI18n } from '../i18n'
 import { ThemeSwitcher } from '../theme'
@@ -29,6 +29,7 @@ const groups = [
 
 function General({ user }: { user: User }) {
   const { t } = useI18n()
+  const { autoSave, setAutoSave } = useMetadataAutoSave()
   return (
     <div className="stack">
       <section className="panel stack">
@@ -41,6 +42,16 @@ function General({ user }: { user: User }) {
           <span>{t('locale.label')}</span>
           <LocaleSwitcher />
         </div>
+        {(user.role === 'admin' || user.role === 'manager') && (
+          <label className="pref-row">
+            <span>{t('drawer.autoSaveMetadata')}</span>
+            <input
+              type="checkbox"
+              checked={autoSave}
+              onChange={(e) => setAutoSave(e.target.checked)}
+            />
+          </label>
+        )}
       </section>
       <section className="panel stack">
         <h2>{t('settings.identity')}</h2>

@@ -2,17 +2,38 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"net/http"
+	"github.com/jackc/pgx/v5/pgconn"
 	"nitold/internal/auth"
 	"nitold/internal/plugins"
-	"strconv"
 )
 
 // Plugin package uploads have a separate body budget; do not relax ordinary API limits.
 func pluginResult(w http.ResponseWriter, status int, wrapper string, v any, e error) error {
 	if e != nil {
+		var run *plugins.RunError
+		if errors.As(e, &run) {
+			w.Header().Set("X-Nitold-Job-ID", run.JobID.String())
+		}
+		if plugins.SchemaMismatch(e) {
+			problem(w, http.StatusServiceUnavailable, "plugin_schema_mismatch")
+			return nil
+		}
+		if code, ok := plugins.ExecutionFailureCode(e); ok && !errors.Is(e, plugins.ErrRuntimeUnavailable) {
+			problem(w, http.StatusBadGateway, code)
+			return nil
+		}
+		var db *pgconn.PgError
+		if errors.As(e, &db) {
+			// PostgreSQL error text can include failed patch or config data.
+			return &pgconn.PgError{Code: db.Code}
+		}
 		return e
 	}
 	if status == 204 {
@@ -36,6 +57,31 @@ func pluginIDParam(r *http.Request, key string) (*uuid.UUID, error) {
 	}
 	return &id, nil
 }
+func pluginRunFilter(r *http.Request) (q plugins.RunFilter, err error) {
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return q, auth.ErrInvalidInput
+	}
+	if q.ArchiveID, err = pluginIDParam(r, "archive_id"); err != nil {
+		return
+	}
+	if q.ConfigID, err = pluginIDParam(r, "config_id"); err != nil {
+		return
+	}
+	if vals, ok := params["job_id"]; ok {
+		if q.JobID, err = pluginIDParam(r, "job_id"); err != nil || len(vals) != 1 || q.JobID == nil || *q.JobID == uuid.Nil {
+			return q, auth.ErrInvalidInput
+		}
+	}
+	if raw := params.Get("limit"); raw != "" {
+		q.Limit, err = strconv.Atoi(raw)
+		if err != nil || q.Limit <= 0 || q.Limit > 200 {
+			return q, auth.ErrInvalidInput
+		}
+	}
+	return
+}
+
 func (a *API) pluginAdminRoutes(r chi.Router) {
 	r.Get("/plugins", handle(func(w http.ResponseWriter, r *http.Request) error {
 		v, e := a.Plugins.ListPlugins(r.Context(), actor(r).User.ID)
@@ -165,19 +211,9 @@ func (a *API) pluginRoutes(r chi.Router) {
 		return pluginResult(w, 200, "", v, e)
 	}))
 	r.Get("/runs", handle(func(w http.ResponseWriter, r *http.Request) error {
-		var q plugins.RunFilter
-		var e error
-		if q.ArchiveID, e = pluginIDParam(r, "archive_id"); e != nil {
+		q, e := pluginRunFilter(r)
+		if e != nil {
 			return e
-		}
-		if q.ConfigID, e = pluginIDParam(r, "config_id"); e != nil {
-			return e
-		}
-		if raw := r.URL.Query().Get("limit"); raw != "" {
-			q.Limit, e = strconv.Atoi(raw)
-			if e != nil || q.Limit <= 0 {
-				return auth.ErrInvalidInput
-			}
 		}
 		v, e := a.Plugins.ListRuns(r.Context(), actor(r).User.ID, q)
 		return pluginResult(w, 200, "items", v, e)
@@ -191,7 +227,7 @@ func (a *API) pluginRoutes(r chi.Router) {
 		return pluginResult(w, 201, "", v, e)
 	}))
 	r.Post("/batch", handle(func(w http.ResponseWriter, r *http.Request) error {
-		var in plugins.BatchInput
+		in := plugins.BatchInput{DelayMS: 8000}
 		if e := decode(w, r, &in); e != nil {
 			return e
 		}

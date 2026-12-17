@@ -40,8 +40,10 @@ type secretRef struct {
 }
 type invocationBroker struct {
 	HTTPBroker
-	refs map[string]secretRef
-	logs []Document
+	refs         map[string]secretRef
+	logs         []Document
+	secretValues map[string]struct{}
+	httpFailure  executionFailure
 }
 
 type secretReader func(context.Context, pgx.Tx, uuid.UUID, string) ([]byte, int64, error)
@@ -52,6 +54,17 @@ func (s *Service) invocationBroker(v *snapshot, id uuid.UUID, authorized authori
 }
 func newInvocationBroker(v *snapshot, id uuid.UUID, authorized authorizedTx, read secretReader) *invocationBroker {
 	b := &invocationBroker{HTTPBroker: HTTPBroker{Manifest: v.manifest, Grants: v.grants}, refs: map[string]secretRef{}, logs: []Document{}}
+	b.observeSecret = func(value string) {
+		// If the bound upstream reflects injected credentials, do not retain
+		// them in ordinary log messages or fields. All observed values are
+		// invocation-local and bounded by the broker request/header limits.
+		if value != "" {
+			if b.secretValues == nil {
+				b.secretValues = make(map[string]struct{})
+			}
+			b.secretValues[value] = struct{}{}
+		}
+	}
 	b.Secret = func(ctx context.Context, binding SecretBinding, path, method string) ([]byte, error) {
 		var value []byte
 		e := authorized(ctx, func(tx pgx.Tx) error {
@@ -111,7 +124,24 @@ func (b *invocationBroker) handle(ctx context.Context, method string, raw Docume
 		if json.Unmarshal(raw, &req) != nil {
 			return nil, ErrInvalid
 		}
-		return b.Fetch(ctx, req.URL, req.Options)
+		res, err := b.Fetch(ctx, req.URL, req.Options)
+		// Used for uncaught exceptions and for old plugins which swallow an
+		// HTTP failure and return {}. A successful retry may recover it.
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			b.httpFailure = "timeout"
+		case errors.Is(err, errTransport):
+			b.httpFailure = "network_error"
+		case errors.Is(err, errCredential), res.Status == 401, res.Status == 403:
+			b.httpFailure = "auth_failed"
+		case errors.Is(err, errDenied):
+			b.httpFailure = "permission_denied"
+		case res.Status == 429 || res.Status >= 500:
+			b.httpFailure = "upstream_error"
+		case err == nil && res.Status >= 200 && res.Status < 300:
+			b.httpFailure = ""
+		}
+		return res, err
 	case "log":
 		if len(b.logs) >= 64 || !validLog(raw) {
 			return nil, ErrInvalid

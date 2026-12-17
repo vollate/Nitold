@@ -16,7 +16,11 @@ import { api } from './api/client'
 import type { User } from './api/types'
 import { Brand, ErrorBox, Loading } from './ui'
 import { I18nProvider, LocaleSwitcher, useI18n } from './i18n'
-import { TagColorsContext, useBrowserPreferences } from './browser/preferences'
+import {
+  MetadataAutoSaveContext,
+  TagColorsContext,
+  useBrowserPreferences,
+} from './browser/preferences'
 import { ReaderPreferences } from './reader/preferences'
 import { ThemeProvider, ThemeSwitcher } from './theme'
 import Auth from './Auth'
@@ -241,7 +245,18 @@ function PrivateRoutes({ user }: { user: User }) {
       </Routes>
     </Suspense>
   )
-  return <TagColorsContext value={display.settings.tagColors}>{routes}</TagColorsContext>
+  return (
+    <TagColorsContext value={display.settings.tagColors}>
+      <MetadataAutoSaveContext
+        value={{
+          autoSave: display.settings.autoSaveMetadata,
+          setAutoSave: (v) => display.change({ autoSaveMetadata: v }),
+        }}
+      >
+        {routes}
+      </MetadataAutoSaveContext>
+    </TagColorsContext>
+  )
 }
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={queries}>

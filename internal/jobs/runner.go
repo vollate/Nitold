@@ -140,7 +140,13 @@ func (r *Runner) execute(parent context.Context, j Job) {
 		if errors.Is(err, context.Canceled) {
 			code = ""
 		}
-		err = r.store.Fail(op, j.ID, *j.LeaseOwner, j.LeaseToken, code, time.Second*time.Duration(j.Attempt))
+		var partial *PluginCounts
+		if j.Kind == KindPluginBatch {
+			if counts, ok := result.(PluginCounts); ok {
+				partial = &counts
+			}
+		}
+		err = r.store.fail(op, j.ID, *j.LeaseOwner, j.LeaseToken, code, time.Second*time.Duration(j.Attempt), partial)
 	} else {
 		err = r.store.Complete(op, j.ID, *j.LeaseOwner, j.LeaseToken, result)
 	}

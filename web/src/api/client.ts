@@ -102,11 +102,13 @@ if (typeof window !== 'undefined') {
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
-  constructor(status: number, code: string) {
+  readonly jobId?: string
+  constructor(status: number, code: string, jobId?: string) {
     // Presentation translates the structured error; keep diagnostics locale-neutral.
     super(code || `HTTP ${status}`)
     this.status = status
     this.code = code
+    this.jobId = jobId
   }
 }
 const exempt = new Set(['/auth/login', '/auth/register', '/auth/csrf'])
@@ -177,7 +179,7 @@ async function request<T>(
         continue
       }
     }
-    throw new ApiError(r.status, code)
+    throw new ApiError(r.status, code, r.headers.get('X-Nitold-Job-ID') ?? undefined)
   }
 }
 function query(params: object) {
@@ -220,8 +222,10 @@ export const api = {
     request<{ job: JobDTO }>('/jobs/covers', 'POST', data),
   pluginConfigs: (library_id?: string) =>
     request<RunnableConfigList>('/plugins/configs' + query({ library_id })),
-  listPluginRuns: (params: { archive_id?: string; config_id?: string; limit?: number } = {}) =>
-    list<PluginRun>('/plugins/runs' + query(params)),
+  listPluginRuns: (
+    params: { archive_id?: string; config_id?: string; job_id?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ) => list<PluginRun>('/plugins/runs' + query(params), signal),
   runPlugin: (data: {
     config_id: string
     archive_id: string

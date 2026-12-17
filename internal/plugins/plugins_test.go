@@ -138,12 +138,13 @@ func TestRunArchiveLogs(t *testing.T) {
 		nitold.log.info('start');
 		nitold.log.warn('warning', {failed: !!input.fail});
 		if (input.fail) throw Error('failed');
-		return {};
+		return {title:'Updated title'};
 	}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := s.CreateConfig(ctx, admin, ConfigInput{PluginID: docID(t, pkg), Name: "logs", Enabled: true})
+	cfg, err := s.CreateConfig(ctx, admin, ConfigInput{PluginID: docID(t, pkg), Name: "logs", Enabled: true,
+		Grants: Document(`{"metadata.write":["title"]}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestRunArchiveLogs(t *testing.T) {
 			t.Fatal(string(doc))
 		}
 	}
-	for _, decide := range []func(context.Context, uuid.UUID, uuid.UUID) (Document, error){s.ApplyRun, s.RejectRun} {
+	for _, decide := range []func(context.Context, uuid.UUID, uuid.UUID) (Document, error){s.RejectRun, s.ApplyRun} {
 		doc, err := s.RunArchive(ctx, admin, in)
 		if err != nil {
 			t.Fatal(err)
@@ -187,9 +188,19 @@ func TestRunArchiveLogs(t *testing.T) {
 	}
 	in.Input = map[string]any{"quiet": true}
 	doc, err := s.RunArchive(ctx, admin, in)
-	var quiet struct{ Logs []Document }
-	if err != nil || json.Unmarshal(doc, &quiet) != nil || quiet.Logs == nil || len(quiet.Logs) != 0 {
-		t.Fatal(string(doc), err)
+	var quiet struct {
+		JobID       uuid.UUID `json:"job_id"`
+		ApplyStatus string    `json:"apply_status"`
+		Changed     *bool
+		Logs        []Document
+	}
+	if err != nil || json.Unmarshal(doc, &quiet) != nil || quiet.Logs == nil || len(quiet.Logs) != 0 || quiet.JobID == uuid.Nil ||
+		quiet.ApplyStatus != "none" || quiet.Changed == nil || *quiet.Changed {
+		t.Fatal("empty invocation should finish with no change or logs", err)
+	}
+	runs, err := s.ListRuns(ctx, admin, RunFilter{JobID: &quiet.JobID, Limit: 200})
+	if err != nil || len(runs) != 1 || docID(t, runs[0]) != docID(t, doc) {
+		t.Fatal("single invocation missing from job history", len(runs), err)
 	}
 }
 

@@ -208,18 +208,40 @@ function parseHTML(html) {
 }
 const archive = Object.freeze({
   getMeta: () => rpc("archive.getMeta"),
+  readCoverSha1: () => rpc("archive.readCoverSha1"),
   readCoverThumb: async (options) => {
     const r = await rpc("archive.readCoverThumb", options);
     return { ...r, bytes: bytes(r.bytes) };
   },
   readImageHash: (pageNo = 1) => rpc("archive.readImageHash", { pageNo }),
 });
-let logs = 0;
+let logs = 0, logClosed = false;
 const log = Object.fromEntries(
   ["info", "warn", "error"].map((level) => [level, (message, fields = {}) => {
-    if (++logs <= 64) rpc("log", { level, message, fields }).catch(() => {});
+    if (logClosed || logs >= 64 || typeof message !== "string") return;
+    logs++;
+    rpc("log", { level, message: message.slice(0, 1000), fields }).catch(() => {});
   }]),
 );
+// Stdout carries frames exclusively; ordinary console logging must not mix
+// bytes into the protocol. Use the same bounded sink as the plugin SDK.
+const consoleText = (value) => {
+  if (typeof value === "string") return value;
+  if (value == null || ["number", "bigint", "boolean"].includes(typeof value)) return String(value);
+  return "[object]"; // don't serialize arbitrary objects/responses
+};
+for (const [method, level] of Object.entries({
+  log: "info", info: "info", debug: "info", dir: "info", dirxml: "info", table: "info",
+  group: "info", groupCollapsed: "info", count: "info", timeLog: "info", timeEnd: "info",
+  trace: "warn", warn: "warn", error: "error",
+})) {
+  console[method] = (...args) => {
+    if (!logClosed && logs < 64) log[level](args.slice(0, 16).map(consoleText).join(" "));
+  };
+}
+console.assert = (ok, ...args) => { if (!ok) console.error("Assertion failed", ...args); };
+// These methods have no terminal or console state to operate on here.
+for (const method of ["clear", "countReset", "groupEnd", "time"]) console[method] = () => {};
 Object.defineProperty(globalThis, "nitold", {
   value: Object.freeze({
     archive,
@@ -228,15 +250,25 @@ Object.defineProperty(globalThis, "nitold", {
     log: Object.freeze(log),
   }),
 });
+const failureCodes = new Set(["network_error", "auth_failed", "parse_error", "upstream_error", "timeout", "permission_denied"]);
 try {
   const { source, context } = await receive();
   const { default: run } = await import(
     "data:text/javascript;base64," + b64(enc.encode(source))
   );
   const patch = await run(Object.freeze(context));
+  logClosed = true;
   await tail;
   await send({ jsonrpc: "2.0", method: "result", params: patch });
-} catch {
+} catch (error) {
+  logClosed = true;
   await tail;
-  await send({ jsonrpc: "2.0", method: "failed" });
+  let code = "execution_failed";
+  try {
+    const candidate = error?.code;
+    if (failureCodes.has(candidate)) code = candidate;
+    else if (error instanceof SyntaxError) code = "parse_error";
+    else if (error?.name === "TimeoutError") code = "timeout";
+  } catch { /* never publish arbitrary exception properties */ }
+  await send({ jsonrpc: "2.0", method: "failed", params: code });
 }

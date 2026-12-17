@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+	"nitold/internal/jobs"
 	"nitold/internal/plugins/builtin"
 )
 
@@ -31,7 +35,12 @@ func TestNeoEHentaiLegacyURLInput(t *testing.T) {
 	}
 }
 
-func TestNeoEHentaiGdataWarning(t *testing.T) {
+type neoLookupLog struct {
+	Level, Message string
+	Fields         struct{ Stage, Event, Code string }
+}
+
+func TestNeoEHentaiGdataFailure(t *testing.T) {
 	if _, err := exec.LookPath("deno"); err != nil {
 		t.Skip("requires Deno")
 	}
@@ -43,20 +52,90 @@ func TestNeoEHentaiGdataWarning(t *testing.T) {
 		"config": struct{}{}, "input": map[string]string{"url": "1/a"},
 	}}
 	for _, tc := range []struct {
-		err    error
-		suffix string
-	}{{errTransport, ": broker transport failed"}, {nil, ""}} {
-		var b invocationBroker
-		_, err := NewRunner("deno", "").Run(t.Context(), in, func(ctx context.Context, method string, raw Document) (any, error) {
-			if method == "http.fetch" {
-				return HttpResult{Status: 200, Body: []byte("private response")}, tc.err
+		detail, code, body string
+		status             int
+		err                error
+	}{
+		{"network_error", "network_error", "", 0, errTransport},
+		{"network_timeout", "timeout", "", 0, context.DeadlineExceeded},
+		{"invalid_json", "parse_error", "fixture-private-response", 200, nil},
+		{"gallery_error", "upstream_error", `{"gmetadata":[{"error":"fixture-private-response"}]}`, 200, nil},
+		{"access_denied", "auth_failed", "fixture-private-response", 403, nil},
+	} {
+		t.Run(tc.detail, func(t *testing.T) {
+			var b invocationBroker
+			requests := 0
+			_, err := NewRunner("deno", "").Run(t.Context(), in, func(ctx context.Context, method string, raw Document) (any, error) {
+				if method == "http.fetch" {
+					requests++
+					return HttpResult{Status: tc.status, Body: []byte(tc.body)}, tc.err
+				}
+				return b.handle(ctx, method, raw)
+			})
+			if !errors.Is(err, errExecution) || runErrorCode(err) != tc.code || requests != 1 || len(b.logs) != 3 {
+				t.Fatalf("execution=%v, requests=%d, logs=%d", err, requests, len(b.logs))
 			}
-			return b.handle(ctx, method, raw)
+			var log neoLookupLog
+			// The JS logger returns before its RPC resolves. In particular the
+			// final error must be delivered before the harness sends "failed".
+			last := b.logs[len(b.logs)-1]
+			if json.Unmarshal(last, &log) != nil || log.Level != "error" || log.Fields.Stage != "gdata" || log.Fields.Event != "error" || log.Fields.Code != tc.detail {
+				t.Fatal("missing final diagnostic")
+			}
+			for _, l := range b.logs {
+				if strings.Contains(string(l), "fixture-private-response") || strings.Contains(string(l), "1/a") {
+					t.Fatal("diagnostic leaked response or token")
+				}
+			}
 		})
-		var log struct{ Level, Message string }
-		if err != nil || len(b.logs) != 1 || json.Unmarshal(b.logs[0], &log) != nil || log.Level != "warn" || log.Message != "E-Hentai gdata metadata unavailable"+tc.suffix {
-			t.Fatal(err, log)
+	}
+}
+
+func TestNeoEHentaiRejectedLogin(t *testing.T) {
+	if _, err := exec.LookPath("deno"); err != nil {
+		t.Skip("requires Deno")
+	}
+	pkg, err := builtin.Read("neo-ehentai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		http.SetCookie(w, &http.Cookie{Name: "igneous", Value: "mystery", Path: "/"})
+		fmt.Fprint(w, `<div class="itg"><p>No hits found</p></div>`)
+	}))
+	defer ts.Close()
+	u, _ := url.Parse(ts.URL)
+	m := pkg.Parsed
+	m.Capabilities.HTTP = &HTTPGrant{Domains: []string{u.Hostname()}, Methods: []string{"GET"}}
+	m.SecretBindings[0].Origin = ts.URL
+	b := invocationBroker{HTTPBroker: HTTPBroker{
+		Manifest: m, Grants: m.Capabilities, allowLoopbackHTTP: true, proxyFunc: http.ProxyURL(nil),
+		tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig,
+		Secret: func(context.Context, SecretBinding, string, string) ([]byte, error) {
+			return []byte("igneous=mock-session"), nil
+		},
+	}}
+	in := Invocation{Source: pkg.Source, TimeoutMs: 5000, Context: map[string]any{
+		"config": map[string]any{"useExhentai": true, "languageFilter": "english"},
+	}}
+	_, err = NewRunner("deno", "").Run(t.Context(), in, func(ctx context.Context, method string, raw Document) (any, error) {
+		switch method {
+		case "archive.getMeta":
+			return archiveMeta{Title: "Synthetic title"}, nil
+		case "http.fetch":
+			raw = Document(strings.Replace(string(raw), "https://exhentai.org/", ts.URL+"/", 1))
 		}
+		return b.handle(ctx, method, raw)
+	})
+	var last neoLookupLog
+	if runErrorCode(err) != "auth_failed" || b.httpFailure != "auth_failed" || b.requests.Load() != 1 ||
+		len(b.logs) == 0 || json.Unmarshal(b.logs[len(b.logs)-1], &last) != nil || last.Fields.Code != "authentication_required" {
+		t.Fatal("login denial must fail without a language retry")
+	}
+	jar := b.jars["eh_cookie"]
+	if jar == nil || jar.dirty {
+		t.Fatal("login rejection must not refresh the stored cookie")
 	}
 }
 
@@ -84,35 +163,60 @@ func TestNeoEHentaiHTTPEncoding(t *testing.T) {
 			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 				if r.Method == "GET" {
-					if r.URL.Query().Get("f_search") != "桜声" {
-						t.Error("bad search query", r.URL)
+					if r.URL.RawQuery != "advsearch=1&f_sfu=on&f_sft=on&f_sfl=on&f_search=%E6%A1%9C%E5%A3%B0+language%3Achinese" {
+						t.Error("bad search query")
 					}
-					fmt.Fprint(w, `<a href="/g/1/a/">Other</a><a href="/g/2/b/">桜声</a>`)
+					if r.Header.Get("Cookie") != "session=fixture" {
+						t.Error("linked E-Hentai search was anonymous")
+					}
+					fmt.Fprint(w, `<a href="/g/1/a/"><div class="glink">Other</div></a><a href="/g/2/b/"><div class="glink">桜声</div></a>`)
 					return
 				}
+				if r.URL.Path != "/api.php" || r.Header.Get("Cookie") != "" {
+					t.Error("unexpected API path or credentials")
+				}
+				w.Header().Set("Content-Type", "application/json")
 				var req struct{ GIDList json.RawMessage }
-				if json.NewDecoder(r.Body).Decode(&req) != nil || string(req.GIDList) != `[[2,"b"]]` {
-					t.Error("wrong gallery selected", string(req.GIDList))
+				if json.NewDecoder(r.Body).Decode(&req) != nil || string(req.GIDList) != `[[1,"a"]]` {
+					t.Error("wrong gallery selected")
 				}
 				fmt.Fprintf(w, `{"gmetadata":[{"title_jpn":"桜 &amp; 声","tags":["artist:猫"],"uploader":"%s"}]}`, tc.wire)
 			}))
 			defer ts.Close()
 			local, _ := url.Parse(ts.URL)
 			m := pkg.Parsed
+			m.SecretBindings = slices.Clone(m.SecretBindings)
+			for i, binding := range m.SecretBindings {
+				if binding.Origin == "https://e-hentai.org" {
+					m.SecretBindings[i].Origin = ts.URL
+				}
+			}
 			m.Capabilities.HTTP = &HTTPGrant{Domains: []string{local.Hostname()}, Methods: []string{"GET", "POST"}}
 			broker := invocationBroker{HTTPBroker: HTTPBroker{
 				Manifest: m, Grants: m.Capabilities, allowLoopbackHTTP: true, proxyFunc: http.ProxyURL(nil),
 				tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig,
+				Secret: func(context.Context, SecretBinding, string, string) ([]byte, error) {
+					return []byte("session=fixture"), nil
+				},
 			}}
-			route := strings.NewReplacer("https://e-hentai.org/", ts.URL+"/", "https://api.e-hentai.org/", ts.URL+"/")
 			handle := func(ctx context.Context, method string, params Document) (any, error) {
-				if method == "archive.getMeta" {
+				switch method {
+				case "archive.getMeta":
 					return archiveMeta{Title: "桜声"}, nil
+				case "http.fetch":
+					result, err := broker.handle(ctx, method, Document(strings.Replace(string(params), "https://e-hentai.org/", ts.URL+"/", 1)))
+					if err != nil {
+						return nil, err
+					}
+					r := result.(HttpResult)
+					r.URL = strings.Replace(r.URL, ts.URL+"/", "https://e-hentai.org/", 1)
+					return r, nil
+				default:
+					return broker.handle(ctx, method, params)
 				}
-				return broker.handle(ctx, method, Document(route.Replace(string(params))))
 			}
 			in := Invocation{Source: pkg.Source, TimeoutMs: 5000, Context: map[string]any{
-				"config": map[string]bool{"useJapaneseTitle": true}, "input": struct{}{},
+				"config": map[string]any{"useJapaneseTitle": true, "languageFilter": "chinese"}, "input": struct{}{}, "loginLinked": true,
 			}}
 			raw, err := NewRunner("deno", "").Run(t.Context(), in, handle)
 			if err != nil {
@@ -123,5 +227,100 @@ func TestNeoEHentaiHTTPEncoding(t *testing.T) {
 				t.Fatal(string(raw), err)
 			}
 		})
+	}
+}
+
+// Use a local database and the real worker path. Both outcomes are offline:
+// the success has nothing to search, and the failure lacks an HTTP grant.
+func TestNeoEHentaiResyncAndBatchLogs(t *testing.T) {
+	if _, err := exec.LookPath("deno"); err != nil {
+		t.Skip("requires Deno")
+	}
+	ctx := t.Context()
+	s, admin := loginService(t)
+	s.jobs = jobs.NewStore(s.pool, nil)
+	b, err := builtin.Read("neo-ehentai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	priorManifest := b.Parsed
+	// Model previous permissions, including the legacy API host. Replace only
+	// the fixture source, not the embedded release or actual user configs.
+	priorManifest.Capabilities.HTTP = &HTTPGrant{Domains: []string{"e-hentai.org", "exhentai.org", "api.e-hentai.org", "upld.e-hentai.org"}, Methods: []string{"GET", "POST"}}
+	prior, err := json.Marshal(priorManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const oldSource = "export default () => ({})"
+	old, err := s.Install(ctx, admin, prior, oldSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginID := docID(t, old)
+	cfg, err := s.CreateConfig(ctx, admin, ConfigInput{PluginID: pluginID, Name: "legacy config", Enabled: true,
+		Config: Document(`{"useCoverSearch":false,"languageFilter":"english"}`), Grants: Document(`{"archive.read":["meta"]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	configID := docID(t, cfg)
+	if err := s.SeedBuiltins(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var preserved bool
+	if err := s.pool.QueryRow(ctx, `select entry_source=$2 from qi.js_plugins where id=$1`, pluginID, oldSource).Scan(&preserved); err != nil || !preserved {
+		t.Fatal("startup unexpectedly replaced the prior package", err)
+	}
+	updated, err := s.InstallBuiltin(ctx, admin, b.Name)
+	if err != nil || docID(t, updated) != pluginID {
+		t.Fatal("resync must refresh the existing package", err)
+	}
+	if err := s.pool.QueryRow(ctx, `select enabled and config->>'languageFilter'='english' and grants='{"archive.read":["meta"]}'::jsonb and plugin_id=$2 from qi.plugin_configs where id=$1`, configID, pluginID).Scan(&preserved); err != nil || !preserved {
+		t.Fatal("resync lost config or broadened grants", err)
+	}
+
+	archiveID := pluginTestArchive(t, s)
+	for _, tc := range []struct {
+		title, status, event, code string
+	}{
+		{"---", "succeeded", "no_match", ""},
+		{"Local fixture", "failed", "error", "request_denied"},
+	} {
+		if _, err := s.pool.Exec(ctx, `update qi.archives set title=$1,title_sort=$1 where id=$2`, tc.title, archiveID); err != nil {
+			t.Fatal(err)
+		}
+		queued, err := s.EnqueueBatch(ctx, admin, BatchInput{ConfigID: configID, ArchiveIDs: []uuid.UUID{archiveID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, err := s.jobs.Claim(ctx, uuid.New(), time.Minute)
+		if err != nil || j == nil || j.ID != docID(t, queued) {
+			t.Fatal("batch claim failed", err)
+		}
+		_, err = s.HandleBatch(ctx, *j, func(float64) {})
+		if (tc.status == "failed" && !errors.Is(err, errExecution)) || (tc.status != "failed" && err != nil) {
+			t.Fatal("unexpected batch result", err)
+		}
+		rows, err := s.ListRuns(ctx, admin, RunFilter{JobID: &j.ID, Limit: 200})
+		if err != nil || len(rows) != 1 {
+			t.Fatal("missing run for job", err)
+		}
+		var run struct {
+			Status      string
+			ApplyStatus string  `json:"apply_status"`
+			ErrorCode   *string `json:"error_code"`
+			Changed     *bool
+			Logs        []neoLookupLog
+		}
+		if json.Unmarshal(rows[0], &run) != nil || run.Status != tc.status || run.ApplyStatus != "none" || len(run.Logs) == 0 {
+			t.Fatal("missing durable batch run diagnostics")
+		}
+		if tc.status == "failed" && (run.ErrorCode == nil || *run.ErrorCode != "permission_denied") ||
+			tc.status == "succeeded" && (run.ErrorCode != nil || run.Changed == nil || *run.Changed) {
+			t.Fatal("bad failure classification or unchanged status")
+		}
+		last := run.Logs[len(run.Logs)-1]
+		if last.Fields.Event != tc.event || last.Fields.Code != tc.code {
+			t.Fatal("missing terminal lookup event in persisted logs")
+		}
 	}
 }

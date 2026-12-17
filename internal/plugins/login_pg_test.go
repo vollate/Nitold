@@ -109,7 +109,7 @@ func TestLoginConfigLifecycle(t *testing.T) {
 	}
 	for _, doc := range rows.Items {
 		var item map[string]Document
-		if json.Unmarshal(doc, &item) != nil || len(item) != 10 || string(item["plugin_key"]) != `"org.nitold.neo-ehentai"` {
+		if json.Unmarshal(doc, &item) != nil || len(item) != 11 || string(item["builtin_differs"]) != "false" || string(item["plugin_key"]) != `"org.nitold.neo-ehentai"` {
 			t.Fatal(string(doc))
 		}
 		for _, key := range []string{"id", "plugin_id", "plugin_key", "library_id", "name", "enabled", "version", "types", "description", "input_schema"} {
@@ -207,7 +207,7 @@ func TestLinkedArchiveSnapshot(t *testing.T) {
 	if _, err := s.RunArchive(ctx, admin, invalid); !errors.Is(err, ErrInvalid) {
 		t.Fatal("invalid manual input", err)
 	}
-	// A prior installation retains its approved manifest after a startup seed.
+	// Preserve a manually installed pre-schema variant not known to be a shipped build.
 	var prior Document
 	if err := s.pool.QueryRow(ctx, `select manifest-'inputSchema' from qi.js_plugins where id=$1`, v.plugin).Scan(&prior); err != nil {
 		t.Fatal(err)
@@ -216,7 +216,7 @@ func TestLinkedArchiveSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `update qi.js_plugins set manifest=$2,package_sha256=$3 where id=$1`, v.plugin, prior, sum); err != nil {
+	if _, err := s.pool.Exec(ctx, `update qi.js_plugins set manifest=$2,package_sha256=$3,installed_by=$4 where id=$1`, v.plugin, prior, sum, admin); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SeedBuiltins(ctx); err != nil {
@@ -224,9 +224,10 @@ func TestLinkedArchiveSnapshot(t *testing.T) {
 	}
 	rows, err := s.ListRunnableConfigs(ctx, admin, nil)
 	var item struct {
-		Schema struct{ Properties map[string]Document } `json:"input_schema"`
+		Schema  struct{ Properties map[string]Document } `json:"input_schema"`
+		Differs bool                                     `json:"builtin_differs"`
 	}
-	if err != nil || len(rows.Items) != 1 || json.Unmarshal(rows.Items[0], &item) != nil || item.Schema.Properties["url"] == nil {
+	if err != nil || len(rows.Items) != 1 || json.Unmarshal(rows.Items[0], &item) != nil || !item.Differs || item.Schema.Properties["url"] == nil {
 		t.Fatal("missing manual inputs for existing builtin", rows, err)
 	}
 	if _, err := s.RunArchive(ctx, admin, invalid); !errors.Is(err, ErrInvalid) {
@@ -236,7 +237,7 @@ func TestLinkedArchiveSnapshot(t *testing.T) {
 	if err := s.pool.QueryRow(ctx, `select exists(select from qi.jobs where kind='plugin.run') or exists(select from qi.plugin_runs)`).Scan(&recorded); err != nil || recorded {
 		t.Fatal("invalid input created job/run", recorded, err)
 	}
-	e = s.pool.QueryRow(ctx, `insert into qi.jobs(kind,library_id,archive_id,requested_by,status,lease_owner,lease_until,lease_token,attempt,max_attempts) values('plugin.run',$1,$2,$3,'running',$4,now()+interval '1 minute',1,1,1) returning id`, v.library, v.ID, admin, uuid.New()).Scan(&v.job)
+	e = s.pool.QueryRow(ctx, `insert into qi.jobs(kind,library_id,archive_id,requested_by,status,lease_owner,lease_until,lease_token,attempt,max_attempts) values('plugin.run',$1,$2,$3,'running',$4,now()+interval '1 minute',1,1,1) returning id,lease_token`, v.library, v.ID, admin, uuid.New()).Scan(&v.job, &v.leaseToken)
 	if e != nil {
 		t.Fatal(e)
 	}

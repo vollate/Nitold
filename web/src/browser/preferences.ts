@@ -4,6 +4,14 @@ import { displaySettings, type DisplaySettings } from './display'
 import { normalizeTagColors, resolveTagColor, type TagColors } from './tagColors'
 
 export const TagColorsContext = createContext<TagColors>({})
+export const MetadataAutoSaveContext = createContext({
+  autoSave: false,
+  setAutoSave: (_value: boolean) => {},
+})
+
+export function useMetadataAutoSave() {
+  return useContext(MetadataAutoSaveContext)
+}
 
 export function useTagStyle() {
   const colors = useContext(TagColorsContext)

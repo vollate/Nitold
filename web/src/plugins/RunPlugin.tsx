@@ -1,8 +1,8 @@
 import { type ReactNode, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { jobLink } from '../api/links'
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import type {
   Archive,
   PluginDiff,
@@ -12,16 +12,29 @@ import type {
   RunInputSchema,
   User,
 } from '../api/types'
-import { useI18n } from '../i18n'
+import { formatApiError, useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading, useRequiredFieldMessages } from '../ui'
 import { Puzzle, Refresh } from '../ui/Icons'
+
+const metadataFields = ['title', 'description', 'sourceUrl', 'coverPageNo'] as const
+
+export function isUnchangedRun(run: PluginRun) {
+  if (run.status !== 'succeeded') return false
+  if (run.changed != null) return !run.changed
+  const patch = run.patch_diff?.patch
+  // Legacy previews did not record changed, but an empty patch is conclusive.
+  return (
+    !!patch &&
+    !metadataFields.some((key) => key in patch) &&
+    !patch.addLabels?.length &&
+    !patch.removeLabels?.length
+  )
+}
 
 export function PatchPreview({ diff }: { diff: PluginDiff }) {
   const { t } = useI18n()
   const { patch, before } = diff
-  const fields = (['title', 'description', 'sourceUrl', 'coverPageNo'] as const).filter(
-    (k) => k in patch,
-  )
+  const fields = metadataFields.filter((k) => k in patch)
   const labels = {
     title: 'common.title',
     description: 'drawer.description',
@@ -58,44 +71,184 @@ export function PatchPreview({ diff }: { diff: PluginDiff }) {
   )
 }
 
-export function PluginLogs({ logs }: { logs?: PluginLog[] }) {
+function logFields(fields?: PluginLog['fields']) {
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return []
+  // The backend authorizes and sanitizes these records. As defense in depth,
+  // only display scalar fields and skip obvious credential-bearing keys.
+  const sensitive = /authorization|cookie|password|passwd|secret|credential|token|apikey|sessionid/i
+  return Object.entries(fields).filter(
+    ([key, value]) =>
+      !sensitive.test(key.replace(/[^a-z0-9]/gi, '')) &&
+      (value === null || ['string', 'number', 'boolean'].includes(typeof value)),
+  )
+}
+
+function isLookup(log: PluginLog) {
+  return log.message === 'NeoEHentai lookup' || log.message === 'NeoEHentai lookup failed'
+}
+
+function LookupMiss({ logs }: { logs: PluginLog[] }) {
   const { t } = useI18n()
-  if (!logs?.length) return null
+  const steps = logs.map((l) => l.fields)
+  const searches = steps.filter((f) => f?.stage === 'title' && f.event === 'miss')
+  const empty = searches.length > 0 && searches.every((f) => f?.candidates === 0)
+  const relaxed =
+    searches.some((f) => f?.languageFiltered === true) &&
+    searches.some((f) => f?.languageFiltered === false)
+  const coverSkip = steps.find((f) => f?.stage === 'cover' && f.event === 'skip')
+  function coverResult() {
+    if (coverSkip?.code === 'cover_permission_denied') return t('plugin.coverDenied')
+    if (coverSkip?.code === 'cover_sdk_unavailable') return t('plugin.coverUpdate')
+    if (steps.some((f) => f?.code === 'thumbnail_unavailable'))
+      return t('plugin.thumbnailUnavailable')
+    if (steps.some((f) => f?.stage === 'cover_hash' && f.event === 'miss'))
+      return t('plugin.coverMiss')
+    return t(
+      steps.some((f) => f?.stage === 'cover') ? 'plugin.coverUnavailable' : 'plugin.coverNotTried',
+    )
+  }
   return (
-    <div className="plugin-logs" role="status">
-      <strong>{t('plugin.logs')}</strong>
-      {logs.map(({ level, message, fields }, i) => (
-        <div key={i}>
-          <span className="badge" data-level={level}>
-            {level.toUpperCase()}
-          </span>
-          <span>
-            {message}
-            {fields &&
-              Object.entries(fields).map(([key, value]) => (
-                <small key={key}>{` ${key}=${value}`}</small>
-              ))}
-          </span>
-        </div>
-      ))}
+    <div className="plugin-result" role="status">
+      <strong>{t('plugin.noMatch')}</strong>
+      <div>
+        {empty
+          ? t('plugin.titleEmpty', { count: searches.length })
+          : searches.length > 0
+            ? t('plugin.titleUncertain')
+            : null}{' '}
+        {empty && relaxed && t('plugin.languageRemoved')} {coverResult()}
+      </div>
+      <div>
+        {searches.some((f) => f?.expunged) ? t('plugin.tryNormalSearch') : t('plugin.tryUrl')}
+      </div>
     </div>
   )
 }
 
-export function useRunDecision(done?: (run: PluginRun) => void) {
+export function PluginLogs({ logs, showEmpty }: { logs?: PluginLog[]; showEmpty?: boolean }) {
+  const { t } = useI18n()
+  const entries = Array.isArray(logs)
+    ? logs.filter(
+        (log) =>
+          log && ['info', 'warn', 'error'].includes(log.level) && typeof log.message === 'string',
+      )
+    : []
+  if (!entries.length) return showEmpty ? <p>{t('plugin.noLogs')}</p> : null
+  const fold = entries.length > 2 || entries.some(isLookup)
+  const rows = entries.map(({ level, message, fields }, i) => (
+    <div className="plugin-log-line" key={i}>
+      <span className="badge" data-level={level}>
+        {level.toUpperCase()}
+      </span>
+      <span>
+        {message}
+        {logFields(fields).map(([key, value]) => (
+          <small key={key}>{` ${key}=${value}`}</small>
+        ))}
+      </span>
+    </div>
+  ))
+  if (!fold)
+    return (
+      <div className="plugin-logs">
+        <strong>{t('plugin.logs')}</strong>
+        {rows}
+      </div>
+    )
+  const error = entries.filter((l) => l.level === 'error').at(-1)
+  const code = error?.fields?.code
+  const explanation =
+    code === 'invalid_gallery_reference'
+      ? t('plugin.invalidUrl')
+      : code === 'rate_limited'
+        ? t('errors.rate_limited')
+        : code === 'request_denied' || code === 'bound_request_denied'
+          ? t('plugin.checkGrants')
+          : null
+  return (
+    <div className="plugin-logs">
+      {error && <div>{isLookup(error) ? explanation : error.message}</div>}
+      <details>
+        <summary>{t('plugin.logDetails', { count: entries.length })}</summary>
+        {rows}
+      </details>
+    </div>
+  )
+}
+
+export function UnchangedResult({ run }: { run: PluginRun }) {
+  const { t } = useI18n()
+  const steps = run.logs?.filter(isLookup) ?? []
+  const event = steps.at(-1)?.fields
+  if (event?.stage === 'lookup' && event.event === 'no_match') return <LookupMiss logs={steps} />
+  if (event?.stage === 'gdata' && event.event === 'hit') return <p>{t('plugin.upToDate')}</p>
+  return <p>{t('plugin.noChanges')}</p>
+}
+
+function PluginRequestError({ error }: { error: Error }) {
+  const { t } = useI18n()
+  const failure = error instanceof ApiError ? error : null
+  const id = failure?.jobId
+  const history = useQuery({
+    queryKey: ['plugin-runs', 'failure', id],
+    enabled: !!id,
+    gcTime: 0,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const { items } = await api.listPluginRuns({ job_id: id, limit: 1 }, signal)
+      return items?.find((run) => run.job_id === id) ?? null
+    },
+  })
+  const run = history.error ? null : history.data
+  const generic = failure?.status === 503 && (!failure.code || failure.code === 'unavailable')
+  const code = generic && run?.error_code ? run.error_code : failure?.code
+  const message =
+    generic && (!code || code === 'unavailable')
+      ? t('plugin.serviceError')
+      : formatApiError({ code, status: failure?.status }, t)
+  return (
+    <>
+      <div className="alert" role="alert">
+        {message}{' '}
+        {failure && (
+          <code>
+            HTTP {failure.status}
+            {code && ` · ${code}`}
+          </code>
+        )}{' '}
+        {id && (
+          <Link className="text-link" to={jobLink(id)}>
+            {t('jobs.plugin.runs')} →
+          </Link>
+        )}
+      </div>
+      {id &&
+        (history.isPending ? (
+          <Loading />
+        ) : history.error ? (
+          <ErrorBox error={history.error} />
+        ) : (
+          <PluginLogs logs={run?.logs} showEmpty />
+        ))}
+    </>
+  )
+}
+
+function refreshRuns(client: QueryClient, appliedArchiveId?: string) {
+  const keys: string[][] = [['plugin-runs']]
+  if (appliedArchiveId)
+    keys.push(['archive', appliedArchiveId], ['archives'], ['categories'], ['libraries'])
+  return Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })))
+}
+
+// Only historical previews in the admin console still need a decision.
+export function useRunDecision() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: ({ id, apply }: { id: string; apply: boolean }) =>
       apply ? api.applyPluginRun(id) : api.rejectPluginRun(id),
-    onSuccess: async (run) => {
-      const keys: string[][] = [['plugin-runs']]
-      if (run.apply_status === 'applied')
-        keys.push(['archive', run.archive_id], ['archives'], ['categories'], ['libraries'])
-      // The reader holds its own snapshot; refresh it alongside the active queries.
-      const refresh = Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })))
-      done?.(run)
-      await refresh
-    },
+    onSuccess: (run) =>
+      refreshRuns(client, run.apply_status === 'applied' ? run.archive_id : undefined),
   })
 }
 
@@ -105,10 +258,11 @@ type Props =
       archive: Target
       role?: User['role']
       batch?: never
+      userId?: never
       iconOnly?: boolean
       onApplied?: () => void
     }
-  | { batch: Target[]; archive?: never }
+  | { batch: Target[]; userId: string; archive?: never; role?: never; onApplied?: never }
 export function RunPluginButton(props: Props) {
   const { button, dialog } = useRunPlugin(props)
   return (
@@ -122,8 +276,7 @@ export function RunPluginButton(props: Props) {
 // The batch trigger lives in a popover, but its dialog must be rendered outside it.
 export function useRunPlugin(props: Props) {
   const { t } = useI18n(),
-    [open, setOpen] = useState(false),
-    [applied, setApplied] = useState(false)
+    [open, setOpen] = useState(false)
   const library = props.archive?.library_id
   const configs = useQuery({
     queryKey: ['plugin-configs', library ?? 'all'],
@@ -143,12 +296,6 @@ export function useRunPlugin(props: Props) {
   const runtime = configs.data?.runtime
   const title = t('plugin.run')
   const iconOnly = props.archive && props.iconOnly
-  function close(run?: PluginRun) {
-    const success = run?.apply_status === 'applied'
-    if (success && props.archive) props.onApplied?.()
-    setApplied(success)
-    setOpen(false)
-  }
   let status
   if (configs.isPending || (configs.isFetching && (props.archive || !eligible.length)))
     status = <Loading />
@@ -157,7 +304,7 @@ export function useRunPlugin(props: Props) {
   else if (runtime?.available === false)
     status = (
       <div className="actions">
-        <p role="status">{t('plugin.runtimeUnavailable')}</p>
+        <p role="status">{t('errors.plugin_runtime_unavailable')}</p>
         <button className="btn-compact" onClick={() => configs.refetch()}>
           <Refresh /> {t('common.refresh')}
         </button>
@@ -182,10 +329,7 @@ export function useRunPlugin(props: Props) {
       className={iconOnly ? 'icon-btn' : props.archive ? 'btn-compact' : undefined}
       aria-label={title}
       title={title}
-      onClick={() => {
-        setApplied(false)
-        setOpen(true)
-      }}
+      onClick={() => setOpen(true)}
     >
       {props.archive ? (
         <>
@@ -197,15 +341,8 @@ export function useRunPlugin(props: Props) {
       )}
     </button>
   )
-  const dialog = (
-    <>
-      {applied && (
-        <small className={iconOnly ? 'sr-only' : undefined} role="status">
-          {t('plugin.applySuccess')}
-        </small>
-      )}
-      {open && <RunPluginDialog {...props} configs={eligible} status={status} close={close} />}
-    </>
+  const dialog = open && (
+    <RunPluginDialog {...props} configs={eligible} status={status} close={() => setOpen(false)} />
   )
   return { button, dialog }
 }
@@ -259,52 +396,74 @@ function readInputs(schema: RunInputSchema | null | undefined, data: FormData) {
   return input
 }
 
+function batchDelaySeconds(key: string) {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw && /^\d+$/.test(raw)) {
+      const ms = Number(raw)
+      if (ms <= 600_000 && ms % 100 === 0) return ms / 1000
+    }
+  } catch {
+    // Storage may be disabled in this browser.
+  }
+  return 8
+}
+
 function RunPluginDialog({
   configs,
   status,
   close,
   archive,
   batch,
-}: Props & { configs: RunnableConfig[]; status: ReactNode; close: (run?: PluginRun) => void }) {
+  userId,
+  role,
+  onApplied,
+}: Props & { configs: RunnableConfig[]; status: ReactNode; close: () => void }) {
   const { t } = useI18n(),
     client = useQueryClient(),
     fieldMessages = useRequiredFieldMessages()
-  const [selected = configs[0]?.id, setSelected] = useState<string>(),
-    [dry, setDry] = useState(true)
-  const [preview, setPreview] = useState<PluginRun>(),
-    [job, setJob] = useState('')
+  const [selected = configs[0]?.id, setSelected] = useState<string>()
   const config = configs.find((c) => c.id === selected)
   const schema = archive && config?.input_schema
+  const delayKey = `nitold.batchDelayMs.${userId}.${config?.plugin_key || config?.plugin_id || selected}`
   const start = useMutation({
     gcTime: 0,
-    mutationFn: async (input: Record<string, unknown>) => {
+    mutationFn: async (data: FormData) => {
       if (batch) {
+        const delayMs = Math.round(Number(data.get('delay')) * 1000)
         const result = await api.startPluginBatch({
           config_id: selected,
           archive_ids: batch.map((a) => a.id),
-          dry_run: dry,
+          dry_run: false,
+          delay_ms: delayMs,
         })
-        setJob(result.job.id)
+        try {
+          localStorage.setItem(delayKey, String(delayMs))
+        } catch {
+          // The batch is already queued even if this preference cannot be saved.
+        }
         void client.invalidateQueries({ queryKey: ['jobs'] })
-      } else {
-        setPreview(
-          await api.runPlugin({
-            config_id: selected,
-            archive_id: archive.id,
-            dry_run: true,
-            ...(Object.keys(input).length ? { input } : {}),
-          }),
-        )
-        void client.invalidateQueries({ queryKey: ['plugin-runs'] })
+        return { job: result.job.id }
       }
+      const input = readInputs(schema, data)
+      const run = await api.runPlugin({
+        config_id: selected,
+        archive_id: archive.id,
+        dry_run: false,
+        ...(Object.keys(input).length ? { input } : {}),
+      })
+      const applied = run.apply_status === 'applied' && run.status !== 'failed'
+      void refreshRuns(client, applied ? archive.id : undefined)
+      if (applied) onApplied?.()
+      return { run }
     },
   })
-  const failed = preview?.status === 'failed'
-  const canStart = (!preview || failed) && !job
-  const canDecide = !failed && preview?.apply_status === 'preview'
-  const decision = useRunDecision(close),
-    busy = start.isPending || decision.isPending
-  if (status && !preview && !job && !busy)
+  const { run, job } = start.data ?? {}
+  const failed = run?.status === 'failed'
+  const unchanged = !!run && isUnchangedRun(run)
+  const canStart = (!run || failed || unchanged) && !job
+  const busy = start.isPending
+  if (status && !run && !job && !busy)
     return (
       <Dialog title={t('plugin.run')} close={close}>
         <div className="plugin-form stack">{status}</div>
@@ -313,12 +472,12 @@ function RunPluginDialog({
   return (
     <Dialog title={t('plugin.run')} close={close} busy={busy}>
       <form
+        className="plugin-run"
         {...fieldMessages}
         autoComplete="off"
         onSubmit={(e) => {
           e.preventDefault()
-          if (config && canStart && !busy)
-            start.mutate(readInputs(schema, new FormData(e.currentTarget)))
+          if (config && canStart && !busy) start.mutate(new FormData(e.currentTarget))
         }}
       >
         <fieldset className="plugin-form stack" disabled={busy}>
@@ -326,7 +485,7 @@ function RunPluginDialog({
             <div className="notice" role="status">
               {t('plugin.queued')} ·{' '}
               <Link className="text-link" to={jobLink(job)} state={{ back: '/' + location.search }}>
-                {t('settings.tab.jobs')} →
+                {t('plugin.trackBatch')} →
               </Link>
             </div>
           ) : (
@@ -338,10 +497,8 @@ function RunPluginDialog({
                   value={selected}
                   onChange={(e) => {
                     setSelected(e.target.value)
-                    setPreview(undefined)
                     start.reset()
                   }}
-                  disabled={!!preview && !failed}
                 >
                   {configs.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -352,61 +509,81 @@ function RunPluginDialog({
                   ))}
                 </select>
               </label>
-              {archive && config?.description && <p>{config.description}</p>}
+              {config?.builtin_differs && (
+                <div className="notice" role="status">
+                  {t('plugin.resyncHint')}{' '}
+                  {role === 'admin' ? (
+                    <Link className="text-link" to="/settings?tab=plugins">
+                      {t('plugin.openSettings')} →
+                    </Link>
+                  ) : (
+                    t('plugin.contactAdmin')
+                  )}
+                </div>
+              )}
+              {archive && config?.description && !run && !start.isError && (
+                <small>{config.description}</small>
+              )}
+              {unchanged && <UnchangedResult run={run} />}
               {canStart && schema && <TemporaryInputs key={selected} schema={schema} />}
               {batch && (
                 <label>
-                  {t('plugin.mode')}
-                  <select
-                    value={dry ? 'preview' : 'apply'}
-                    onChange={(e) => setDry(e.target.value === 'preview')}
-                  >
-                    <option value="preview">{t('plugin.dry')}</option>
-                    <option value="apply">{t('plugin.auto')}</option>
-                  </select>
+                  {t('plugin.batchDelay')}
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min={0}
+                    max={600}
+                    step={0.1}
+                    required
+                    key={delayKey}
+                    name="delay"
+                    defaultValue={batchDelaySeconds(delayKey)}
+                  />
+                  <small>{t('plugin.batchDelayHint')}</small>
                 </label>
               )}
               {failed ? (
                 <div className="alert" role="alert">
                   {t('jobs.status.failed')}
-                  {preview.error_code && (
+                  {run.error_code && (
                     <>
                       {' '}
-                      · <code>{preview.error_code}</code>
+                      · {formatApiError({ code: run.error_code }, t)} <code>{run.error_code}</code>
                     </>
                   )}
                 </div>
               ) : (
-                preview?.patch_diff && <PatchPreview diff={preview.patch_diff} />
+                !unchanged &&
+                run?.apply_status === 'applied' && (
+                  <>
+                    <div className="notice" role="status">
+                      {t('plugin.applySuccess')}
+                    </div>
+                    {run.patch_diff && <PatchPreview diff={run.patch_diff} />}
+                  </>
+                )
               )}
-              <PluginLogs logs={preview?.logs} />
+              <PluginLogs key={run?.id} logs={run?.logs} showEmpty={failed || unchanged} />
             </>
           )}
-          {(start.error || decision.error) && <ErrorBox error={start.error || decision.error} />}
-          {(canStart || canDecide) && (
+          {start.error && <PluginRequestError error={start.error} />}
+          {!job && (
             <div className="actions dialog-actions">
-              {canStart && (
+              {canStart ? (
                 <button type="submit" className="primary" disabled={!config}>
-                  {t(batch ? 'plugin.startBatch' : failed ? 'common.retry' : 'plugin.dry')}
+                  {t(
+                    batch
+                      ? 'plugin.startBatch'
+                      : failed || unchanged || start.isError
+                        ? 'common.retry'
+                        : 'plugin.run',
+                  )}
                 </button>
-              )}
-              {canDecide && (
-                <>
-                  <button
-                    type="button"
-                    className="ghost"
-                    onClick={() => decision.mutate({ id: preview.id, apply: false })}
-                  >
-                    {t('plugin.discard')}
-                  </button>
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() => decision.mutate({ id: preview.id, apply: true })}
-                  >
-                    {t('plugin.apply')}
-                  </button>
-                </>
+              ) : (
+                <button type="button" onClick={close}>
+                  {t('common.close')}
+                </button>
               )}
             </div>
           )}

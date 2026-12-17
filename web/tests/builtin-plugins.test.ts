@@ -12,7 +12,7 @@ const parser = harness.slice(
   harness.indexOf('const archive ='),
 )
 const parse = Function(`${parser}\nreturn parseHTML;`)()
-const api = 'https://api.e-hentai.org/api.php'
+const api = 'https://e-hentai.org/api.php'
 const gallery = {
   title: 'English &amp; Title',
   title_jpn: '日本語 &#x26; 名',
@@ -23,26 +23,37 @@ const gallery = {
   rating: '4.5',
 }
 const good = { gmetadata: [gallery] }
-const thumb = { bytes: new Uint8Array([97, 98, 99]), mime: 'image/webp' }
-function response(body: unknown, type = 'text/html', url?: string) {
+const thumb = { bytes: new Uint8Array([1, 2, 3]), mime: 'image/webp' }
+function response(body: unknown, type = 'text/html', url?: string, status = 200) {
   return {
-    ok: true,
+    ok: status >= 200 && status < 300,
+    status,
     url,
     headers: { 'content-type': type },
     text: async () => String(body),
-    json: async () => body,
+    json: async () => (typeof body === 'string' ? JSON.parse(body) : body),
   }
 }
-function setup(responses: ReturnType<typeof response>[], meta = {}) {
+function setup(responses: (ReturnType<typeof response> | Error)[], meta = {}, coverError?: Error) {
   const calls: { url: string; options: any }[] = [],
-    warnings: string[] = []
-  let covers = 0
+    logs: { level: string; message: string; fields: Record<string, unknown> }[] = []
+  const logger =
+    (level: string) =>
+    (message: string, fields: Record<string, unknown> = {}) =>
+      logs.push({ level, message, fields })
+  let covers = 0,
+    thumbnails = 0
   Object.assign(globalThis, {
     nitold: {
       archive: {
         getMeta: async () => ({ title: '', labels: [], ...meta }),
-        readCoverThumb: async () => {
+        readCoverSha1: async () => {
           covers++
+          if (coverError) throw coverError
+          return 'a9993e364706816aba3e25717850c26c9cd0d89d'
+        },
+        readCoverThumb: async () => {
+          thumbnails++
           return thumb
         },
       },
@@ -51,14 +62,15 @@ function setup(responses: ReturnType<typeof response>[], meta = {}) {
           calls.push({ url, options })
           const r = responses.shift()
           assert.ok(r, 'unexpected HTTP request')
+          if (r instanceof Error) throw r
           return { ...r, url: r.url ?? url }
         },
       },
       html: { parse },
-      log: { warn: (msg: string) => warnings.push(msg) },
+      log: { info: logger('info'), warn: logger('warn'), error: logger('error') },
     },
   })
-  return { calls, warnings, covers: () => covers }
+  return { calls, logs, covers: () => covers, thumbnails: () => thumbnails }
 }
 
 for (const [name, body, type, ok, message] of [
@@ -105,6 +117,7 @@ test('NeoEHentai fetches gdata directly and constructs a deduplicated, namespace
     [api],
   )
   assert.equal(calls[0].options.method, 'POST')
+  assert.equal(calls[0].options.credentials, 'omit')
   assert.deepEqual(JSON.parse(calls[0].options.body), {
     method: 'gdata',
     gidlist: [[123, 'abc']],
@@ -189,70 +202,278 @@ test('NeoEHentai repairs only whole, reversible Latin-1 misreads of CJK uploader
     assert.equal(await uploader(name), name)
 })
 
-test('NeoEHentai recognizes explicit short URLs and existing archive references without searching', async () => {
-  const url = 'exhentai.org/g/123/abc'
-  for (const [input, meta] of [
-    [{ galleryUrl: '123/abc' }, {}],
-    [{ url }, {}],
-    [{}, { sourceUrl: url }],
-    [{}, { labels: [{ namespace: 'source', value: url }] }],
-    [{}, { title: `prefix ${url} suffix` }],
-    [{}, { displayName: `${url}.zip` }],
-  ]) {
+test('NeoEHentai prioritizes explicit references, then source metadata, preserving the source host', async () => {
+  const short = 'exhentai.org/g/123/abc'
+  for (const [input, meta, host, tagged] of [
+    [{ galleryUrl: '123/abc' }, { sourceUrl: short }, 'e-hentai.org', false],
+    [{ url: short }, {}, 'exhentai.org', false],
+    [{ url: ' ', galleryUrl: short }, {}, 'exhentai.org', false],
+    [{}, { sourceUrl: short }, 'exhentai.org', false],
+    [{}, { labels: [{ namespace: 'source', value: `https://${short}/` }] }, 'exhentai.org', true],
+    [{}, { title: `prefix ${short} suffix` }, 'exhentai.org', false],
+    [{}, { displayName: `${short}.zip` }, 'exhentai.org', false],
+  ] as const) {
     const { calls } = setup([response(good)], meta)
-    const patch = await neo({ config: {}, input })
+    const patch = await neo({ config: { searchByCoverFirst: true, searchByGid: true }, input })
     assert.deepEqual(
       calls.map((c) => c.url),
       [api],
     )
+    assert.equal(calls[0].options.credentials, 'omit')
     assert.equal(patch.title, 'English & Title')
+    assert.equal(patch.sourceUrl, `https://${host}/g/123/abc/`)
+    assert.equal(
+      patch.addLabels.some((l: any) => l.namespace === 'source'),
+      !tagged,
+    )
+  }
+  for (const input of [
+    'https://not-e-hentai.org/g/123/abc',
+    'https://exhentai.org.example/g/123/abc',
+    '0/abc',
+    '123/abc/extra',
+  ]) {
+    const g = setup([])
+    await assert.rejects(
+      neo({ config: {}, input: { url: input } }),
+      /input: invalid_gallery_reference/,
+    )
+    assert.equal(g.calls.length, 0)
+    assert.equal(JSON.stringify(g.logs).includes(input), false)
   }
 })
-test('NeoEHentai retries a stripped title and scores visible anchor text, not result order', async () => {
-  const { calls } = setup(
+
+const noHits =
+  '<html><title>Search</title><div class="itg"><p>No hits found</p></div><footer>End</footer></html>'
+const row = (href: string, title: string) =>
+  `<a href="${href}"><div class="glink"><span>${title}</span></div></a>`
+const coverLink = row('/g/123/abc/', 'Another Label')
+
+test('NeoEHentai cleans release noise without losing authors or qualifiers and retries without language', async () => {
+  const title =
+    '[Circle (Author)] Lovely ♥ Book (Part 2) 【某组汉化】 [Chinese Translation by Team] [DL版].cbz'
+  const wanted = '[Circle (Author)] Lovely Book (Part 2)'
+  const { calls, logs } = setup(
     [
-      response('<p>No hits</p>'),
+      response(noHits),
       response(
-        '<a href="/g/1/a/">Lovely</a><a href="https://e-hentai.org/g/2/b/"><span>Lovely Book</span></a>',
+        `<a href="/g/9/dead/">${wanted}</a>` + // incidental link, not a result
+          row('/g/1/a/', '[Circle (Author)] Lovely Book (Part 3)') +
+          row('https://e-hentai.org/g/2/b/', wanted),
       ),
       response(good),
     ],
-    { title: '[Group] Lovely Book (v2) 【EN】.cbz' },
+    { title, labels: [{ namespace: 'artist', value: 'Ken & Co' }] },
   )
   const patch = await neo({
-    config: { languageFilter: 'english', includeExpunged: true, extraCategories: 3 },
+    config: {
+      languageFilter: 'english',
+      includeExpunged: true,
+      extraCategories: 3,
+      strictMatch: true,
+    },
     input: {},
   })
   assert.equal(patch.sourceUrl, 'https://e-hentai.org/g/2/b/')
-  assert.equal(
-    new URL(calls[0].url).searchParams.get('f_search'),
-    '[Group] Lovely Book (v2) 【EN】.cbz language:"english"',
+  const searches = calls.slice(0, -1).map((c) => new URL(c.url).searchParams)
+  assert.deepEqual(
+    searches.map((p) => p.get('f_search')),
+    [`${wanted} artist:Ken & Co language:english`, `${wanted} artist:Ken & Co`],
   )
-  const q = new URL(calls[1].url).searchParams
-  assert.equal(q.get('f_search'), 'Lovely Book language:"english"')
-  assert.equal(q.get('f_sh'), 'on')
-  assert.equal(q.get('f_cats'), '3')
-  assert.equal(calls[1].options.credentials, 'omit')
+  for (const p of searches)
+    assert.deepEqual(Object.fromEntries([...p].filter(([k]) => k !== 'f_search')), {
+      f_sh: 'on',
+      f_cats: '3',
+      advsearch: '1',
+      f_sfu: 'on',
+      f_sft: 'on',
+      f_sfl: 'on',
+    })
+  assert.ok(calls.slice(0, -1).every((c) => c.options.credentials === 'omit'))
+  assert.ok(
+    logs.some((l) => l.fields.event === 'fallback' && l.fields.reason === 'without_language'),
+  )
+  assert.ok(
+    logs.some(
+      (l) => l.fields.stage === 'title' && l.fields.event === 'hit' && !l.fields.languageFiltered,
+    ),
+  )
+  for (const secret of ['Ken', 'Lovely', 'https://', 'Circle', 'english'])
+    assert.equal(JSON.stringify(logs).includes(secret), false)
 })
-for (const upload of [false, true])
-  test(`NeoEHentai cover-first ${upload ? 'multipart fallback' : 'SHA-1 hit'}`, async () => {
-    const link = '<a href="/g/123/abc/">Result</a>'
-    const replies = upload ? [response('No matches'), response(link)] : [response(link)]
-    const { calls, covers } = setup([...replies, response(good)], { title: 'not searched' })
+
+test('NeoEHentai keeps bracket text with stripBrackets disabled and ignores non-ASCII artist filters', async () => {
+  const title = '【Chinese Artist】 Lovely Book [中文]'
+  const { calls } = setup([response(noHits)], {
+    title: `${title}.zip`,
+    labels: [{ namespace: 'artist', value: '桜' }],
+  })
+  assert.deepEqual(
+    await neo({ config: { stripBrackets: false, useCoverSearch: false }, input: {} }),
+    {},
+  )
+  assert.deepEqual(
+    calls.map((c) => new URL(c.url).searchParams.get('f_search')),
+    [title],
+  )
+})
+
+test('NeoEHentai reproduces ANeo-EHentai 2.8 requests and uses the first gallery, not a title ranking', async () => {
+  const meta = {
+    title: '(C99) [A (B)] 星★ Book! [翻译：Team] 【漢化 協力】 (DL版) [Digital]',
+    labels: [
+      { namespace: 'artist', value: 'Old' },
+      { namespace: 'artist', value: 'Ken & Co' },
+    ],
+  }
+  const { calls } = setup(
+    [
+      response(noHits),
+      response(row('/g/1/a/', 'Romanized title') + row('/g/2/b/', meta.title)),
+      response(good),
+    ],
+    meta,
+  )
+  const patch = await neo({
+    config: { languageFilter: 'chinese', includeExpunged: true },
+    loginLinked: true,
+  })
+  assert.equal(patch.sourceUrl, 'https://e-hentai.org/g/1/a/')
+  const search =
+    'https://e-hentai.org/?advsearch=1&f_sfu=on&f_sft=on&f_sfl=on&f_search=%28C99%29%20%5BA%20%28B%29%5D%20%E6%98%9F%20Book%21%20%5BDigital%5D+artist%3AKen%20%26%20Co'
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    [search + '+language%3Achinese&f_sh=on', search + '&f_sh=on', api],
+  )
+  assert.deepEqual(
+    calls.map((c) => c.options.credentials),
+    ['plugin-bound', 'plugin-bound', 'omit'],
+  )
+})
+
+test('NeoEHentai strict mode does not pick unrelated, wrong chapter, or tied search results', async () => {
+  for (const [html, reason] of [
+    [row('/g/1/a/', 'Unrelated'), 'title_mismatch'],
+    [row('/g/1/a/', 'Lovely Book 2') + row('/g/2/b/', 'Lovely Book 3'), 'title_mismatch'],
+    [row('/g/1/a/', '[Alice] Lovely Book') + row('/g/2/b/', '[Bob] Lovely Book'), 'ambiguous'],
+    [row('/g/1/a/', 'Lovely Book') + row('/g/2/b/', 'Lovely Book'), 'ambiguous'],
+  ]) {
+    const g = setup([response(html)], { title: 'Lovely Book' })
+    assert.deepEqual(
+      await neo({ config: { strictMatch: true, useCoverSearch: false }, input: {} }),
+      {},
+    )
+    assert.equal(g.calls.length, 1)
+    assert.equal(
+      g.logs.find((l) => l.fields.event === 'miss' && l.fields.stage === 'title')?.fields.reason,
+      reason,
+    )
+    assert.equal(g.logs.at(-1)?.fields.event, 'no_match')
+  }
+})
+
+test('NeoEHentai keeps a version qualifier rather than using it to match a different version', async () => {
+  const { calls } = setup([response(row('/g/1/a/', 'Lovely Book [V1]'))], {
+    title: 'Lovely Book [V2].cbz',
+  })
+  assert.deepEqual(
+    await neo({ config: { strictMatch: true, useCoverSearch: false }, input: {} }),
+    {},
+  )
+  assert.equal(new URL(calls[0].url).searchParams.get('f_search'), 'Lovely Book [V2]')
+})
+
+test('NeoEHentai recognizes a full bilingual title alias, preferring an exact title', async () => {
+  const bilingual = row('/g/1/a/', 'Starry Story | 星空物語')
+  for (const exact of [false, true]) {
+    const html = bilingual + (exact ? row('/g/2/b/', 'Starry Story') : '')
+    setup([response(html), response(good)], { title: 'Starry Story' })
+    const patch = await neo({ config: { strictMatch: true }, input: {} })
+    assert.equal(patch.sourceUrl, `https://e-hentai.org/g/${exact ? '2/b' : '1/a'}/`)
+  }
+})
+
+test('NeoEHentai does not guess a gallery from conflicting source labels', async () => {
+  const g = setup([response(noHits)], {
+    title: 'Local title',
+    labels: [
+      { namespace: 'source', value: 'e-hentai.org/g/1/a/' },
+      { namespace: 'source', value: 'exhentai.org/g/2/b/' },
+    ],
+  })
+  assert.deepEqual(await neo({ config: { useCoverSearch: false }, input: {} }), {})
+  assert.equal(new URL(g.calls[0].url).pathname, '/')
+  assert.ok(g.logs.some((l) => l.fields.reason === 'conflicting_sources'))
+})
+
+test('NeoEHentai only uses configured gID when it matches the result, with a clean title fallback', async () => {
+  const meta = { title: 'Lovely Book [123]' }
+  for (const exact of [true, false]) {
+    const link = row('/g/9/a/', 'Lovely Book')
+    const replies = exact
+      ? [response(link + row('/g/123/abc/', 'Other title'))]
+      : [response(link), response(link)]
+    const { calls } = setup([...replies, response(good)], meta)
     const patch = await neo({
-      config: { useExhentai: upload, searchByCoverFirst: true, includeExpunged: true },
+      config: { strictMatch: true, searchByGid: true, languageFilter: 'english' },
+      input: {},
+    })
+    assert.equal(new URL(calls[0].url).searchParams.get('f_search'), 'gid:123')
+    if (!exact)
+      assert.equal(
+        new URL(calls[1].url).searchParams.get('f_search'),
+        'Lovely Book [123] language:english',
+      )
+    assert.equal(patch.sourceUrl, `https://e-hentai.org/g/${exact ? '123/abc' : '9/a'}/`)
+  }
+  for (const config of [{}, { searchByGid: true }]) {
+    const g = setup([response(noHits), response(noHits)], {
+      ...meta,
+      displayName: 'Other Book [234].zip',
+    })
+    assert.deepEqual(await neo({ config: { ...config, useCoverSearch: false }, input: {} }), {})
+    assert.deepEqual(
+      g.calls.map((c) => new URL(c.url).searchParams.get('f_search')),
+      config.searchByGid ? ['gid:123', meta.title] : [meta.title],
+    )
+  }
+})
+
+test('NeoEHentai accepts a matching gallery redirect only when it is a gallery page', async () => {
+  const final = 'https://e-hentai.org/g/2/b/'
+  setup([response('<h1 id="gn">Lovely Book</h1>', 'text/html', final), response(good)], {
+    title: 'Lovely Book',
+  })
+  assert.equal((await neo({ config: {}, input: {} })).sourceUrl, final)
+  setup([response('<p>Unexpected response</p>', 'text/html', final)], { title: 'Lovely Book' })
+  await assert.rejects(neo({ config: {}, input: {} }), /title: invalid_search_results/)
+})
+
+for (const upload of [false, true])
+  test(`NeoEHentai cover-first ${upload ? 'opt-in multipart fallback' : 'SHA-1 hit'}`, async () => {
+    const replies = upload ? [response(noHits), response(coverLink)] : [response(coverLink)]
+    const { calls, covers, thumbnails } = setup([...replies, response(good)], {
+      title: 'not searched',
+    })
+    const patch = await neo({
+      config: {
+        useExhentai: upload,
+        searchByCoverFirst: true,
+        includeExpunged: true,
+        allowCoverUpload: upload,
+      },
       input: {},
     })
     const host = upload ? 'exhentai.org' : 'e-hentai.org'
     assert.equal(patch.sourceUrl, `https://${host}/g/123/abc/`)
     assert.equal(covers(), 1)
+    assert.equal(thumbnails(), upload ? 1 : 0)
     const url = new URL(calls[0].url)
     assert.equal(url.hostname, host)
     assert.deepEqual(Object.fromEntries(url.searchParams), {
-      f_sh: 'on',
       f_shash: 'a9993e364706816aba3e25717850c26c9cd0d89d',
-      fs_similar: '1',
-      fs_covers: '1',
+      fs_similar: 'on',
+      fs_covers: 'on',
     })
     if (upload) {
       assert.equal(calls[1].url, 'https://exhentai.org/upld/image_lookup.php')
@@ -267,17 +488,167 @@ for (const upload of [false, true])
       ])
     }
     assert.equal(calls.at(-1)?.url, api)
+    assert.equal(calls.at(-1)?.options.credentials, 'omit')
   })
-test('NeoEHentai stops on Sad Panda and on unavailable gdata', async () => {
-  const sad = setup([response('PNG', 'image/png')], { displayName: 'title.cbz' })
-  assert.deepEqual(await neo({ config: { useExhentai: true }, input: {} }), {})
-  assert.equal(sad.calls.length, 1)
-  assert.equal(sad.calls[0].options.credentials, 'plugin-bound')
-  assert.match(sad.warnings[0], /Sad Panda/)
-  for (const reply of [{ gmetadata: [{ error: 'Gallery unavailable' }] }, {}]) {
-    const g = setup([response(reply)])
-    assert.deepEqual(await neo({ config: {}, input: { url: '1/abc' } }), {})
-    assert.match(g.warnings[0], /gdata/)
+
+test('NeoEHentai falls back from unavailable cover or hash miss without automatically uploading', async () => {
+  for (const coverError of [undefined, new Error('private media path')]) {
+    const g = setup(
+      coverError
+        ? [response(coverLink), response(good)]
+        : [response(noHits), response(coverLink), response(good)],
+      { title: 'Another Label' },
+      coverError,
+    )
+    const patch = await neo({ config: { searchByCoverFirst: true }, input: {} })
+    assert.equal(patch.sourceUrl, 'https://e-hentai.org/g/123/abc/')
+    assert.equal(g.covers(), 1)
+    assert.equal(g.calls.length, coverError ? 2 : 3)
+    assert.equal(g.thumbnails(), 0)
+    assert.ok(g.calls.every((c) => !c.options.multipart))
+    assert.ok(
+      g.logs.some(
+        (l) =>
+          l.fields.event === 'skip' &&
+          (coverError ? l.fields.code === 'cover_unavailable' : l.fields.reason === 'not_enabled'),
+      ),
+    )
+    assert.equal(JSON.stringify(g.logs).includes('private media path'), false)
+  }
+})
+
+test('NeoEHentai requires a title match among multiple reverse-image hits', async () => {
+  const g = setup([response(coverLink + row('/g/4/c/', 'Others')), response(noHits)], {
+    title: 'Lovely Book',
+  })
+  assert.deepEqual(
+    await neo({ config: { strictMatch: true, searchByCoverFirst: true }, input: {} }),
+    {},
+  )
+  assert.equal(g.calls.length, 2)
+  assert.equal(
+    g.logs.find((l) => l.fields.stage === 'cover_hash' && l.fields.event === 'miss')?.fields.reason,
+    'title_mismatch',
+  )
+})
+
+test('NeoEHentai tries cover, first gID, title, then title without language exactly once', async () => {
+  const g = setup(
+    Array.from({ length: 4 }, () => response(noHits)),
+    {
+      title: 'Book [123] [456] [汉化修订]',
+    },
+  )
+  assert.deepEqual(
+    await neo({
+      config: {
+        useCoverSearch: true,
+        searchByGid: true,
+        languageFilter: 'chinese',
+        includeExpunged: true,
+      },
+    }),
+    {},
+  )
+  assert.equal(g.covers(), 1)
+  const prefix = 'https://e-hentai.org/?'
+  const title =
+    prefix + 'advsearch=1&f_sfu=on&f_sft=on&f_sfl=on&f_search=Book%20%5B123%5D%20%5B456%5D'
+  assert.deepEqual(
+    g.calls.map((c) => c.url),
+    [
+      prefix + 'f_shash=a9993e364706816aba3e25717850c26c9cd0d89d&fs_similar=on&fs_covers=on',
+      prefix + 'f_search=gid%3A123',
+      title + '+language%3Achinese&f_sh=on',
+      title + '&f_sh=on',
+    ],
+  )
+  assert.ok(g.calls.every((c) => c.options.credentials === 'omit'))
+})
+
+test('NeoEHentai bounds all search stages and stops after a final metadata HTTP response', async () => {
+  const g = setup(
+    [
+      ...Array.from({ length: 4 }, () => response(noHits)),
+      response(row('/g/123/abc/', 'Lovely Book')),
+      response(good),
+    ],
+    {
+      title: '[Circle] Lovely Book [123] [DL版]',
+      labels: [{ namespace: 'artist', value: 'Circle' }],
+    },
+  )
+  const patch = await neo({
+    config: {
+      searchByGid: true,
+      languageFilter: 'english',
+      useCoverSearch: true,
+      searchByCoverFirst: false,
+      allowCoverUpload: true,
+    },
+    input: {},
+  })
+  assert.equal(patch.sourceUrl, 'https://e-hentai.org/g/123/abc/')
+  assert.equal(g.calls.length, 6)
+  assert.match(g.calls[3].url, /f_shash=/)
+  assert.equal(g.calls[4].url, 'https://upld.e-hentai.org/image_lookup.php')
+  assert.equal(g.calls[4].options.credentials, 'omit')
+  assert.equal(g.calls[5].url, api)
+})
+
+test('NeoEHentai errors on auth, HTTP, transport and search parsing failures without retrying', async () => {
+  for (const [reply, code] of [
+    [response('PNG', 'image/png'), 'authentication_required'],
+    [response(' '), 'authentication_required'],
+    [response('<p>You must be logged in.</p>'), 'authentication_required'],
+    [response(`<p>You must be logged in.</p>${noHits}`), 'authentication_required'],
+    [response(noHits, 'text/html', 'https://e-hentai.org/'), 'authentication_required'],
+    [response('Login', 'text/html', 'https://exhentai.org/login.php'), 'authentication_required'],
+    [response('private text', 'text/html', undefined, 403), 'access_denied'],
+    [response('Your IP address has been temporarily banned'), 'rate_limited'],
+    [response('private text', 'text/html', undefined, 429), 'rate_limited'],
+    [response('private text', 'text/html', undefined, 503), 'http_error'],
+    [response('<title>private text</title>'), 'invalid_search_results'],
+    [
+      response(row('https://exhentai.org.example/g/123/abc/', 'private text')),
+      'invalid_search_results',
+    ],
+    [new Error('private text'), 'network_error'],
+    [new Error('broker request timed out'), 'network_timeout'],
+    [new Error('broker authentication failed'), 'authentication_required'],
+    [new Error('broker denied request'), 'bound_request_denied'],
+  ] as const) {
+    const g = setup([reply], { displayName: 'private title.cbz' })
+    await assert.rejects(
+      neo({ config: { useExhentai: true, languageFilter: 'english' }, input: {} }),
+      new RegExp(`title: ${code}$`),
+    )
+    assert.equal(g.calls.length, 1)
+    assert.equal(g.calls[0].options.credentials, 'plugin-bound')
+    assert.equal(g.logs.at(-1)?.level, 'error')
+    assert.equal(g.logs.at(-1)?.fields.code, code)
+    assert.doesNotMatch(JSON.stringify(g.logs), /private text|private title/)
+  }
+})
+
+test('NeoEHentai rejects malformed and unsuccessful gdata instead of reporting an empty success', async () => {
+  for (const [reply, code] of [
+    [response({ error: 'private response' }), 'api_error'],
+    [response({ gmetadata: [{ error: 'private response' }] }), 'gallery_error'],
+    [response({ gmetadata: [{ tags: [1] }] }), 'invalid_metadata'],
+    [response({ gmetadata: [{ ...gallery, gid: 55 }] }), 'identity_mismatch'],
+    [response({}), 'invalid_metadata'],
+    [response('private response'), 'invalid_json'],
+    [response('private response', 'text/html', undefined, 503), 'http_error'],
+  ] as const) {
+    const g = setup([reply])
+    await assert.rejects(
+      neo({ config: {}, input: { url: '1/abc' } }),
+      new RegExp(`gdata: ${code}$`),
+    )
+    assert.equal(g.calls.length, 1)
+    assert.equal(g.logs.at(-1)?.fields.code, code)
+    assert.doesNotMatch(JSON.stringify(g.logs), /private response|1\/abc/)
   }
 })
 test('Date Added adds the current Unix time or interprets seconds, milliseconds and ISO input', async () => {

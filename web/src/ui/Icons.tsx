@@ -36,6 +36,8 @@ export const ChevronRight = icon(<path d="m9 6 6 6-6 6" />)
 export const ChevronDown = icon(<path d="m6 9 6 6 6-6" />)
 export const ChevronsLeft = icon(<path d="m18 6-6 6 6 6M11 6l-6 6 6 6" />)
 export const ChevronsRight = icon(<path d="m6 6 6 6-6 6m7-12 6 6-6 6" />)
+export const ChevronsLeftToLine = icon(<path d="M3 6v12M14 6l-6 6 6 6m7-12-6 6 6 6" />)
+export const ChevronsRightToLine = icon(<path d="M21 6v12M10 6l6 6-6 6M3 6l6 6-6 6" />)
 export const BookNext = icon(
   <path d="M14 7V3H6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h8v4H6a2 2 0 0 1-2-2m6-7h11m-4-4 4 4-4 4" />,
 )

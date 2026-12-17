@@ -236,7 +236,7 @@ func (c Capabilities) Valid() bool {
 			}
 		}
 	}
-	return list(c.ArchiveRead, 3, "meta", "coverThumb", "imageHash") && list(c.MetadataWrite, 4, "title", "description", "sourceUrl", "coverPageNo")
+	return list(c.ArchiveRead, 4, "meta", "coverThumb", "imageHash", "coverSha1") && list(c.MetadataWrite, 4, "title", "description", "sourceUrl", "coverPageNo")
 }
 func bindingOrigin(s string) bool {
 	u, e := url.Parse(s)

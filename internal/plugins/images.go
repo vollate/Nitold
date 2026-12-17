@@ -3,12 +3,14 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" // LANraragi/E-Hentai file identity, not a security digest.
 	"encoding/json"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/google/uuid"
@@ -20,17 +22,17 @@ import (
 	"nitold/internal/storage/pg"
 )
 
-// Only rendered derivatives ever cross the sandbox boundary. Recheck the active
+// Only rendered derivatives or granted hashes cross the sandbox boundary. Recheck the active
 // revision and the current user's archive scope before opening any local file.
 func (s *Service) readImage(ctx context.Context, actor uuid.UUID, v snapshot, kind string, raw Document) (any, error) {
-	if s.Sources == nil || s.Renderer == nil {
+	if s.Sources == nil || (kind != "coverSha1" && s.Renderer == nil) {
 		return nil, errDenied
 	}
 	opt := struct{ PageNo, MaxWidth, MaxBytes int }{1, 320, 256 << 10}
 	if json.Unmarshal(raw, &opt) != nil || opt.MaxWidth < 1 || opt.MaxBytes < 1 {
 		return nil, ErrInvalid
 	}
-	if kind == "coverThumb" {
+	if kind == "coverThumb" || kind == "coverSha1" {
 		opt.PageNo = 1
 		if v.cover != nil {
 			opt.PageNo = *v.cover
@@ -62,7 +64,8 @@ func (s *Service) readImage(ctx context.Context, actor uuid.UUID, v snapshot, ki
 		return nil, e
 	}
 	defer base.Close()
-	root, e := source.OpenDirectory(base, lib)
+	// An empty library path denotes the configured root, as in the scanner and reader.
+	root, e := source.OpenDirectory(base, filepath.Clean(lib))
 	if e != nil {
 		return nil, e
 	}
@@ -83,6 +86,10 @@ func (s *Service) readImage(ctx context.Context, actor uuid.UUID, v snapshot, ki
 	data, mt, e := page.Read(ctx, src, fast)
 	if e != nil {
 		return nil, e
+	}
+	if kind == "coverSha1" {
+		// LANraragi's thumbhash is taken before resizing or JPEG encoding.
+		return fmt.Sprintf("%x", sha1.Sum(data)), nil
 	}
 	width := min(opt.MaxWidth, 1024)
 	for width > 0 {

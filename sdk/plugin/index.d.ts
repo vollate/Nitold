@@ -22,6 +22,8 @@ declare global {
       readonly invocationId: string;
       readonly type: PluginType;
       readonly dryRun: boolean;
+      /** Archive runs only. A login is linked; the broker still checks both grants. */
+      readonly loginLinked?: boolean;
       readonly config: Readonly<C>;
       readonly input: Readonly<Record<string, unknown>>;
     }
@@ -96,6 +98,8 @@ declare global {
       readonly html: { parse(html: string): HtmlDocument };
       readonly archive: {
         getMeta(): Promise<ArchiveMeta>;
+        /** SHA-1 of the selected cover file before rendering. Requires coverSha1. */
+        readCoverSha1(): Promise<string>;
         readCoverThumb(options?: { maxWidth?: number; maxBytes?: number }): Promise<CoverThumb>;
         readImageHash(pageNo?: number): Promise<{ algorithm: "phash64-v1"; value: string }>;
       };

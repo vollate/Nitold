@@ -25,6 +25,7 @@ export const defaults = {
   tagColors: {} as TagColors,
   maxTags: 3,
   hideTime: true,
+  autoSaveMetadata: false,
   perPage: 24,
   columns: 0,
 }
@@ -60,6 +61,7 @@ export function displaySettings(raw: unknown): DisplaySettings {
         ? v.maxTags!
         : defaults.maxTags,
     hideTime: typeof v.hideTime === 'boolean' ? v.hideTime : defaults.hideTime,
+    autoSaveMetadata: v.autoSaveMetadata === true,
     perPage: validLimit(v.perPage) ? v.perPage : defaults.perPage,
     columns:
       typeof v.columns === 'number' &&

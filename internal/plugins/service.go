@@ -92,7 +92,36 @@ func packageHash(raw Document, src string) ([]byte, error) {
 	hash.Write([]byte(src))
 	return hash.Sum(nil), nil
 }
-func (s *Service) install(ctx context.Context, tx pgx.Tx, actor uuid.UUID, raw Document, src string, dev bool) (out Document, e error) {
+
+// Older releases attributed manual built-in syncs to the administrator. Adopt
+// only exact shipped packages, never an arbitrary upload with a matching ID.
+// New embedded installs are system-owned, including explicit restores.
+func previousBuiltin(sum []byte) bool {
+	switch hex.EncodeToString(sum) {
+	case "5f9874f6aa079adc9f274bb949f9c5caaed3d409b026c41a8b734824e48120ef", // date-added
+		"7a3a3cdf13cfd565ddc2cb22f59c397cacf54a93d5a0c3b8630f969fe7e043ea",
+		"be01aea054669465e235e80757986a6ada5b8ce22eafcb622046d8625f7fefce", // eh-login
+		"bef95a16da26a45ae2468316c8a88beca1412a35985a64e99b586d88dd69b4a5", // neo-ehentai
+		"a4dc6535e90c222d79284f452fa828796ee32300bd5efcc45ebe159890adb7d5",
+		"bd1ce701ea9d160124956d35a1ce1cc7a77f029a330ea774c31ce31b8943eda2",
+		"6131521333e58032ba0a16505192fe63c20b096a1ff14705030f53fbb21542ec",
+		"452621485f8aaef96459acac3d50721d4df45f3b17d9f829722c9ec76cddc212",
+		"db880ff55e3cb8145ab4bfc5a68e4a2aab1ba673bc01d9b7307c66f3e2b3faeb":
+		return true
+	}
+	return false
+}
+
+type installMode int
+
+const (
+	installOnce installMode = iota
+	installDev
+	restoreBuiltin
+	seedBuiltin
+)
+
+func (s *Service) install(ctx context.Context, tx pgx.Tx, actor uuid.UUID, raw Document, src string, mode installMode) (out Document, e error) {
 	m, e := ValidateManifest(raw, src)
 	if e != nil {
 		return nil, e
@@ -101,23 +130,39 @@ func (s *Service) install(ctx context.Context, tx pgx.Tx, actor uuid.UUID, raw D
 	if e != nil {
 		return nil, e
 	}
-	e = tx.QueryRow(ctx, insertPackage+` returning `+pluginDTO, m.ID, m.Version, m.Name, src, raw, sum, actor).Scan(&out)
+	var installer *uuid.UUID
+	if mode == installOnce || mode == installDev {
+		installer = &actor
+	}
+	e = tx.QueryRow(ctx, insertPackage+` returning `+pluginDTO, m.ID, m.Version, m.Name, src, raw, sum, installer).Scan(&out)
 	if !errors.Is(e, pgx.ErrNoRows) {
 		return
 	}
 	var id uuid.UUID
-	var unchanged, sameManifest bool
-	var priorRaw Document
-	e = tx.QueryRow(ctx, `select id,package_sha256=$3,manifest=$4,manifest->'capabilities',`+pluginDTO+` from qi.js_plugins p where plugin_key=$1 and version=$2 for update`, m.ID, m.Version, sum, raw).Scan(&id, &unchanged, &sameManifest, &priorRaw, &out)
-	if e != nil || unchanged {
+	var systemOwned, sameManifest bool
+	var priorRaw, priorManifest Document
+	var priorSource string
+	var priorSum []byte
+	e = tx.QueryRow(ctx, `select id,installed_by is null,package_sha256,manifest=$3,manifest->'capabilities',manifest,entry_source,`+pluginDTO+`
+ from qi.js_plugins p where plugin_key=$1 and version=$2 for update`, m.ID, m.Version, raw).Scan(&id, &systemOwned, &priorSum, &sameManifest, &priorRaw, &priorManifest, &priorSource, &out)
+	if e != nil || (sameManifest && priorSource == src && bytes.Equal(priorSum, sum)) {
 		return
 	}
-	if !dev {
+	switch mode {
+	case installOnce:
 		return nil, ErrConflict
+	case seedBuiltin:
+		// Recheck the package under the row lock: a local source/manifest edit
+		// can leave the previously recorded checksum intact.
+		actual, err := packageHash(priorManifest, priorSource)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(actual, priorSum) || (!systemOwned && !previousBuiltin(actual)) {
+			return out, nil
+		}
 	}
-	// Source hot reload never changes approved bindings. Only an explicit admin
-	// reinstall may replace a manifest in-place.
-	e = tx.QueryRow(ctx, `update qi.js_plugins p set display_name=$2,entry_source=$3,manifest=$4,package_sha256=$5,installed_by=$6,installed_at=now() where id=$1 returning `+pluginDTO, id, m.Name, src, raw, sum, actor).Scan(&out)
+	e = tx.QueryRow(ctx, `update qi.js_plugins p set display_name=$2,entry_source=$3,manifest=$4,package_sha256=$5,installed_by=$6,installed_at=now() where id=$1 returning `+pluginDTO, id, m.Name, src, raw, sum, installer).Scan(&out)
 	if e != nil {
 		return nil, e
 	}
@@ -132,15 +177,16 @@ func (s *Service) install(ctx context.Context, tx pgx.Tx, actor uuid.UUID, raw D
 	// Runtime always intersects the saved grant with the current declaration.
 	_, e = tx.Exec(ctx, `update qi.plugin_configs set row_version=row_version+1,updated_at=now(),enabled=enabled and not $3,
  grants=case when $2 then grants when $3 then '{}'::jsonb
+ when $8 and grants<>$7::jsonb then grants
  when $6 and grants not in ('{}'::jsonb,$7::jsonb) then grants else $4::jsonb->'capabilities' end,
  hook_events=case when $5 then '{}'::text[] else hook_events end,
- grant_version=grant_version+case when $2 then 0 else 1 end where plugin_id=$1`, id, sameManifest, escalates, raw, slices.Contains(m.Types, "login"), oldLevel == newLevel, priorRaw)
+ grant_version=grant_version+case when $2 then 0 else 1 end where plugin_id=$1`, id, sameManifest, escalates, raw, slices.Contains(m.Types, "login"), oldLevel == newLevel, priorRaw, mode == seedBuiltin)
 	return
 }
 func (s *Service) Install(ctx context.Context, actor uuid.UUID, raw Document, src string) (out Document, e error) {
 	e = s.admin(ctx, actor, func(tx pgx.Tx) error {
 		var err error
-		out, err = s.install(ctx, tx, actor, raw, src, false)
+		out, err = s.install(ctx, tx, actor, raw, src, installOnce)
 		return err
 	})
 	return
@@ -152,11 +198,7 @@ func (s *Service) SeedBuiltins(ctx context.Context) error {
 	}
 	return pg.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		for _, b := range items {
-			sum, e := packageHash(b.Manifest, b.Source)
-			if e != nil {
-				return e
-			}
-			if _, e = tx.Exec(ctx, insertPackage, b.Parsed.ID, b.Parsed.Version, b.Parsed.Name, b.Source, b.Manifest, sum, nil); e != nil {
+			if _, e := s.install(ctx, tx, uuid.Nil, b.Manifest, b.Source, seedBuiltin); e != nil {
 				return e
 			}
 		}
@@ -169,7 +211,7 @@ func (s *Service) InstallBuiltin(ctx context.Context, actor uuid.UUID, name stri
 		if e != nil {
 			return e
 		}
-		out, e = s.install(ctx, tx, actor, b.Manifest, b.Source, true)
+		out, e = s.install(ctx, tx, actor, b.Manifest, b.Source, restoreBuiltin)
 		return e
 	})
 	return
@@ -182,7 +224,7 @@ func (s *Service) SyncBuiltins(ctx context.Context, actor uuid.UUID) ([]Document
 			return e
 		}
 		for _, b := range items {
-			doc, e := s.install(ctx, tx, actor, b.Manifest, b.Source, true)
+			doc, e := s.install(ctx, tx, actor, b.Manifest, b.Source, restoreBuiltin)
 			if e != nil {
 				return e
 			}
@@ -238,7 +280,7 @@ func (s *Service) InstallFromDev(ctx context.Context, actor uuid.UUID, name stri
 		if e != nil {
 			return e
 		}
-		out, e = s.install(ctx, tx, actor, m, src, true)
+		out, e = s.install(ctx, tx, actor, m, src, installDev)
 		return e
 	})
 	return
@@ -508,8 +550,8 @@ func managed(p *authz.UserPolicy) []uuid.UUID {
 	return ids
 }
 
-// Seeding deliberately leaves installed versions untouched. Supply manual input
-// metadata to pre-schema builds only when the entire original package matches,
+// For installations not upgraded by seeding, supply manual input metadata to
+// pre-schema builds only when the entire original package matches,
 // without reinstalling code or changing any saved config, grant or binding.
 var legacyBuiltinInputs = sync.OnceValues(func() (map[string]map[string]any, error) {
 	items, err := builtin.List()
@@ -544,6 +586,23 @@ var legacyBuiltinInputs = sync.OnceValues(func() (map[string]map[string]any, err
 	return schemas, nil
 })
 
+// Local overrides can still differ from the embedded build after startup.
+var builtinHashes = sync.OnceValues(func() (map[string]string, error) {
+	items, err := builtin.List()
+	if err != nil {
+		return nil, err
+	}
+	hashes := make(map[string]string, len(items))
+	for _, item := range items {
+		sum, err := packageHash(item.Manifest, item.Source)
+		if err != nil {
+			return nil, err
+		}
+		hashes[item.Parsed.ID+"@"+item.Parsed.Version] = hex.EncodeToString(sum)
+	}
+	return hashes, nil
+})
+
 type RunnableConfigs struct {
 	Runtime struct {
 		Enabled   bool `json:"enabled"`
@@ -571,11 +630,16 @@ func (s *Service) ListRunnableConfigs(ctx context.Context, actor uuid.UUID, lib 
 	if e != nil {
 		return out, e
 	}
+	hashes, e := builtinHashes()
+	if e != nil {
+		return out, e
+	}
 	out.Runtime.Available = s.runner.Available(ctx)
 	e = pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
 		out.Items, e = getList(ctx, tx, `select jsonb_build_object(
  'id',c.id,'plugin_id',c.plugin_id,'plugin_key',j.plugin_key,'library_id',c.library_id,'name',c.name,'enabled',c.enabled,
  'version',j.version,'types',j.manifest->'types','description',coalesce(j.manifest->>'description',''),
+ 'builtin_differs',coalesce(($5::jsonb->>(j.plugin_key||'@'||j.version)) <> encode(j.package_sha256,'hex'),false),
  'input_schema',coalesce(j.manifest->'inputSchema',$4::jsonb->encode(j.package_sha256,'hex')))
  from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id
  where not (j.manifest->'types' ? 'login') and c.enabled
@@ -585,7 +649,7 @@ func (s *Service) ListRunnableConfigs(ctx context.Context, actor uuid.UUID, lib 
    where lc.id=c.login_config_id and lc.enabled and lc.login_config_id is null and lj.manifest->'types' ? 'login'
    and (coalesce(j.manifest->>'loginFrom','')='' or j.manifest->>'loginFrom'=lj.plugin_key)
    and (lc.library_id is null or lc.library_id=c.library_id)))
- order by c.name,c.id`, admin, ids, lib, legacy)
+ order by c.name,c.id`, admin, ids, lib, legacy, hashes)
 		return e
 	})
 	return

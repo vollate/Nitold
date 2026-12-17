@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { ArchiveDetail, Role } from '../api/types'
-import ArchiveEditor, { SourceLink, type MetadataDraft } from '../archive/ArchiveEditor'
+import ArchiveEditor, { SourceLink } from '../archive/ArchiveEditor'
+import type { MetadataEditor } from '../archive/useMetadataEditor'
 import { ArchiveCategories } from '../browser/MembershipPicker'
 import Favorite from '../Favorite'
 import { useI18n } from '../i18n'
@@ -16,16 +17,14 @@ export default function Drawer({
   role,
   back,
   update,
-  draft,
-  setDraft,
+  editor,
   close,
 }: {
   a: ArchiveDetail
   role: Role
   back: string
   update: (a: ArchiveDetail) => void
-  draft: MetadataDraft
-  setDraft: React.Dispatch<React.SetStateAction<MetadataDraft>>
+  editor: MetadataEditor
   close: () => void
 }) {
   const { t } = useI18n()
@@ -82,10 +81,7 @@ export default function Drawer({
         <ArchiveCategories archiveId={a.id} libraryId={a.library_id} />
         <ArchiveEditor
           a={a}
-          showDescription={false}
-          update={update}
-          draft={draft}
-          setDraft={setDraft}
+          editor={editor}
           searchLibraryId={parseCatalogParams(back).library_id ?? a.library_id}
         />
       </aside>

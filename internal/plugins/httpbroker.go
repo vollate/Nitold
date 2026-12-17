@@ -29,6 +29,7 @@ const maxRequest = 1 << 20
 const maxResponse = 4 << 20
 
 var errDenied = fmt.Errorf("%w: broker permission denied", ErrInvalid)
+var errCredential = fmt.Errorf("%w: broker credential unavailable", errDenied)
 var errTransport = errors.New("broker transport failed")
 
 // Preserve the timeout classification without exposing resolver or upstream details.
@@ -101,6 +102,7 @@ type HTTPBroker struct {
 	proxyFunc         func(*http.Request) (*url.URL, error)
 	lookupIP          func(context.Context, string, string) ([]netip.Addr, error)
 	tlsConfig         *tls.Config
+	observeSecret     func(string) // only used to redact invocation logs
 }
 
 func decodeValue(s string, binary bool) ([]byte, error) {
@@ -292,6 +294,7 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 			req.Header.Set("Content-Type", ctype)
 		}
 		var jar *cookieState
+		var rejectEHLogin bool
 		if bound {
 			for _, s := range b.Manifest.SecretBindings {
 				origin, e := url.Parse(s.Origin)
@@ -311,7 +314,7 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 				}
 				value, e := b.Secret(ctx, s, targetPath, method)
 				if e != nil {
-					return result, errDenied
+					return result, errCredential
 				}
 				if s.Inject.Type == "cookie" {
 					if jar != nil {
@@ -330,11 +333,20 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 						}
 						b.jars[s.Secret] = jar
 					}
+					rejectEHLogin = s.Secret == "eh_cookie" && (b.Manifest.ID == "org.nitold.neo-ehentai" || b.Manifest.ID == "org.nitold.eh-login")
 					if cookie := jar.header(u); cookie != "" {
 						req.Header.Set("Cookie", cookie)
+						if b.observeSecret != nil {
+							for _, c := range req.Cookies() {
+								b.observeSecret(c.Value)
+							}
+						}
 					}
 				} else {
 					req.Header.Set(*s.Inject.Name, *s.Inject.Prefix+string(value))
+					if b.observeSecret != nil {
+						b.observeSecret(string(value))
+					}
 				}
 				clear(value)
 			}
@@ -344,7 +356,21 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 			return result, transportError(ctx, e)
 		}
 		if jar != nil {
-			if e := jar.update(u, resp.Cookies()); e != nil {
+			cookies := resp.Cookies()
+			// ExHentai can return HTTP 200 or a redirect while rejecting the
+			// login. Do not cache that cookie or forward raw headers to JS.
+			if rejectEHLogin && slices.ContainsFunc(cookies, func(c *http.Cookie) bool {
+				return c.Name == "igneous" && c.Value == "mystery"
+			}) {
+				resp.Body.Close()
+				return result, errCredential
+			}
+			if b.observeSecret != nil {
+				for _, c := range cookies {
+					b.observeSecret(c.Value)
+				}
+			}
+			if e := jar.update(u, cookies); e != nil {
 				resp.Body.Close()
 				return result, e
 			}

@@ -71,7 +71,7 @@ func (s *Store) Claim(ctx context.Context, workerID uuid.UUID, lease time.Durati
 	j, err := readJob(s.pool.QueryRow(ctx, `UPDATE qi.jobs SET
         status='running',attempt=attempt+1,lease_owner=$1,
         lease_until=now()+$2::bigint*interval '1 microsecond',lease_token=lease_token+1,
-        progress=0,result=NULL,error_code=NULL,updated_at=now()
+        progress=0,result=CASE WHEN kind='plugin.batch' THEN result END,error_code=NULL,updated_at=now()
         WHERE id=(SELECT id FROM qi.jobs WHERE status='queued' AND run_after<=now()
                   ORDER BY priority DESC,run_after,id LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING `+cols, workerID, lease.Microseconds()))
@@ -91,7 +91,7 @@ func (s *Store) Heartbeat(ctx context.Context, jobID, workerID uuid.UUID, leaseT
 		return false, errors.New("invalid lease")
 	}
 	var cancel bool
-	err := s.pool.QueryRow(ctx, `UPDATE qi.jobs SET lease_until=clock_timestamp()+$4::bigint*interval '1 microsecond',progress=$5,updated_at=now()`+fence+` RETURNING cancel_requested`, jobID, workerID, leaseToken, lease.Microseconds(), progress).Scan(&cancel)
+	err := s.pool.QueryRow(ctx, `UPDATE qi.jobs SET lease_until=clock_timestamp()+$4::bigint*interval '1 microsecond',progress=CASE WHEN kind='plugin.batch' THEN progress ELSE $5 END,updated_at=now()`+fence+` RETURNING cancel_requested`, jobID, workerID, leaseToken, lease.Microseconds(), progress).Scan(&cancel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrLeaseLost
 	}
@@ -123,7 +123,7 @@ func (s *Store) append(ctx context.Context, id uuid.UUID, kind string, p map[str
 			snapshot = `,result=($3::jsonb - 'rel_path')`
 		}
 		if kind == "plugin.progress" {
-			snapshot = `,progress=($3::jsonb->>'done')::float8 / nullif(($3::jsonb->>'total')::float8,0)`
+			snapshot = `,progress=($3::jsonb->>'done')::float8 / nullif(($3::jsonb->>'total')::float8,0),result=$3::jsonb || jsonb_build_object('completed',$3::jsonb->'done')`
 		}
 		where += ` AND status='running' AND lease_owner=$4 AND lease_token=$5 AND lease_until>clock_timestamp() AND NOT cancel_requested`
 		args = append(args, owned.LeaseOwner, owned.LeaseToken)
@@ -133,6 +133,8 @@ func (s *Store) append(ctx context.Context, id uuid.UUID, kind string, p map[str
         SELECT id,event_seq,$2,$3 FROM bump RETURNING job_id,seq,event_type,payload,created_at`, args...))
 	if err == nil {
 		_ = s.redis.PublishJobSeq(ctx, id, e.Seq)
+	} else if owned != nil && errors.Is(err, pgx.ErrNoRows) {
+		err = ErrLeaseLost
 	}
 	return e, err
 }
@@ -151,7 +153,8 @@ func (s *Store) Complete(ctx context.Context, jobID, workerID uuid.UUID, leaseTo
 	var seq *int64
 	err := s.pool.QueryRow(ctx, `WITH finished AS (UPDATE qi.jobs SET
         status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'succeeded' END::qi.job_status,
-        result=CASE WHEN cancel_requested THEN NULL ELSE $4::jsonb END,
+        result=CASE WHEN NOT cancel_requested THEN $4::jsonb
+                    WHEN kind='plugin.batch' THEN coalesce($4::jsonb,result) END,
         event_seq=event_seq+CASE WHEN kind=$5 AND NOT cancel_requested AND $4::jsonb IS NOT NULL THEN 1 ELSE 0 END,
         progress=CASE WHEN cancel_requested THEN progress ELSE 1 END,
         finished_at=now(),updated_at=now(),lease_owner=NULL,lease_until=NULL`+fence+`
@@ -169,12 +172,34 @@ func (s *Store) Complete(ctx context.Context, jobID, workerID uuid.UUID, leaseTo
 	return err
 }
 
-const retry = `result=NULL,status=CASE WHEN cancel_requested THEN 'cancelled' WHEN attempt<max_attempts THEN 'queued' ELSE 'failed' END::qi.job_status,
+const retry = `status=CASE WHEN cancel_requested THEN 'cancelled' WHEN attempt<max_attempts THEN 'queued' ELSE 'failed' END::qi.job_status,
         finished_at=CASE WHEN cancel_requested OR attempt>=max_attempts THEN now() END,updated_at=now(),lease_owner=NULL,lease_until=NULL`
 
 func (s *Store) Fail(ctx context.Context, jobID, workerID uuid.UUID, leaseToken int64, errCode string, retryAfter time.Duration) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET `+retry+`,error_code=CASE WHEN NOT cancel_requested THEN nullif($4,'') END,run_after=now()+$5::bigint*interval '1 microsecond'`+fence, jobID, workerID, leaseToken, errCode, max(int64(0), retryAfter.Microseconds()))
-	if err == nil && tag.RowsAffected() == 0 {
+	return s.fail(ctx, jobID, workerID, leaseToken, errCode, retryAfter, nil)
+}
+
+// Finalize invocations left running by a lost lease or interrupted handler.
+// The job update and run repair commit together; a stale worker cannot later
+// publish a patch because it no longer owns a running job.
+const repairPluginRuns = `, repaired AS (
+        UPDATE qi.plugin_runs r SET status=(CASE WHEN j.status='cancelled' THEN 'cancelled' ELSE 'failed' END)::qi.plugin_run_status,
+          finished_at=now(),error_code=CASE WHEN j.status='cancelled' THEN 'cancelled' ELSE coalesce(j.error_code,'execution_failed') END
+        FROM finished j WHERE r.job_id=j.id AND r.status='running' AND j.kind IN ('plugin.batch','plugin.run')
+    )`
+
+func (s *Store) fail(ctx context.Context, jobID, workerID uuid.UUID, leaseToken int64, errCode string, retryAfter time.Duration, counts *PluginCounts) error {
+	var result any
+	if counts != nil {
+		result = counts.Result()
+	}
+	var id uuid.UUID
+	err := s.pool.QueryRow(ctx, `WITH finished AS (UPDATE qi.jobs SET `+retry+`,
+        result=CASE WHEN kind='plugin.batch' AND (cancel_requested OR attempt>=max_attempts) THEN coalesce($6::jsonb,result) END,
+        progress=CASE WHEN kind='plugin.batch' AND $6::jsonb IS NOT NULL THEN ($6::jsonb->>'done')::float8 / nullif(($6::jsonb->>'total')::float8,0) ELSE progress END,
+        error_code=CASE WHEN NOT cancel_requested THEN nullif($4,'') END,run_after=now()+$5::bigint*interval '1 microsecond'`+fence+`
+        RETURNING id,kind,status,error_code)`+repairPluginRuns+` SELECT id FROM finished`, jobID, workerID, leaseToken, errCode, max(int64(0), retryAfter.Microseconds()), result).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrLeaseLost
 	}
 	return err
@@ -187,8 +212,12 @@ func (s *Store) Cancel(ctx context.Context, jobID uuid.UUID) error {
 	return err
 }
 func (s *Store) ReapExpired(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE qi.jobs SET `+retry+`,error_code=CASE WHEN NOT cancel_requested THEN 'lease_expired' END,run_after=now() WHERE status='running' AND lease_until<=now()`)
-	return tag.RowsAffected(), err
+	var n int64
+	err := s.pool.QueryRow(ctx, `WITH finished AS (UPDATE qi.jobs SET `+retry+`,
+        result=CASE WHEN kind IN ('plugin.batch','plugin.run') AND (cancel_requested OR attempt>=max_attempts) THEN result END,
+        error_code=CASE WHEN NOT cancel_requested THEN 'lease_expired' END,run_after=now() WHERE status='running' AND lease_until<=now()
+        RETURNING id,kind,status,error_code)`+repairPluginRuns+` SELECT count(*) FROM finished`).Scan(&n)
+	return n, err
 }
 
 // PruneEvents keeps active jobs' replay streams intact and commits each batch separately.
@@ -236,7 +265,18 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Job, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Job, error) { return readJob(r) })
 }
 func (s *Store) ListEventsAfter(ctx context.Context, id uuid.UUID, afterSeq int64, limit int) ([]JobEvent, error) {
-	rows, err := s.pool.Query(ctx, `SELECT job_id,seq,event_type,payload,created_at FROM qi.job_events WHERE job_id=$1 AND seq>$2 ORDER BY seq LIMIT $3`, id, afterSeq, bound(limit))
+	return s.listEventsAfter(ctx, id, afterSeq, limit, false)
+}
+
+// PublicEventsAfter never reads plugin logs. Job visibility is intentionally
+// broader than per-run archive authorization; clients use the runs endpoint.
+func (s *Store) PublicEventsAfter(ctx context.Context, id uuid.UUID, afterSeq int64, limit int) ([]JobEvent, error) {
+	return s.listEventsAfter(ctx, id, afterSeq, limit, true)
+}
+
+func (s *Store) listEventsAfter(ctx context.Context, id uuid.UUID, afterSeq int64, limit int, public bool) ([]JobEvent, error) {
+	rows, err := s.pool.Query(ctx, `SELECT job_id,seq,event_type,payload,created_at FROM qi.job_events
+        WHERE job_id=$1 AND seq>$2 AND (NOT $4 OR event_type<>'plugin.log') ORDER BY seq LIMIT $3`, id, afterSeq, bound(limit), public)
 	if err != nil {
 		return nil, err
 	}

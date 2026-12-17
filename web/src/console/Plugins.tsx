@@ -12,7 +12,13 @@ import type {
 } from '../api/types'
 import { useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading } from '../ui'
-import { PatchPreview, PluginLogs, useRunDecision } from '../plugins/RunPlugin'
+import {
+  isUnchangedRun,
+  PatchPreview,
+  PluginLogs,
+  UnchangedResult,
+  useRunDecision,
+} from '../plugins/RunPlugin'
 import { Capabilities, InstallDialog, usePluginWrite } from './PluginForms'
 import { accessLevel } from './pluginSchema'
 import { PluginSettings } from './PluginSettings'
@@ -73,13 +79,14 @@ function LoginTest({ id, enabled }: { id: string; enabled: boolean }) {
 function RunCard({ run, name, enabled }: { run: PluginRun; name: string; enabled: boolean }) {
   const { t, locale } = useI18n(),
     decision = useRunDecision()
+  const unchanged = isUnchangedRun(run)
   return (
     <article className="plugin-item stack">
       <div className="plugin-head">
         <strong>{name}</strong>
         <div className="pills">
           <span className="badge">{t(`jobs.status.${run.status}`)}</span>
-          {run.apply_status !== 'none' && (
+          {!unchanged && run.apply_status !== 'none' && (
             <span className="badge">{t(`plugin.${run.apply_status}`)}</span>
           )}
         </div>
@@ -87,13 +94,17 @@ function RunCard({ run, name, enabled }: { run: PluginRun; name: string; enabled
       <small>
         {new Date(run.started_at).toLocaleString(locale)} ·{' '}
         <Link className="text-link" to={'/archives/' + encodeURIComponent(run.archive_id)}>
-          {run.archive_id} ↗
+          {run.archive_title || run.archive_id} ↗
         </Link>
       </small>
-      {run.patch_diff && <PatchPreview diff={run.patch_diff} />}
+      {unchanged ? (
+        <UnchangedResult run={run} />
+      ) : (
+        run.patch_diff && <PatchPreview diff={run.patch_diff} />
+      )}
       {run.error_code && <ErrorBox error={{ code: run.error_code }} />}
       <PluginLogs logs={run.logs} />
-      {run.apply_status === 'preview' && (
+      {!unchanged && run.apply_status === 'preview' && (
         <div className="actions">
           <button
             className="primary"
@@ -124,7 +135,7 @@ function RecentRuns({ configs, enabled }: { configs: PluginConfig[]; enabled: bo
         q.state.data?.items?.some((r) => r.status === 'running') ? 5000 : false,
     })
   const pending = runs.data?.items.some(
-    (r) => r.apply_status === 'preview' || r.status === 'running',
+    (r) => (r.apply_status === 'preview' && !isUnchangedRun(r)) || r.status === 'running',
   )
   useEffect(() => {
     if (pending && details.current) details.current.open = true

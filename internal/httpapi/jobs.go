@@ -39,6 +39,24 @@ func (s scope) canSeeScanDetails(j jobs.Job) bool {
 	return j.Kind == jobs.KindLibraryScan && j.LibraryID != nil && s.policy.HasLibraryRead(*j.LibraryID) && s.policy.HasLibraryManage(*j.LibraryID)
 }
 
+// A plugin job may summarize archives the viewer cannot access anymore.
+// Never put per-archive IDs, names, or errors in either public count snapshot.
+func publicPluginCounts(raw json.RawMessage) json.RawMessage {
+	var in map[string]json.RawMessage
+	if json.Unmarshal(raw, &in) != nil {
+		return nil
+	}
+	out := make(map[string]int, 6)
+	for _, key := range []string{"done", "total", "failed", "changed", "unchanged", "completed"} {
+		var n *int
+		if json.Unmarshal(in[key], &n) == nil && n != nil && *n >= 0 && *n <= 200 {
+			out[key] = *n
+		}
+	}
+	b, _ := json.Marshal(out)
+	return b
+}
+
 func (s scope) publicResult(j jobs.Job, raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return nil
@@ -46,6 +64,9 @@ func (s scope) publicResult(j jobs.Job, raw json.RawMessage) json.RawMessage {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(raw, &m) != nil {
 		return nil
+	}
+	if j.Kind == jobs.KindPluginBatch || j.Kind == jobs.KindPluginRun {
+		return publicPluginCounts(raw)
 	}
 	if !s.canSeeScanDetails(j) {
 		delete(m, "errors")
@@ -164,6 +185,7 @@ func (a *API) events(s scope, w http.ResponseWriter, r *http.Request) error {
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(200)
 	f.Flush()
 	jobID := s.id
@@ -185,11 +207,14 @@ func (a *API) events(s scope, w http.ResponseWriter, r *http.Request) error {
 		if e != nil {
 			return nil
 		}
-		evs, e := a.Jobs.ListEventsAfter(s, s.id, seq, 64)
+		evs, e := a.Jobs.PublicEventsAfter(s, s.id, seq, 64)
 		if e != nil {
 			return nil
 		}
 		for _, ev := range evs {
+			if ev.EventType == "plugin.progress" {
+				ev.Payload = publicPluginCounts(ev.Payload)
+			}
 			if ev.EventType == "scan.progress" || ev.EventType == "scan.completed" || ev.EventType == "covers.progress" || ev.EventType == "covers.completed" {
 				var m map[string]json.RawMessage
 				if json.Unmarshal(ev.Payload, &m) != nil {
@@ -219,7 +244,9 @@ func (a *API) events(s scope, w http.ResponseWriter, r *http.Request) error {
 		if len(evs) == 64 {
 			continue
 		}
-		if j.FinishedAt != nil && seq >= j.EventSeq {
+		// This page exhausted the public events. Private or pruned trailing
+		// sequence numbers must not prevent a terminal status frame.
+		if j.FinishedAt != nil {
 			b, _ := json.Marshal(s.job(j))
 			fmt.Fprintf(w, "event: status\ndata: %s\n\n", b)
 			f.Flush()

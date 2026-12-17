@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import type { MetadataDraft } from '../archive/ArchiveEditor'
+import { useMetadataEditor } from '../archive/useMetadataEditor'
 import { Link, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { api, media } from '../api/client'
 import type {
@@ -14,11 +14,12 @@ import { formatApiError, useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading } from '../ui'
 import {
   ArrowLeft,
-  BookNext,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
+  ChevronsLeftToLine,
   ChevronsRight,
+  ChevronsRightToLine,
   Download,
   ExitNativeFullscreen,
   ExitWebFullscreen,
@@ -84,12 +85,12 @@ export function navigateArchive(
   nav: NavigateFunction,
   target: NextTarget | PrevTarget,
   exit: ReturnType<typeof useReaderExit>,
+  startAtEnd = false,
 ) {
-  const previous = 'prev' in target
-  const item = previous ? target.prev : target.next
+  const item = 'prev' in target ? target.prev : target.next
   return nav('/read/' + encodeURIComponent(item.id), {
     replace: true,
-    state: { ...exit, queue: target.queue, ...(previous && { startAt: 'end' }) },
+    state: { ...exit, queue: target.queue, ...(startAtEnd && { startAt: 'end' }) },
   })
 }
 
@@ -198,7 +199,7 @@ function ReaderSession({ id, userId, role, preferences, local }: ReaderProps & {
 }
 function useArchiveTarget<T>(
   opts: ArchiveLookup,
-  near: boolean,
+  prefetch: boolean,
   inQueue: (queue: ArchiveLookup['queue'], id: string) => T | null,
   resolve: (opts: ArchiveLookup) => Promise<T | null>,
 ) {
@@ -227,12 +228,12 @@ function useArchiveTarget<T>(
     return result
   }, [opts, resolve, target])
   useEffect(() => {
-    if (near && target === undefined) void lookup().catch(() => {})
+    if (prefetch && target === undefined) void lookup().catch(() => {})
     return () => {
       pending.current?.controller.abort()
       pending.current = null
     }
-  }, [near, target, lookup])
+  }, [prefetch, target, lookup])
   return [target, lookup] as const
 }
 
@@ -268,6 +269,7 @@ export function Viewport({
     setArchive(next)
     client.setQueryData(['archive', next.id], next)
   }
+  const metadata = useMetadataEditor(a, updateArchive, false)
   const [defaults, setDefaults] = useState(
     () => preferences.pending ?? readerSettings(initial.prefs?.reader_settings),
   )
@@ -284,7 +286,6 @@ export function Viewport({
     settingsButton = useRef<HTMLButtonElement>(null),
     infoButton = useRef<HTMLButtonElement>(null),
     [archiveError, setArchiveError] = useState<unknown>(),
-    [metadata, setMetadata] = useState<MetadataDraft>({}),
     [scrubPage, setScrubPage] = useState<number | null>(null),
     [scrubbing, setScrubbing] = useState(false),
     [jumpInput, setJumpInput] = useState<string | null>(null),
@@ -298,9 +299,14 @@ export function Viewport({
     setDialog(next)
   }
   function requestPanel(next: Panel) {
-    if (dialog === 'info' && metadata.title !== undefined && metadata.title !== a.title)
-      setPendingPanel(next)
-    else showPanel(next)
+    if (dialog === 'info' && metadata.dirty) {
+      if (metadata.autoSave && metadata.title.trim() && !metadata.error) metadata.flush()
+      else if (!metadata.busy) {
+        setPendingPanel(next)
+        return
+      }
+    }
+    showPanel(next)
   }
   const toggleInfo = () => requestPanel(dialog === 'info' ? null : 'info')
   const [syncError, setSyncError] = useState<unknown>(),
@@ -435,28 +441,32 @@ export function Viewport({
   }))
   const [prevTarget, lookupPrev] = useArchiveTarget(
     catalog,
-    Boolean(catalog.queue) && first <= 2,
+    Boolean(catalog.queue),
     inQueuePrev,
     resolvePrevArchive,
   )
   const [nextTarget, lookupNext] = useArchiveTarget(
     catalog,
-    last >= total - 1,
+    Boolean(catalog.queue) || mode === 'webtoon',
     inQueueNext,
     resolveNextArchive,
   )
   const [navigating, setNavigating] = useState(false),
     navigatingRef = useRef(false)
-  async function goArchive(forward: boolean) {
-    if (busy || navigatingRef.current) return
+  async function goArchive(forward: boolean, pageTurn = false) {
+    if (navigatingRef.current) return
     navigatingRef.current = true
     setNavigating(true)
     try {
       const target = await (forward ? lookupNext() : lookupPrev())
       if (!mounted.current || !target) return
-      if (forward && page < total) writer.turn(total)
-      await writer.flush(true).catch(() => {})
-      if (mounted.current) navigateArchive(nav, target, exit)
+      // Explicit switches resume the target normally. The session cleanup flushes
+      // the actual position without blocking navigation on a cloud write.
+      if (pageTurn) {
+        if (forward && page < total) writer.turn(total)
+        await writer.flush(true).catch(() => {})
+      }
+      if (mounted.current) navigateArchive(nav, target, exit, pageTurn && !forward)
     } catch (e) {
       if (mounted.current && !(e instanceof DOMException && e.name === 'AbortError')) setError(e)
     } finally {
@@ -464,16 +474,12 @@ export function Viewport({
       if (mounted.current) setNavigating(false)
     }
   }
-  const goNextArchive = () => goArchive(true)
-  const goPrevArchive = () => goArchive(false)
-  const prevTitle =
-    first === 1 && prevTarget
-      ? t('reader.prevArchiveTitle', { title: prevTarget.prev.title })
-      : undefined
-  const nextTitle =
-    last === total && nextTarget
-      ? t('reader.nextArchiveTitle', { title: nextTarget.next.title })
-      : undefined
+  const prevTitle = prevTarget
+    ? t('reader.prevArchiveTitle', { title: prevTarget.prev.title })
+    : t('reader.prevArchive')
+  const nextTitle = nextTarget
+    ? t('reader.nextArchiveTitle', { title: nextTarget.next.title })
+    : t('reader.nextArchive')
   function turn(n: number, scroll = true) {
     if (busy || navigatingRef.current || n < 1 || n > total) return
     if (scroll) strip.current?.jump(n)
@@ -484,11 +490,10 @@ export function Viewport({
     else if (n === cloudPage) setCloudPage(undefined)
   }
   function move(forward: boolean) {
-    if (forward) {
-      if (last < total) turn(last + 1)
-      else if (last === total && nextTarget !== null) void goNextArchive()
-    } else if (first > 1) turn(spread(first - 1, total, double, offset)[0])
-    else if (first === 1 && prevTarget !== null) void goPrevArchive()
+    if (busy || navigatingRef.current) return
+    if (forward && last < total) turn(last + 1)
+    else if (!forward && first > 1) turn(spread(first - 1, total, double, offset)[0])
+    else if ((forward ? nextTarget : prevTarget) !== null) void goArchive(forward, true)
   }
   useEffect(() => {
     if (!settingsOpen) return
@@ -763,7 +768,7 @@ export function Viewport({
             maxWidth={settings.webtoon_width}
             nextState={
               nextTarget
-                ? { title: nextTarget.next.title, open: goNextArchive, busy: busy || navigating }
+                ? { title: nextTarget.next.title, open: () => goArchive(true), busy: navigating }
                 : nextTarget === null
                   ? 'none'
                   : 'loading'
@@ -800,6 +805,15 @@ export function Viewport({
         <div className="reader-nav" dir={navRtl ? 'rtl' : 'ltr'}>
           <button
             className="icon-btn"
+            aria-label={prevTitle}
+            title={prevTitle}
+            disabled={navigating || prevTarget === null}
+            onClick={() => goArchive(false)}
+          >
+            {navRtl ? <ChevronsRightToLine /> : <ChevronsLeftToLine />}
+          </button>
+          <button
+            className="icon-btn"
             aria-label={t('reader.firstPage')}
             title={t('reader.firstPageTitle')}
             disabled={busy || navigating || first === 1}
@@ -809,19 +823,12 @@ export function Viewport({
           </button>
           <button
             className="icon-btn"
-            data-work-step={prevTitle ? 'prev' : undefined}
-            aria-label={prevTitle ?? t('common.previous')}
-            title={prevTitle ?? t('common.previous')}
-            disabled={busy || navigating || (first === 1 && prevTarget === null)}
+            aria-label={t('common.previous')}
+            title={t('common.previous')}
+            disabled={busy || navigating || first === 1}
             onClick={() => move(false)}
           >
-            {prevTitle ? (
-              <BookNext className={navRtl ? undefined : '-scale-x-100'} />
-            ) : navRtl ? (
-              <ChevronRight />
-            ) : (
-              <ChevronLeft />
-            )}
+            {navRtl ? <ChevronRight /> : <ChevronLeft />}
           </button>
           <input
             type="range"
@@ -878,19 +885,12 @@ export function Viewport({
           )}
           <button
             className="icon-btn"
-            data-work-step={nextTitle ? 'next' : undefined}
-            disabled={busy || navigating || (last === total && nextTarget === null)}
-            title={nextTitle ?? t('common.next')}
-            aria-label={nextTitle ?? t('common.next')}
+            aria-label={t('common.next')}
+            title={t('common.next')}
+            disabled={busy || navigating || last === total}
             onClick={() => move(true)}
           >
-            {nextTitle ? (
-              <BookNext className={navRtl ? '-scale-x-100' : undefined} />
-            ) : navRtl ? (
-              <ChevronLeft />
-            ) : (
-              <ChevronRight />
-            )}
+            {navRtl ? <ChevronLeft /> : <ChevronRight />}
           </button>
           <button
             className="icon-btn"
@@ -900,6 +900,15 @@ export function Viewport({
             onClick={() => turn(total)}
           >
             {navRtl ? <ChevronsLeft /> : <ChevronsRight />}
+          </button>
+          <button
+            className="icon-btn"
+            aria-label={nextTitle}
+            title={nextTitle}
+            disabled={navigating || nextTarget === null}
+            onClick={() => goArchive(true)}
+          >
+            {navRtl ? <ChevronsLeftToLine /> : <ChevronsRightToLine />}
           </button>
         </div>
         <a
@@ -960,8 +969,7 @@ export function Viewport({
       {dialog === 'info' && (
         <Drawer
           back={back}
-          draft={metadata}
-          setDraft={setMetadata}
+          editor={metadata}
           role={role}
           a={a}
           update={updateArchive}
@@ -969,7 +977,7 @@ export function Viewport({
         />
       )}
       {pendingPanel !== undefined && (
-        <Dialog title={t('drawer.discardChanges')} close={() => setPendingPanel(undefined)}>
+        <Dialog title={t('drawer.confirmDiscard')} close={() => setPendingPanel(undefined)}>
           <div className="actions dialog-actions">
             <button className="ghost" autoFocus onClick={() => setPendingPanel(undefined)}>
               {t('common.cancel')}
@@ -978,7 +986,7 @@ export function Viewport({
             <button
               className="danger"
               onClick={() => {
-                setMetadata({})
+                metadata.discard()
                 showPanel(pendingPanel)
               }}
             >

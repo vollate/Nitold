@@ -46,6 +46,13 @@ test('grid columns default to Auto and accept only integers from 0 through 8', (
   for (const columns of [-1, 9, 2.5, '4']) assert.equal(displaySettings({ columns }).columns, 0)
 })
 
+test('metadata auto-save requires an explicit boolean opt-in', () => {
+  assert.equal(defaults.autoSaveMetadata, false)
+  assert.equal(displaySettings({ autoSaveMetadata: true }).autoSaveMetadata, true)
+  for (const autoSaveMetadata of [undefined, null, false, 'true', 1, {}])
+    assert.equal(displaySettings({ autoSaveMetadata }).autoSaveMetadata, false)
+})
+
 test('display settings normalize both local and remote values', () => {
   for (const viewMode of viewModes) assert.equal(displaySettings({ viewMode }).viewMode, viewMode)
   assert.equal(displaySettings({ viewMode: 'unknown' }).viewMode, 'thumbnail')

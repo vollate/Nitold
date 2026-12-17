@@ -1,5 +1,6 @@
 import { useState, useSyncExternalStore } from 'react'
-import ArchiveEditor, { SourceLink, type MetadataDraft } from '../archive/ArchiveEditor'
+import ArchiveEditor, { SourceLink } from '../archive/ArchiveEditor'
+import { useMetadataEditor } from '../archive/useMetadataEditor'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
@@ -33,8 +34,7 @@ const sections = ['overview.pages', 'overview.edit'] as const
 function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: string }) {
   const { state } = useLocation()
   const [params, setParams] = useSearchParams(),
-    [slice, setSlice] = useState(1),
-    [draft, setDraft] = useState<MetadataDraft>({})
+    [slice, setSlice] = useState(1)
   const back = catalogBack(state?.back),
     queue = catalogQueue(state?.queue)
   const client = useQueryClient()
@@ -48,6 +48,7 @@ function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: strin
     readerState = { back, queue, from: '/archives/' + encodeURIComponent(archiveId) },
     catalogLibrary = new URLSearchParams(back.slice(1)).get('library_id'),
     update = (next: ArchiveDetail) => client.setQueryData(key, next)
+  const editor = useMetadataEditor(a, update)
   function setTab(section: (typeof sections)[number]) {
     if (section === tab) return
     const next = new URLSearchParams(params)
@@ -184,9 +185,7 @@ function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: strin
               <ArchiveEditor
                 a={a}
                 searchLibraryId={catalogLibrary || a.library_id}
-                update={update}
-                draft={draft}
-                setDraft={setDraft}
+                editor={editor}
               />
             ) : (
               <PageGrid

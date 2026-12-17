@@ -23,6 +23,7 @@ var harness []byte
 
 const maxFrame = 16 << 20
 const brokerTimeout = "broker request timed out"
+const coverUnavailable = "cover unavailable"
 
 var ErrRuntimeUnavailable = errors.New("plugin runtime unavailable")
 var errExecution = errors.New("plugin execution failed")
@@ -203,7 +204,9 @@ func converse(ctx context.Context, r io.Reader, w io.Writer, in Invocation, h Ha
 			}
 			return msg.Params, nil
 		case "failed":
-			return nil, errExecution
+			var code string
+			_ = json.Unmarshal(msg.Params, &code)
+			return nil, safeExecutionFailure(code)
 		}
 		if h == nil {
 			return nil, errDenied
@@ -218,8 +221,12 @@ func converse(ctx context.Context, r io.Reader, w io.Writer, in Invocation, h Ha
 			switch {
 			case errors.Is(e, context.DeadlineExceeded):
 				text = brokerTimeout
+			case errors.Is(e, errCredential):
+				text = "broker authentication failed"
 			case errors.Is(e, errTransport):
 				text = errTransport.Error()
+			case !errors.Is(e, errDenied) && (msg.Method == "archive.readCoverSha1" || msg.Method == "archive.readCoverThumb"):
+				text = coverUnavailable
 			}
 			reply.Error = &rpcError{-32000, text}
 		}
@@ -306,6 +313,10 @@ func (r *Runner) serveConn(ctx context.Context, c net.Conn) {
 					return nil, context.DeadlineExceeded
 				case errTransport.Error():
 					return nil, errTransport
+				case coverUnavailable:
+					return nil, errors.New(coverUnavailable)
+				case "broker authentication failed":
+					return nil, errCredential
 				default:
 					return nil, errDenied
 				}
@@ -318,6 +329,7 @@ func (r *Runner) serveConn(ctx context.Context, c net.Conn) {
 	m := message{Version: "2.0", Method: "result", Params: result}
 	if e != nil {
 		m.Method = "failed"
+		m.Params, _ = json.Marshal(runErrorCode(e))
 	}
 	frame(c, m)
 }

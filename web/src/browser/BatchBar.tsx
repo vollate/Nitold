@@ -148,7 +148,7 @@ export function BatchBar({
     other = ids.filter((id) => !visibleIds.has(id)).length,
     manageable = items.filter((a) => a.can_manage),
     local = items.filter((a) => a.library_id === category?.library_id)
-  const plugin = useRunPlugin({ batch: manageable })
+  const plugin = useRunPlugin({ batch: manageable, userId })
   const close = () => setDialog(null)
   const saved = () => {
     for (const key of ['archives', 'categories', 'memberships', 'libraries'])

@@ -6,12 +6,13 @@ import type { JobDTO } from '../api/types'
 import { formatApiError, useI18n, type Translate } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
 
+import { isPluginJob, pluginCounts, PluginJobRuns } from './PluginJobRuns'
 import { scanSummary, ScanSummary } from './ScanSummary'
 
 export const terminal = (j: JobDTO) => !['queued', 'running'].includes(j.status)
 
 const jobKind = (kind: string, t: Translate) =>
-  kind === 'library.scan' || kind === 'plugin.batch' || kind === 'covers.generate'
+  kind === 'library.scan' || isPluginJob(kind) || kind === 'covers.generate'
     ? t(`jobs.kind.${kind}`)
     : kind
 const object = (v: unknown): Record<string, unknown> =>
@@ -85,6 +86,7 @@ export function JobMonitor({
   const job = detail.data,
     [live, setLive] = useState<Record<string, unknown>>({}),
     [reconnecting, setReconnecting] = useState(false)
+  const plugin = isPluginJob(job.kind)
   const stop = terminal(job) || accessLost(detail.error)
   const cancel = useMutation({
     mutationFn: () => api.cancelJob(id),
@@ -94,7 +96,7 @@ export function JobMonitor({
     if (stop) return
     const source = api.jobEvents(id)
     const refresh = () => {
-      void client.invalidateQueries({ queryKey: ['job', id] })
+      void client.invalidateQueries({ queryKey: ['job', id] }, { cancelRefetch: false })
     }
     function receive(event: MessageEvent<string>) {
       let data
@@ -103,20 +105,28 @@ export function JobMonitor({
       } catch {
         return
       }
+      const type = String(data.event_type ?? event.type)
+      // Job access alone does not authorize run details. Only the run endpoint
+      // feeds log/patch UI, even if an older server also streams plugin.log.
+      if (type === 'plugin.log') return
       const p = object(data.payload ?? data)
+      if (plugin) {
+        if (type === 'plugin.progress') setLive(pluginCounts({ ...p, ...object(p.counts) }))
+        else if (
+          type === 'status' ||
+          ['job.completed', 'job.failed', 'job.cancelled'].includes(type)
+        )
+          refresh()
+        return
+      }
       setLive((v) => ({
-        ...(data.event_type === 'scan.progress' ? {} : v),
+        ...(type === 'scan.progress' ? {} : v),
         ...p,
         ...object(p.counts),
         ...object(p.result),
         ...object(p.report),
       }))
-      if (
-        !['progress', 'scan.progress', 'covers.progress'].includes(
-          String(data.event_type ?? event.type),
-        )
-      )
-        refresh()
+      if (!['progress', 'scan.progress', 'covers.progress'].includes(type)) refresh()
     }
     // Native EventSource retains Last-Event-ID across reconnects. Snapshots also
     // cover missed terminal events and servers that only send wake-up signals.
@@ -130,6 +140,7 @@ export function JobMonitor({
       'scan.completed',
       'covers.progress',
       'covers.completed',
+      'plugin.progress',
       'status',
       'running',
       'succeeded',
@@ -144,19 +155,18 @@ export function JobMonitor({
     source.onopen = () => setReconnecting(false)
     source.onerror = () => {
       setReconnecting(true)
-      refresh()
+      if (!plugin) refresh()
     }
     return () => source.close()
-  }, [id, stop, client])
+  }, [id, stop, client, plugin])
   useTerminalRefresh(job)
 
   // If the stream disconnects, polling can eventually overtake the last event.
+  const snapshot = plugin ? pluginCounts(job.result) : job.result
   const snapshotAhead =
-    typeof live.done === 'number' &&
-    typeof job.result?.done === 'number' &&
-    job.result.done > live.done
-  const counts =
-    terminal(job) || snapshotAhead ? { ...live, ...job.result } : { ...job.result, ...live }
+    typeof live.done === 'number' && typeof snapshot?.done === 'number' && snapshot.done > live.done
+  const counts: Record<string, unknown> =
+    terminal(job) || snapshotAhead ? { ...live, ...snapshot } : { ...snapshot, ...live }
   const progress = progressOf(
     job,
     counts,
@@ -167,6 +177,7 @@ export function JobMonitor({
   }, [job, progress, onUpdate])
   if (detail.error) return <ErrorBox error={detail.error} retry={detail.refetch} />
   const { done, total, errors } = counts
+  const pluginStats = plugin ? pluginCounts(counts) : undefined
   // A redacted polling snapshot supersedes private fields from earlier SSE events.
   const redacted = (snapshot?: Record<string, unknown>) =>
     typeof snapshot?.done === 'number' && typeof snapshot.current !== 'string'
@@ -186,13 +197,25 @@ export function JobMonitor({
           max: job.max_attempts,
         })}{' '}
         ·{' '}
-        {(!covers || !terminal(job)) &&
+        {!plugin &&
+          (!covers || !terminal(job)) &&
           typeof done === 'number' &&
           typeof total === 'number' &&
           `${done} / ${total} · `}
         {percent(progress)}
       </p>
       <progress aria-label={t('jobs.progress')} value={progress} max={1} />
+      {pluginStats && (
+        <p>
+          {t('jobs.plugin.counts', {
+            done: pluginStats.done ?? '—',
+            total: pluginStats.total ?? '—',
+            failed: pluginStats.failed ?? '—',
+            changed: pluginStats.changed ?? '—',
+            unchanged: pluginStats.unchanged ?? '—',
+          })}
+        </p>
+      )}
       {job.kind === 'library.scan' && (
         <ScanSummary
           report={scanSummary(
@@ -246,6 +269,7 @@ export function JobMonitor({
         </>
       )}
       {cancel.error && <ErrorBox error={cancel.error} />}
+      {plugin && <PluginJobRuns id={id} finished={terminal(job)} />}
     </div>
   )
 }
@@ -260,8 +284,10 @@ function JobRow({ job, library, focused }: { job: JobDTO; library?: string; focu
     }
   }, [focused])
   const [monitored, setMonitored] = useState<JobDTO>()
-  // A mounted monitor has supplied a snapshot: keep it visible through completion.
-  const open = toggled ?? (!terminal(job) || monitored !== undefined)
+  const plugin = isPluginJob(job.kind)
+  // Do not auto-open a polling log report for every active plugin job. A linked
+  // job still opens automatically; scans and covers keep their live monitors.
+  const open = toggled ?? (!plugin && (!terminal(job) || monitored !== undefined))
   const live = open && !terminal(job) ? monitored : undefined
   useTerminalRefresh(job, !open)
   return (
@@ -282,7 +308,9 @@ function JobRow({ job, library, focused }: { job: JobDTO; library?: string; focu
           </small>
         </span>
         <button ref={toggle} aria-expanded={open} onClick={() => setToggled(!open)}>
-          {t(open ? 'jobs.hide' : 'jobs.view')}
+          {plugin
+            ? t(open ? 'jobs.plugin.hide' : 'jobs.plugin.view')
+            : t(open ? 'jobs.hide' : 'jobs.view')}
         </button>
       </div>
       {open && <JobMonitor initial={job} onUpdate={setMonitored} />}
