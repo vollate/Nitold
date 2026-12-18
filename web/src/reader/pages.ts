@@ -5,10 +5,11 @@ export function readerPreset(preset: 'original' | 'desktop', page?: { original_o
 }
 
 export function spread(page: number, total: number, double: boolean, cover: boolean) {
-  if (!double || (cover && page === 1)) return [page]
+  if (!double || (cover && (page === 1 || page === total))) return [page]
   const base = cover ? 2 : 1,
     start = base + 2 * Math.floor((page - base) / 2)
-  return start < total ? [start, start + 1] : [start]
+  const lastInterior = cover ? total - 1 : total
+  return start < lastInterior ? [start, start + 1] : [start]
 }
 export function lookahead(first: number, last: number, total: number, ahead = defaultPreloadPages) {
   const n = Number.isInteger(ahead)

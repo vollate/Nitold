@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { api, ApiError } from '../api/client'
-import { displaySettings, type DisplaySettings } from './display'
+import { defaults, displaySettings, type CompletedReopen, type DisplaySettings } from './display'
 import { normalizeTagColors, resolveTagColor, type TagColors } from './tagColors'
 
 export const TagColorsContext = createContext<TagColors>({})
@@ -8,6 +8,16 @@ export const MetadataAutoSaveContext = createContext({
   autoSave: false,
   setAutoSave: (_value: boolean) => {},
 })
+
+export const CompletedReopenContext = createContext({
+  completedReopen: defaults.completedReopen,
+  setCompletedReopen: (_value: CompletedReopen) => {},
+  pending: false,
+})
+
+export function useCompletedReopen() {
+  return useContext(CompletedReopenContext)
+}
 
 export function useMetadataAutoSave() {
   return useContext(MetadataAutoSaveContext)
@@ -134,5 +144,5 @@ export function useBrowserPreferences(userId: string) {
     publish({ ...settings, ...pending.current })
     if (session.current) flush(session.current.signal)
   }
-  return { settings, change }
+  return { settings, change, pendingCompletedReopen: pending.current.completedReopen !== undefined }
 }

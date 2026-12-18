@@ -7,13 +7,14 @@ import type { MetadataEditor } from '../archive/useMetadataEditor'
 import { ArchiveCategories } from '../browser/MembershipPicker'
 import Favorite from '../Favorite'
 import { useI18n } from '../i18n'
-import { RunPluginButton } from '../plugins/RunPlugin'
+import { useRunPlugin } from '../plugins/RunPlugin'
 import { ErrorBox } from '../ui'
 import { X } from '../ui/Icons'
 import { parseCatalogParams } from './nextArchive'
 
 export default function Drawer({
   a,
+  userId,
   role,
   back,
   update,
@@ -21,6 +22,7 @@ export default function Drawer({
   close,
 }: {
   a: ArchiveDetail
+  userId: string
   role: Role
   back: string
   update: (a: ArchiveDetail) => void
@@ -34,6 +36,13 @@ export default function Drawer({
   }, [])
   const refresh = useMutation({
     mutationFn: async () => update(await api.detail(a.id)),
+  })
+  const plugin = useRunPlugin({
+    archive: a,
+    userId,
+    role,
+    iconOnly: true,
+    onApplied: refresh.mutate,
   })
   return (
     <>
@@ -55,9 +64,7 @@ export default function Drawer({
               value={a.is_favorite}
               update={(value) => update({ ...a, is_favorite: value })}
             />
-            {a.can_manage && (
-              <RunPluginButton archive={a} role={role} iconOnly onApplied={refresh.mutate} />
-            )}
+            {plugin.button}
             <button
               type="button"
               className="icon-btn"
@@ -78,6 +85,8 @@ export default function Drawer({
           · {t('drawer.pages', { count: a.page_count })}
         </p>
         <SourceLink value={a.source_url} />
+        {plugin.quickButton}
+        {plugin.dialog}
         <ArchiveCategories archiveId={a.id} libraryId={a.library_id} />
         <ArchiveEditor
           a={a}

@@ -134,6 +134,36 @@ test('reader starts with both bars visible, fullscreen in the header and downloa
   })
 })
 
+test('double spreads isolate both covers and are symmetric in either direction', () => {
+  const examples = [
+    [[1]],
+    [[1], [2]],
+    [[1], [2], [3]],
+    [[1], [2, 3], [4]],
+    [[1], [2, 3], [4], [5]],
+    [[1], [2, 3], [4, 5], [6]],
+    [[1], [2, 3], [4, 5], [6], [7]],
+  ]
+  for (const [index, expected] of examples.entries()) {
+    const total = index + 1
+    const view = (page: number) => spread(page, total, true, true)
+    let first = 1,
+      last = total
+    for (const pages of expected) {
+      assert.deepEqual(view(first), pages)
+      for (const n of pages) assert.deepEqual(view(n), pages)
+      first = pages.at(-1)! + 1
+    }
+    for (const pages of [...expected].reverse()) {
+      assert.deepEqual(view(last), pages)
+      last = pages[0] - 1
+    }
+    assert.equal(first, total + 1)
+    assert.equal(last, 0)
+  }
+  assert.deepEqual(spread(6, 6, true, false), [5, 6])
+})
+
 test('spreads partition a manifest, including isolated covers and trailing single pages', () => {
   for (const double of [false, true])
     for (const offset of [false, true])

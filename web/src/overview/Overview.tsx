@@ -134,7 +134,9 @@ function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: strin
                     )
                   }
                 />
-                {a.can_manage && <RunPluginButton key={a.id} archive={a} role={role} />}
+                {a.can_manage && (
+                  <RunPluginButton key={a.id} archive={a} role={role} userId={userId} />
+                )}
                 <a className="button ghost btn-compact" href={media.download(a.id)} download>
                   <Download /> {t('drawer.download')}
                 </a>

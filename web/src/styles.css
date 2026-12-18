@@ -2228,10 +2228,22 @@ fieldset.stack {
   gap: 0.4rem;
 }
 .reader-title {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
   flex: 1;
   min-width: 0;
 }
+.reader-title .icon-btn {
+  --compact-size: 30px;
+}
+@media (max-width: 319px) {
+  .reader-head {
+    --compact-size: 32px;
+  }
+}
 .reader-title h1 {
+  min-width: 0;
   font-size: 1.05rem;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -3200,6 +3212,29 @@ fieldset.stack {
 .overview-hero .desc,
 .overview-hero .tag-group:first-child {
   margin: 0;
+}
+.plugin-quick {
+  min-width: 0;
+  max-width: 100%;
+  justify-content: flex-start;
+}
+button.plugin-quick small {
+  max-width: 12rem;
+  margin-top: 0;
+}
+.quick-label {
+  display: grid;
+  white-space: nowrap;
+}
+.quick-label > span {
+  grid-area: 1 / 1;
+}
+.quick-label > [aria-hidden='true'] {
+  visibility: hidden;
+}
+.drawer .plugin-quick {
+  display: flex;
+  margin-top: 0.5rem;
 }
 .overview-actions {
   gap: 0.4rem;

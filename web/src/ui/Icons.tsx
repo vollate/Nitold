@@ -102,4 +102,11 @@ export const X = icon(<path d="M5 5l14 14M19 5 5 19" />)
 export const Refresh = icon(
   <path d="M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2m-1 6a9 9 0 0 0 17 2" />,
 )
+export const Copy = icon(
+  <>
+    <rect x="8" y="8" width="13" height="13" rx="2" />
+    <path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2" />
+  </>,
+)
+export const Zap = icon(<path d="M14 2 3 14h8l-1 8 11-12h-8z" />)
 export const Check = icon(<path d="m4 12 5 5L20 6" />)

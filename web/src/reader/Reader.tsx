@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useMetadataEditor } from '../archive/useMetadataEditor'
+import { displaySettings } from '../browser/display'
+import { useCompletedReopen } from '../browser/preferences'
 import { Link, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { api, media } from '../api/client'
 import type {
@@ -14,6 +16,8 @@ import { formatApiError, useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading } from '../ui'
 import {
   ArrowLeft,
+  Check,
+  Copy,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -120,7 +124,96 @@ function ReturnLink() {
   )
 }
 
-type Panel = 'info' | 'overview' | 'settings' | null
+async function copyText(text: string) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Insecure origins and blocked clipboard permissions may still allow legacy copy.
+  }
+  const active = document.activeElement
+  const field = document.createElement('textarea')
+  field.value = text
+  field.readOnly = true
+  field.style.cssText = 'position:fixed;inset:0;opacity:0;pointer-events:none'
+  document.body.append(field)
+  try {
+    field.select()
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    field.remove()
+    if (active instanceof HTMLElement) active.focus({ preventScroll: true })
+  }
+}
+
+function CopyTitle({ title }: { title: string }) {
+  const { t } = useI18n()
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  const label = t(copied ? 'reader.titleCopied' : 'reader.copyTitle')
+  return (
+    <>
+      <button
+        type="button"
+        className="icon-btn ghost"
+        aria-label={label}
+        title={label}
+        onClick={async (e) => {
+          const button = e.currentTarget
+          if (!(await copyText(title)) || !button.isConnected) return
+          setCopied(true)
+          window.clearTimeout(timer.current)
+          timer.current = window.setTimeout(() => setCopied(false), 1500)
+        }}
+      >
+        {copied ? <Check /> : <Copy />}
+      </button>
+      <span className="sr-only" role="status">
+        {copied && label}
+      </span>
+    </>
+  )
+}
+
+function FinishedDialog({ close, restart }: { close: () => void; restart: () => void }) {
+  const { t } = useI18n()
+  const { setCompletedReopen } = useCompletedReopen()
+  const remember = useRef<HTMLInputElement>(null)
+  function decide(yes: boolean) {
+    if (remember.current?.checked) setCompletedReopen(yes ? 'restart' : 'stay')
+    close()
+    if (yes) restart()
+  }
+  return (
+    <Dialog title={t('reader.finished')} close={close}>
+      <div className="stack">
+        <p>{t('reader.restartQuestion')}</p>
+        <div>
+          <label className="check">
+            <input type="checkbox" ref={remember} />
+            {t('reader.dontAskAgain')}
+          </label>
+          <small>{t('reader.reopenHint')}</small>
+        </div>
+        <div className="actions dialog-actions">
+          <button className="ghost" onClick={() => decide(false)}>
+            {t('common.no')}
+          </button>
+          <button className="primary" onClick={() => decide(true)}>
+            {t('common.yes')}
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+type Panel = 'info' | 'overview' | 'settings' | 'finished' | null
 type ReaderProps = { id: string; userId: string; role: Role; preferences: ReaderPreferences }
 
 export default function Reader(props: ReaderProps) {
@@ -262,7 +355,6 @@ export function Viewport({
       : requestedPage(loc.search, initial.a.page_count),
   )
   const [a, setArchive] = useState(initial.a),
-    [page, setPage] = useState(jump ?? (initial.open.current_page || 1)),
     [status, setStatus] = useState(initial.open.read_status)
   const client = useQueryClient()
   function updateArchive(next: ArchiveDetail) {
@@ -280,6 +372,25 @@ export function Viewport({
   const settings = { ...baseSettings, ...validOverrides(overrides) }
   const saveVersion = useRef(0)
   const { mode, fit, preset, cover_offset: offset } = settings
+  const double = mode === 'double',
+    total = a.page_count
+  const { completedReopen, pending } = useCompletedReopen()
+  const savedPage = initial.open.current_page || 1
+  const [reopen] = useState(() => {
+    const initialPages = spread(savedPage, total, double, offset)
+    const finishedAtEnd =
+      jump === null &&
+      total > 1 &&
+      savedPage > 1 &&
+      initial.open.read_status !== 'unread' &&
+      initialPages[initialPages.length - 1] >= total
+    if (!finishedAtEnd) return null
+    // A direct link can resolve before the browser preferences finish hydrating.
+    // Never replace a journaled local choice with an older server snapshot.
+    const browser = initial.prefs?.ui_settings?.browser
+    return browser && !pending ? displaySettings(browser).completedReopen : completedReopen
+  })
+  const [page, setPage] = useState(reopen === 'restart' ? 1 : (jump ?? savedPage))
   const rtl = settings.direction === 'rtl'
   const navRtl = mode !== 'webtoon' && rtl
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'deviceSaved'>('idle'),
@@ -290,7 +401,7 @@ export function Viewport({
     [scrubbing, setScrubbing] = useState(false),
     [jumpInput, setJumpInput] = useState<string | null>(null),
     jumpField = useRef<HTMLInputElement>(null),
-    [dialog, setDialog] = useState<Panel>(null),
+    [dialog, setDialog] = useState<Panel>(reopen === 'ask' ? 'finished' : null),
     [pendingPanel, setPendingPanel] = useState<Panel>()
   const settingsOpen = dialog === 'settings'
   function showPanel(next: Panel) {
@@ -335,13 +446,11 @@ export function Viewport({
   const native = display.mode === 'native-fullscreen'
   const webLabel = t(web ? 'reader.exitWebFullscreen' : 'reader.webFullscreen')
   const nativeLabel = t(native ? 'reader.exitNativeFullscreen' : 'reader.nativeFullscreen')
-  const double = mode === 'double',
-    strip = useRef<StripHandle>(null)
+  const strip = useRef<StripHandle>(null)
   const mounted = useRef(true),
     nav = useNavigate()
   const id = a.id,
-    rid = initial.open.revision_id,
-    total = a.page_count
+    rid = initial.open.revision_id
   const [writer] = useState(() => {
     if (local)
       return {
@@ -400,6 +509,9 @@ export function Viewport({
       setStatus(saved?.read_status ?? 'unread')
     })
   }, [userId, id, total, local])
+  useEffect(() => {
+    if (reopen === 'restart') writer.turn(1)
+  }, [reopen, writer])
   useEffect(() => {
     const params = new URLSearchParams(loc.search)
     const atEnd = loc.state?.startAt === 'end'
@@ -527,7 +639,7 @@ export function Viewport({
   }
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.defaultPrevented || e.isComposing) return
+      if (dialog === 'finished' || e.defaultPrevented || e.isComposing) return
       // Native popovers and nested dialogs own their shortcuts and Escape.
       if (dialog === 'info' && readerRef.current?.querySelector(':modal, :popover-open')) return
       if (e.key === 'Tab' && !display.barsVisible && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -684,6 +796,7 @@ export function Viewport({
         <ReturnLink />
         <div className="reader-title">
           <h1 title={a.title}>{a.title}</h1>
+          <CopyTitle key={a.title} title={a.title} />
         </div>
         <button
           className="icon-btn"
@@ -957,6 +1070,9 @@ export function Viewport({
           )}
         </div>
       </footer>
+      {dialog === 'finished' && (
+        <FinishedDialog close={() => setDialog(null)} restart={() => turn(1)} />
+      )}
       {dialog === 'overview' && (
         <OverviewDialog
           a={a}
@@ -968,6 +1084,7 @@ export function Viewport({
       )}
       {dialog === 'info' && (
         <Drawer
+          userId={userId}
           back={back}
           editor={metadata}
           role={role}

@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { jobLink } from '../api/links'
@@ -14,7 +14,8 @@ import type {
 } from '../api/types'
 import { formatApiError, useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading, useRequiredFieldMessages } from '../ui'
-import { Puzzle, Refresh } from '../ui/Icons'
+import { Check, Puzzle, Refresh, Zap } from '../ui/Icons'
+import { pluginChoices, rememberPlugin, useLastPlugin } from './lastPlugin'
 
 const metadataFields = ['title', 'description', 'sourceUrl', 'coverPageNo'] as const
 
@@ -255,19 +256,20 @@ export function useRunDecision() {
 type Target = Pick<Archive, 'id' | 'library_id'>
 type Props =
   | {
-      archive: Target
+      archive: Target & Pick<Archive, 'can_manage'>
       role?: User['role']
       batch?: never
-      userId?: never
+      userId: string
       iconOnly?: boolean
       onApplied?: () => void
     }
   | { batch: Target[]; userId: string; archive?: never; role?: never; onApplied?: never }
 export function RunPluginButton(props: Props) {
-  const { button, dialog } = useRunPlugin(props)
+  const { button, quickButton, dialog } = useRunPlugin(props)
   return (
     <>
       {button}
+      {quickButton}
       {dialog}
     </>
   )
@@ -278,21 +280,27 @@ export function useRunPlugin(props: Props) {
   const { t } = useI18n(),
     [open, setOpen] = useState(false)
   const library = props.archive?.library_id
+  const lastId = useLastPlugin(props.userId)
+  const targets = props.batch ?? [props.archive]
+  const allowed = props.batch ? targets.length > 0 : props.archive.can_manage
   const configs = useQuery({
     queryKey: ['plugin-configs', library ?? 'all'],
     queryFn: () => api.pluginConfigs(library),
-    enabled: props.batch ? props.batch.length > 0 : open,
-    // Refresh runtime availability and input schemas on each manual invocation.
-    ...(props.archive && { staleTime: 0 }),
+    enabled: allowed && (!!props.batch || open || !!lastId),
+    staleTime: 0,
   })
-  const targets = props.batch ?? [props.archive]
-  const eligible = (configs.data?.items ?? []).filter(
-    (c) =>
-      c.enabled &&
-      !c.types?.includes('login') &&
-      (!c.library_id || targets.every((a) => a.library_id === c.library_id)),
-  )
-  if (props.batch && (!targets.length || !eligible.length)) return { button: null, dialog: null }
+  const { eligible, preferred, quick } = pluginChoices(configs.data, targets, lastId)
+  // Keep one mutation across the two entry points: a quick miss opens the
+  // same retry form with the actual result/error, without replaying the request.
+  const start = usePluginExecution(props)
+  const applied = !open && !!start.data?.run && start.variables?.config.id === quick?.id
+  useEffect(() => {
+    if (!applied) return
+    const timer = window.setTimeout(start.reset, 2500)
+    return () => window.clearTimeout(timer)
+  }, [applied, start.reset])
+  if (!allowed || (props.batch && !eligible.length))
+    return { button: null, quickButton: null, dialog: null }
   const runtime = configs.data?.runtime
   const title = t('plugin.run')
   const iconOnly = props.archive && props.iconOnly
@@ -329,7 +337,12 @@ export function useRunPlugin(props: Props) {
       className={iconOnly ? 'icon-btn' : props.archive ? 'btn-compact' : undefined}
       aria-label={title}
       title={title}
-      onClick={() => setOpen(true)}
+      disabled={start.isPending}
+      onClick={() => {
+        start.reset()
+        setOpen(true)
+        if (props.archive && lastId) void configs.refetch()
+      }}
     >
       {props.archive ? (
         <>
@@ -341,10 +354,53 @@ export function useRunPlugin(props: Props) {
       )}
     </button>
   )
-  const dialog = open && (
-    <RunPluginDialog {...props} configs={eligible} status={status} close={() => setOpen(false)} />
+  const quickButton = quick && !configs.error && (
+    <button
+      type="button"
+      className="btn-compact plugin-quick"
+      title={`${t('plugin.quickRun')} · ${quick.name}`}
+      disabled={start.isPending || configs.isFetching}
+      aria-busy={start.isPending}
+      onClick={() =>
+        start.mutate(
+          { config: quick },
+          {
+            onSuccess: ({ run }) => {
+              if (
+                !run ||
+                run.status === 'failed' ||
+                isUnchangedRun(run) ||
+                run.apply_status !== 'applied'
+              )
+                setOpen(true)
+            },
+            onError: () => setOpen(true),
+          },
+        )
+      }
+    >
+      {applied ? <Check /> : <Zap />}
+      <span className="quick-label" aria-live="polite">
+        <span aria-hidden={applied}>{t('plugin.quickRun')}</span>
+        <span aria-hidden={!applied}>{t('plugin.applied')}</span>
+      </span>
+      <small className="truncate">{quick.name}</small>
+    </button>
   )
-  return { button, dialog }
+  const dialog = open && (
+    <RunPluginDialog
+      {...props}
+      start={start}
+      configs={eligible}
+      preferred={preferred?.id}
+      status={status}
+      close={() => {
+        start.reset()
+        setOpen(false)
+      }}
+    />
+  )
+  return { button, quickButton, dialog, busy: start.isPending }
 }
 
 function TemporaryInputs({ schema }: { schema: RunInputSchema }) {
@@ -409,34 +465,27 @@ function batchDelaySeconds(key: string) {
   return 8
 }
 
-function RunPluginDialog({
-  configs,
-  status,
-  close,
-  archive,
-  batch,
-  userId,
-  role,
-  onApplied,
-}: Props & { configs: RunnableConfig[]; status: ReactNode; close: () => void }) {
-  const { t } = useI18n(),
-    client = useQueryClient(),
-    fieldMessages = useRequiredFieldMessages()
-  const [selected = configs[0]?.id, setSelected] = useState<string>()
-  const config = configs.find((c) => c.id === selected)
-  const schema = archive && config?.input_schema
-  const delayKey = `nitold.batchDelayMs.${userId}.${config?.plugin_key || config?.plugin_id || selected}`
-  const start = useMutation({
+function batchDelayKey(userId: string, config: RunnableConfig) {
+  return `nitold.batchDelayMs.${userId}.${config.plugin_key || config.plugin_id || config.id}`
+}
+
+function usePluginExecution({ archive, batch, userId, onApplied }: Props) {
+  const client = useQueryClient()
+  return useMutation({
     gcTime: 0,
-    mutationFn: async (data: FormData) => {
+    mutationFn: async ({ config, data }: { config: RunnableConfig; data?: FormData }) => {
       if (batch) {
-        const delayMs = Math.round(Number(data.get('delay')) * 1000)
+        const delayKey = batchDelayKey(userId, config)
+        const delayMs = Math.round(
+          (data ? Number(data.get('delay')) : batchDelaySeconds(delayKey)) * 1000,
+        )
         const result = await api.startPluginBatch({
-          config_id: selected,
+          config_id: config.id,
           archive_ids: batch.map((a) => a.id),
           dry_run: false,
           delay_ms: delayMs,
         })
+        rememberPlugin(userId, config.id)
         try {
           localStorage.setItem(delayKey, String(delayMs))
         } catch {
@@ -445,19 +494,46 @@ function RunPluginDialog({
         void client.invalidateQueries({ queryKey: ['jobs'] })
         return { job: result.job.id }
       }
-      const input = readInputs(schema, data)
+      const input = data && readInputs(config.input_schema, data)
       const run = await api.runPlugin({
-        config_id: selected,
+        config_id: config.id,
         archive_id: archive.id,
         dry_run: false,
-        ...(Object.keys(input).length ? { input } : {}),
+        ...(input && Object.keys(input).length ? { input } : {}),
       })
+      rememberPlugin(userId, config.id)
       const applied = run.apply_status === 'applied' && run.status !== 'failed'
       void refreshRuns(client, applied ? archive.id : undefined)
       if (applied) onApplied?.()
       return { run }
     },
   })
+}
+
+function RunPluginDialog({
+  configs,
+  preferred,
+  start,
+  status,
+  close,
+  archive,
+  batch,
+  userId,
+  role,
+}: Props & {
+  configs: RunnableConfig[]
+  preferred?: string
+  start: ReturnType<typeof usePluginExecution>
+  status: ReactNode
+  close: () => void
+}) {
+  const { t } = useI18n(),
+    fieldMessages = useRequiredFieldMessages()
+  const [choice, setSelected] = useState(start.variables?.config.id)
+  const selected = choice ?? preferred
+  const config = configs.find((c) => c.id === selected)
+  const schema = archive && config?.input_schema
+  const delayKey = config ? batchDelayKey(userId, config) : ''
   const { run, job } = start.data ?? {}
   const failed = run?.status === 'failed'
   const unchanged = !!run && isUnchangedRun(run)
@@ -477,7 +553,8 @@ function RunPluginDialog({
         autoComplete="off"
         onSubmit={(e) => {
           e.preventDefault()
-          if (config && canStart && !busy) start.mutate(new FormData(e.currentTarget))
+          if (config && canStart && !busy)
+            start.mutate({ config, data: new FormData(e.currentTarget) })
         }}
       >
         <fieldset className="plugin-form stack" disabled={busy}>

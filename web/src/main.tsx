@@ -17,6 +17,7 @@ import type { User } from './api/types'
 import { Brand, ErrorBox, Loading } from './ui'
 import { I18nProvider, LocaleSwitcher, useI18n } from './i18n'
 import {
+  CompletedReopenContext,
   MetadataAutoSaveContext,
   TagColorsContext,
   useBrowserPreferences,
@@ -253,7 +254,15 @@ function PrivateRoutes({ user }: { user: User }) {
           setAutoSave: (v) => display.change({ autoSaveMetadata: v }),
         }}
       >
-        {routes}
+        <CompletedReopenContext
+          value={{
+            completedReopen: display.settings.completedReopen,
+            setCompletedReopen: (completedReopen) => display.change({ completedReopen }),
+            pending: display.pendingCompletedReopen,
+          }}
+        >
+          {routes}
+        </CompletedReopenContext>
       </MetadataAutoSaveContext>
     </TagColorsContext>
   )

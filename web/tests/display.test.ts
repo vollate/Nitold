@@ -53,6 +53,14 @@ test('metadata auto-save requires an explicit boolean opt-in', () => {
     assert.equal(displaySettings({ autoSaveMetadata }).autoSaveMetadata, false)
 })
 
+test('reopening finished works defaults to asking and only accepts exact modes', () => {
+  assert.equal(defaults.completedReopen, 'ask')
+  for (const completedReopen of ['restart', 'stay', 'ask'])
+    assert.equal(displaySettings({ completedReopen }).completedReopen, completedReopen)
+  for (const completedReopen of [undefined, null, false, 1, {}, ['stay'], 'Restart', 'stay ', ''])
+    assert.equal(displaySettings({ completedReopen }).completedReopen, 'ask')
+})
+
 test('display settings normalize both local and remote values', () => {
   for (const viewMode of viewModes) assert.equal(displaySettings({ viewMode }).viewMode, viewMode)
   assert.equal(displaySettings({ viewMode: 'unknown' }).viewMode, 'thumbnail')

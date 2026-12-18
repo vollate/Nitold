@@ -19,6 +19,8 @@ export const maxColumns = 8
 export const maxCardTags = 8
 export const viewModes = ['minimal', 'compact', 'extended', 'thumbnail'] as const
 export type ViewMode = (typeof viewModes)[number]
+export const completedReopenModes = ['ask', 'restart', 'stay'] as const
+export type CompletedReopen = (typeof completedReopenModes)[number]
 export const defaults = {
   viewMode: 'thumbnail' as ViewMode,
   priority: defaultPriority,
@@ -26,6 +28,7 @@ export const defaults = {
   maxTags: 3,
   hideTime: true,
   autoSaveMetadata: false,
+  completedReopen: 'ask' as CompletedReopen,
   perPage: 24,
   columns: 0,
 }
@@ -62,6 +65,10 @@ export function displaySettings(raw: unknown): DisplaySettings {
         : defaults.maxTags,
     hideTime: typeof v.hideTime === 'boolean' ? v.hideTime : defaults.hideTime,
     autoSaveMetadata: v.autoSaveMetadata === true,
+    completedReopen:
+      v.completedReopen && completedReopenModes.includes(v.completedReopen)
+        ? v.completedReopen
+        : defaults.completedReopen,
     perPage: validLimit(v.perPage) ? v.perPage : defaults.perPage,
     columns:
       typeof v.columns === 'number' &&

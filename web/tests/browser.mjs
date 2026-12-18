@@ -796,7 +796,7 @@ async function setupReaderCatalog(t, readerSettings, pageCounts = [5, 5, 5], plu
           archive_id: book.id,
           revision_id: 'r',
           current_page: book.current_page ?? 1,
-          read_status: 'in_progress',
+          read_status: book.openStatus ?? 'in_progress',
           row_version: 1,
         }
       }
@@ -811,6 +811,185 @@ async function setupReaderCatalog(t, readerSettings, pageCounts = [5, 5, 5], plu
   await page.route('**/reader-settings', archiveSettingsFixture())
   return { origin, page, offsets, events, books }
 }
+
+test('plugin dialogs share the last choice; quick runs apply inline, retry with logs or queue a batch', async (t) => {
+  const { page, origin, books } = await setupReaderCatalog(t, {})
+  const a = books[0]
+  a.can_manage = books[1].can_manage = true
+  await page.route('**/auth/me', (r) => r.fulfill({ json: { id: 'u', role: 'manager' } }))
+  const schema = { type: 'object', properties: { url: { title: 'Gallery URL', type: 'string' } } }
+  const items = [
+    { id: 'alpha', name: 'Alpha', enabled: true },
+    {
+      id: 'neo',
+      name: 'Neo-EHentai',
+      enabled: true,
+      plugin_key: 'neo.key',
+      library_id: 'lib',
+      input_schema: schema,
+    },
+    {
+      id: 'required',
+      name: 'Needs URL',
+      enabled: true,
+      input_schema: { ...schema, required: ['url'] },
+    },
+  ]
+  const runtime = { enabled: true, available: true }
+  await page.route('**/api/v1/plugins/configs*', (r) => r.fulfill({ json: { items, runtime } }))
+  const runs = [],
+    batches = []
+  let result = 'applied',
+    gate
+  await page.route('**/api/v1/plugins/runs', async (r) => {
+    runs.push(r.request().postDataJSON())
+    if (gate) await gate.promise
+    const run = {
+      id: `run-${runs.length}`,
+      status: 'succeeded',
+      apply_status: 'none',
+      archive_id: a.id,
+    }
+    if (result === 'error') return r.fulfill({ status: 503, json: { code: 'unavailable' } })
+    if (result === 'failed')
+      return r.fulfill({
+        json: {
+          ...run,
+          status: 'failed',
+          error_code: 'execution_failed',
+          logs: [{ level: 'error', message: 'Lookup failed' }],
+        },
+      })
+    if (result === 'miss')
+      return r.fulfill({
+        json: {
+          ...run,
+          changed: false,
+          logs: [
+            {
+              level: 'info',
+              message: 'NeoEHentai lookup',
+              fields: { stage: 'lookup', event: 'no_match' },
+            },
+          ],
+        },
+      })
+    a.title = `Updated ${runs.length}`
+    return r.fulfill({ json: { ...run, apply_status: 'applied', changed: true } })
+  })
+  await page.route('**/api/v1/plugins/batch', (r) => {
+    batches.push(r.request().postDataJSON())
+    return r.fulfill({ status: 202, json: { job: { id: 'queued' } } })
+  })
+  const dialog = page.locator('dialog[open]')
+  const config = dialog.getByLabel('Configuration')
+  const manual = (root) => root.getByRole('button', { name: 'Run plugin', exact: true })
+  const quick = page.locator('.plugin-quick')
+  const overview = page.locator('.overview-actions')
+  const drawer = page.locator('.drawer')
+  const close = async () => {
+    await dialog.locator('.dialog-close').click()
+    await dialog.waitFor({ state: 'detached' })
+  }
+  await page.goto(origin + '/archives/a')
+  await manual(overview).click()
+  assert.equal(await config.inputValue(), 'alpha')
+  await config.selectOption('neo')
+  await manual(dialog).click()
+  await dialog.getByText('Plugin changes applied.').waitFor()
+  await close()
+  assert.equal(await page.evaluate(() => localStorage.getItem('nitold.lastPluginConfig.u')), 'neo')
+  await page.reload()
+  await overview.locator('.plugin-quick small').getByText('Neo-EHentai').waitFor()
+  await manual(overview).click()
+  assert.equal(await config.inputValue(), 'neo')
+  await close()
+  await checkResponsiveLayout(page)
+  const payload = { config_id: 'neo', archive_id: 'a', dry_run: false }
+  gate = Promise.withResolvers()
+  const before = await quick.boundingBox()
+  await quick.click()
+  await page.locator('.plugin-quick:disabled').waitFor()
+  assert.equal(await dialog.count(), 0)
+  gate.resolve()
+  gate = undefined
+  await page.getByRole('heading', { name: 'Updated 2' }).waitFor()
+  await quick.getByText('Applied').waitFor()
+  assert.deepEqual(await quick.boundingBox(), before)
+  assert.equal(await dialog.count(), 0)
+  assert.deepEqual(runs, [payload, payload])
+  await page.locator('.hero-cover').click()
+  await page.getByRole('button', { name: 'Work details' }).click()
+  assert.equal(await drawer.locator('.plugin-quick small').innerText(), 'Neo-EHentai')
+  assert.equal(await drawer.locator('.section-line .plugin-quick').count(), 0)
+  await manual(drawer).click()
+  assert.equal(await config.inputValue(), 'neo')
+  await close()
+  await quick.click()
+  await page.locator('.reader-head h1').getByText('Updated 3').waitFor()
+  assert.equal(await dialog.count(), 0)
+  assert.deepEqual(runs.at(-1), payload)
+  const input = dialog.getByLabel('Gallery URL')
+  const retry = dialog.getByRole('button', { name: 'Retry' })
+  for (const failure of ['miss', 'failed', 'error']) {
+    result = failure
+    await quick.click()
+    await retry.waitFor()
+    assert.deepEqual(runs.at(-1), payload)
+    assert.equal(await config.inputValue(), 'neo')
+    assert.equal(await input.inputValue(), '')
+    if (failure === 'miss') {
+      await dialog.getByText('No matching gallery found').waitFor()
+      await dialog.locator('.plugin-logs summary').click()
+      await dialog.getByText('NeoEHentai lookup', { exact: false }).waitFor()
+    } else {
+      await dialog.getByRole('alert').waitFor()
+      if (failure === 'failed')
+        await dialog.locator('.plugin-logs').getByText('Lookup failed').waitFor()
+    }
+    if (failure === 'error') {
+      result = 'applied'
+      const url = 'https://example.org/gallery'
+      await input.fill(url)
+      await retry.click()
+      await dialog.getByText('Plugin changes applied.').waitFor()
+      assert.deepEqual(runs.at(-1), { ...payload, input: { url } })
+    }
+    await close()
+  }
+  await page.setViewportSize(layoutViewports[1])
+  await page.goto(origin + '/')
+  await page.getByRole('button', { name: 'Multi-select' }).click()
+  for (const id of ['a', 'b']) await page.locator(`article[data-id="${id}"] .work-check`).click()
+  const more = page.locator('.batch-bar').getByRole('button', { name: 'More' })
+  await more.click()
+  await manual(page.locator('.batch-menu:popover-open')).click()
+  assert.equal(await config.inputValue(), 'neo')
+  await dialog.getByRole('spinbutton').fill('1.7')
+  await dialog.getByRole('button', { name: 'Start batch job' }).click()
+  await dialog.getByText(/Batch job queued/).waitFor()
+  await close()
+  await more.click()
+  assert.equal(await quick.locator('small').innerText(), 'Neo-EHentai')
+  await quick.click()
+  await dialog.getByText(/Batch job queued/).waitFor()
+  assert.equal(await dialog.getByRole('link').getAttribute('href'), '/settings?tab=jobs&job=queued')
+  const batch = { config_id: 'neo', archive_ids: ['a', 'b'], dry_run: false, delay_ms: 1700 }
+  assert.deepEqual(batches, [batch, batch])
+  await close()
+  await page.goto(origin + '/archives/a')
+  await manual(overview).click()
+  await config.selectOption('required')
+  await input.fill('https://example.org/')
+  await manual(dialog).click()
+  await dialog.getByText('Plugin changes applied.').waitFor()
+  await close()
+  assert.equal(await quick.count(), 0)
+  await manual(overview).click()
+  assert.equal(await config.inputValue(), 'required')
+  await close()
+  assert.equal(await quick.count(), 0)
+})
 
 test('metadata auto-save persists, flushes and serializes edits without interrupting input', async (t) => {
   const { origin, page, books } = await setupReaderCatalog(t, {})
@@ -1025,11 +1204,210 @@ test('reader hides unsupported native fullscreen and consumes settings dismissal
   }
 })
 
+test('double paging isolates both covers and walks the same spreads backwards', async (t) => {
+  const { origin, page } = await setupReaderCatalog(t, { mode: 'double' }, [6, 5, 1])
+  for (const [id, expected] of [
+    ['a', [[1], [2, 3], [4, 5], [6]]],
+    ['b', [[1], [2, 3], [4], [5]]],
+  ]) {
+    await page.goto(`${origin}/read/${id}`)
+    const total = expected.at(-1)[0]
+    async function check(pages) {
+      await page.getByAltText(`Page ${pages[0]}`, { exact: true }).waitFor()
+      const images = page.locator('.sheets img')
+      assert.deepEqual(
+        await images.evaluateAll((els) => els.map((e) => e.alt)),
+        pages.map((n) => `Page ${n}`),
+      )
+      assert.equal(await page.locator('.page-readout').innerText(), `${pages.join('–')} / ${total}`)
+      assert.equal(await page.getByRole('slider').inputValue(), String(pages[0]))
+      if (pages.length === 1) {
+        const rect = await images.boundingBox()
+        assert.ok(Math.abs(rect.x + rect.width / 2 - page.viewportSize().width / 2) < 1)
+      }
+    }
+    await check(expected[0])
+    for (const pages of expected.slice(1)) {
+      await page.keyboard.press('ArrowLeft')
+      await check(pages)
+    }
+    const saved = page.waitForResponse(
+      (r) => r.url().endsWith('/progress') && r.request().postDataJSON().current_page === 1,
+    )
+    for (const pages of expected.slice(0, -1).reverse()) {
+      await page.keyboard.press('ArrowRight')
+      await check(pages)
+    }
+    await saved
+  }
+})
+
+test('finished work prompt respects explicit jumps, durable choices and reading position', async (t) => {
+  const { origin, page, books } = await setupReaderCatalog(t, { mode: 'double' }, [5, 6, 1])
+  const a = books[0]
+  a.openStatus = 'read'
+  const reader = origin + '/read/a'
+  const dialog = page.getByRole('dialog', { name: 'Finished reading' })
+  const check = dialog.getByRole('checkbox', { name: "Don't ask again" })
+  const slider = page.locator('.reader-nav input[type=range]')
+  const saved = () => page.waitForResponse((r) => r.url().endsWith('/progress'))
+  const preference = () =>
+    page.waitForResponse(
+      (r) => r.url().endsWith('/me/preferences') && r.request().method() === 'PUT',
+    )
+  async function reopen(position, expected = position, suffix = '') {
+    a.current_page = position
+    await page.goto(reader + suffix)
+    assert.equal(await slider.inputValue(), String(expected))
+    assert.equal(await dialog.count(), 0)
+  }
+  async function settings(mode) {
+    await page.goto(origin + '/settings?tab=reader')
+    const select = page.getByLabel('When reopening a finished work')
+    const save = preference()
+    await select.selectOption(mode)
+    const data = (await save).request().postDataJSON()
+    assert.equal(data.ui_settings.browser.completedReopen, mode)
+    assert.deepEqual(data.reader_settings, { mode: 'double' })
+  }
+  a.current_page = 5
+  await page.goto(reader)
+  await dialog.getByText('You have finished this work. Jump back to page 1?').waitFor()
+  assert.equal(
+    await dialog.locator('small').innerText(),
+    'You can change this anytime in Settings → Reader.',
+  )
+  assert.ok(!(await check.isChecked()))
+  await page.keyboard.press('Home')
+  await page.keyboard.press('i')
+  assert.equal(await slider.inputValue(), '5')
+  assert.equal(await page.locator('.drawer').count(), 0)
+  await check.check()
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(await slider.inputValue(), '5')
+  await page.reload()
+  await check.check()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  assert.equal(await slider.inputValue(), '5')
+  await page.reload()
+  const first = saved()
+  await dialog.getByRole('button', { name: 'Yes' }).click()
+  assert.equal(await slider.inputValue(), '1')
+  assert.equal((await first).request().postDataJSON().current_page, 1)
+  await reopen(1)
+  await reopen(3)
+  await reopen(4)
+  a.openStatus = 'unread'
+  await reopen(5)
+  a.openStatus = 'read'
+  await reopen(5, 5, '?page=5')
+  await page.goto(reader)
+  await check.check()
+  const pref = preference(),
+    progress = saved()
+  await dialog.getByRole('button', { name: 'Yes' }).click()
+  assert.equal((await pref).request().postDataJSON().ui_settings.browser.completedReopen, 'restart')
+  await progress
+  assert.equal(
+    await page.evaluate(
+      () => JSON.parse(localStorage.getItem('nitold.browser.u')).settings.completedReopen,
+    ),
+    'restart',
+  )
+  const autoSave = saved()
+  await reopen(5, 1)
+  await page.getByAltText('Page 1', { exact: true }).waitFor()
+  assert.equal((await autoSave).request().postDataJSON().current_page, 1)
+  await reopen(5, 5, '?page=5')
+  await settings('stay')
+  await reopen(5)
+  await settings('ask')
+  await page.goto(reader)
+  await check.check()
+  const stay = preference()
+  await dialog.getByRole('button', { name: 'No' }).click()
+  assert.equal((await stay).request().postDataJSON().ui_settings.browser.completedReopen, 'stay')
+  await reopen(5)
+})
+
+test('local strip restarts at the top, without opening or writing cloud progress', async (t) => {
+  const { origin, page, events } = await setupReaderCatalog(t, { mode: 'webtoon', fit: 'width' })
+  await page.goto(origin + '/settings?tab=reader')
+  await page.getByLabel('Keep reading progress in this browser only').check()
+  const slider = page.getByRole('slider')
+  await page.goto(origin + '/read/a')
+  await slider.fill('5')
+  await page.reload()
+  const prompt = page.getByRole('dialog', { name: 'Finished reading' })
+  await prompt.getByRole('checkbox').check()
+  const stored = page.waitForResponse(
+    (r) => r.url().endsWith('/me/preferences') && r.request().method() === 'PUT',
+  )
+  await prompt.getByRole('button', { name: 'Yes' }).click()
+  await stored
+  assert.equal(await slider.inputValue(), '1')
+  assert.equal(await page.locator('.webtoon').evaluate((el) => el.scrollTop), 0)
+  await slider.fill('5')
+  await page.reload()
+  assert.equal(await slider.inputValue(), '1')
+  assert.equal(await page.locator('.webtoon').evaluate((el) => el.scrollTop), 0)
+  await page.waitForFunction(
+    () => JSON.parse(localStorage.getItem('nitold:local-progress:u')).a.current_page === 1,
+  )
+  assert.deepEqual(events, [])
+})
+
+test('copy title stays beside the heading, works without Clipboard API and does not move the controls', async (t) => {
+  const { origin, page, books } = await setupReaderCatalog(t, {})
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin })
+  books[1].title = '星の図鑑 · Atlas of Stars '.repeat(20)
+  await page.goto(origin + '/read/a')
+  const head = page.locator('.reader-head')
+  const copy = head.locator('.reader-title h1 + button[title="Copy title"]')
+  const copied = head.getByRole('button', { name: 'Title copied' })
+  const rect = await copy.boundingBox(),
+    title = await head.locator('h1').boundingBox()
+  assert.ok(rect.x - title.x - title.width < 6)
+  await copy.click()
+  await copied.locator('svg path').waitFor()
+  assert.equal(await copied.locator('rect').count(), 0)
+  assert.deepEqual(await copied.boundingBox(), rect)
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), books[0].title)
+  await copy.waitFor()
+  await page.goto(origin + '/read/b')
+  await copy.waitFor()
+  for (const width of [280, 320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 800 })
+    assert.ok(
+      await head.evaluate((el) => {
+        const title = el.querySelector('h1'),
+          btn = title.nextElementSibling
+        return (
+          el.scrollWidth <= el.clientWidth &&
+          title.scrollWidth > title.clientWidth &&
+          btn.getBoundingClientRect().right <=
+            el.querySelector('[aria-keyshortcuts="Shift+F"]').getBoundingClientRect().left
+        )
+      }),
+    )
+  }
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => {
+      throw new Error('denied')
+    }
+  })
+  await copy.click()
+  await copied.waitFor()
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), books[1].title)
+  assert.equal(await page.locator('textarea').count(), 0)
+})
+
 test('reader advances through the catalog, flushing a final spread and preserving the catalog page', async (t) => {
   const { origin, page, offsets, events } = await setupReaderCatalog(
     t,
-    { mode: 'double' },
-    [5, 1, 1],
+    { mode: 'double', cover_offset: false },
+    [4, 1, 1],
   )
   const catalog = origin + '/?sort=title&limit=2'
   await page.goto(catalog)
@@ -1047,12 +1425,12 @@ test('reader advances through the catalog, flushing a final spread and preservin
   await assertFooterDirection('rtl')
   assert.ok(await first.isDisabled())
   await last.click()
-  assert.equal(await slider.inputValue(), '5')
+  assert.equal(await slider.inputValue(), '4')
   assert.ok(await last.isDisabled())
   await first.click()
   assert.equal(await slider.inputValue(), '1')
   await page.keyboard.press('End')
-  assert.equal(await slider.inputValue(), '5')
+  assert.equal(await slider.inputValue(), '4')
   await page.keyboard.press('Home')
   assert.equal(await slider.inputValue(), '1')
   await settingsButton(page).click()
@@ -1062,17 +1440,16 @@ test('reader advances through the catalog, flushing a final spread and preservin
   await assertFooterDirection('ltr')
   await page.getByRole('button', { name: 'LTR · left to right' }).click()
   await settingsButton(page).click()
-  await page.locator('.zone.left').click() // RTL: turn to spread 2–3
-  await page.keyboard.press('ArrowLeft') // final spread 4–5
+  await page.locator('.zone.left').click() // RTL, no cover offset: final spread 3–4
   await assertFitHeight(page, 2)
   assert.ok(await last.isDisabled(), 'the final spread already includes the last page')
-  assert.equal(await page.getByRole('slider').inputValue(), '4')
+  assert.equal(await page.getByRole('slider').inputValue(), '3')
   assert.deepEqual(offsets, [0])
   await page.keyboard.press('ArrowLeft')
   const next = nav.getByRole('button', { name: 'Next work: Work c' })
   await next.waitFor()
   assert.equal(new URL(page.url()).pathname, '/read/b')
-  assert.deepEqual(events.slice(-2), ['save a:5', 'open b'])
+  assert.deepEqual(events.slice(-2), ['save a:4', 'open b'])
   assert.deepEqual(offsets, [0, 2])
   await next.click()
   await page.getByRole('heading', { name: 'Work c' }).waitFor()
@@ -1339,11 +1716,12 @@ test('reader return pops the reader entry instead of duplicating the root catalo
 })
 
 for (const [mode, direction, zone, readout] of [
-  ['double', 'rtl', 'right', '4–5 / 5'],
+  ['double', 'rtl', 'right', '5 / 5'],
   ['single', 'ltr', 'left', '5 / 5'],
 ]) {
   test(`reader goes back across catalog pages to the last ${mode} view (${direction})`, async (t) => {
-    const { origin, page, offsets } = await setupReaderCatalog(t, { mode, direction })
+    const { origin, page, offsets, books } = await setupReaderCatalog(t, { mode, direction })
+    books[1].current_page = 5 // startAt=end must bypass the finished prompt even here.
     const catalog = origin + '/?sort=title&limit=2&offset=2'
     await page.goto(catalog)
     await page.getByRole('link', { name: 'Read Work c' }).click()
@@ -1351,6 +1729,7 @@ for (const [mode, direction, zone, readout] of [
     await page.getByRole('heading', { name: 'Work c' }).waitFor()
     await page.keyboard.press('Shift+Space')
     await page.getByRole('heading', { name: 'Work b' }).waitFor()
+    assert.equal(await page.locator('dialog[open]').count(), 0)
     assert.deepEqual(offsets, [2, 0])
     assert.equal(await nav.locator('.page-readout').innerText(), readout)
     await page.keyboard.press('Home')
@@ -4449,6 +4828,7 @@ test('catalog cards, display preferences and deep-linked search/category paginat
     maxTags: 1,
     hideTime: true,
     autoSaveMetadata: false,
+    completedReopen: 'ask',
     perPage: 48,
     columns: 8,
   })
@@ -5012,9 +5392,10 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   await dialog.getByText(/Batch job queued/).waitFor()
   await btn('Close', dialog).click()
   await menuAction('Run plugin')
-  assert.equal(await delay.inputValue(), '2.5')
-  await pluginConfig.selectOption('main')
+  assert.equal(await pluginConfig.inputValue(), 'main')
   assert.equal(await delay.inputValue(), '0')
+  await pluginConfig.selectOption('tagger')
+  assert.equal(await delay.inputValue(), '2.5')
   await page.keyboard.press('Escape')
   await btn('Edit tags (3/4)', bar).click()
   const batchTag = dialog.getByLabel('Add tag')
@@ -5128,6 +5509,10 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   await btn('All works').click()
   await page.getByRole('button', { name: /Categories/, expanded: false }).waitFor()
   await toggle.click()
+  // The row can have a stable box while the mobile fold still clips the click target.
+  await page.locator('.category-fold:not([inert])').evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((animation) => animation.finished))
+  })
   await page
     .locator('.category-row button')
     .filter({ has: page.getByText('Shelf', { exact: true }) })

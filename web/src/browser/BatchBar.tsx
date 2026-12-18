@@ -205,7 +205,10 @@ export function BatchBar({
   const caret = <span aria-hidden="true"> ▾</span>
   return (
     <aside className="batch-bar" aria-label={t('gallery.multi')}>
-      <fieldset disabled={action.isPending || download.isPending} className="batch-row">
+      <fieldset
+        disabled={action.isPending || download.isPending || plugin.busy}
+        className="batch-row"
+      >
         <button className="batch-count" popoverTarget={id} aria-expanded={tray} title={summary}>
           <span>{summary}</span>
           {caret}
@@ -288,6 +291,7 @@ export function BatchBar({
               </button>
             )}
             {plugin.button}
+            {plugin.quickButton}
           </div>
         </div>
         <div className="batch-group">

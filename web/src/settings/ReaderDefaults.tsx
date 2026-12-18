@@ -1,4 +1,6 @@
 import { useState, useSyncExternalStore } from 'react'
+import { completedReopenModes, type CompletedReopen } from '../browser/display'
+import { useCompletedReopen } from '../browser/preferences'
 import LocalProgressToggle from '../reader/LocalProgressToggle'
 import {
   clearLocalProgress,
@@ -53,6 +55,7 @@ function Editors({
 }) {
   const { t } = useI18n()
   const { confirm, dialog } = useConfirmation()
+  const { completedReopen, setCompletedReopen } = useCompletedReopen()
   const count = useSyncExternalStore(subscribeLocalProgress, () => countLocalProgress(userId))
   const clearLabel = t('reader.clearLocalProgress', { count })
   const [account, setAccount] = useState(initial)
@@ -91,6 +94,19 @@ function Editors({
           </fieldset>
           {save.isSuccess && <small role="status">{t('reader.saved')}</small>}
           {save.error && <ErrorBox error={save.error} />}
+          <label>
+            {t('reader.completedReopen')}
+            <select
+              value={completedReopen}
+              onChange={(e) => setCompletedReopen(e.target.value as CompletedReopen)}
+            >
+              {completedReopenModes.map((mode) => (
+                <option key={mode} value={mode}>
+                  {t(`reader.completedReopen.${mode}`)}
+                </option>
+              ))}
+            </select>
+          </label>
         </section>
         <section className="panel stack" aria-labelledby="device-heading">
           <h3 id="device-heading">{t('settings.reader.device')}</h3>
