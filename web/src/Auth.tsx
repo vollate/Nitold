@@ -89,9 +89,10 @@ export default function Auth({ register = false }: { register?: boolean }) {
             />
           </label>
           {error ? <ErrorBox error={error} /> : null}
-          <button className="primary" disabled={busy}>
-            {t(busy ? 'auth.busy' : register ? 'auth.register' : 'auth.signIn')} →
+          <button className="primary" disabled={busy} aria-busy={busy}>
+            {t(register ? 'auth.register' : 'auth.signIn')}
           </button>
+          {busy && <small role="status">{t('auth.busy')}</small>}
         </form>
         <div className="auth-foot">
           {t(register ? 'auth.haveAccount' : 'auth.haveInvite')}{' '}

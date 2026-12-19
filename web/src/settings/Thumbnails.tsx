@@ -133,7 +133,7 @@ function CacheTools({ isAdmin, libraries }: { isAdmin: boolean; libraries: Scope
           <>
             <JobMonitor key={job.id} initial={job} onUpdate={setMonitored} />
             <Link className="text-link" to={jobLink(job.id)}>
-              {t('settings.tab.jobs')} →
+              {t('settings.tab.jobs')}
             </Link>
           </>
         )}
@@ -141,7 +141,7 @@ function CacheTools({ isAdmin, libraries }: { isAdmin: boolean; libraries: Scope
       <section className="panel stack">
         <h2>{t('cache.cleanup')}</h2>
         <div className="actions">
-          <button disabled={clear.isPending} onClick={() => cleanup(false)}>
+          <button className="danger" disabled={clear.isPending} onClick={() => cleanup(false)}>
             {t('cache.clearThumbs')}
           </button>
           {isAdmin && (

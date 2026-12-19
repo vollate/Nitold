@@ -5,6 +5,7 @@ import type { ArchiveDetail } from '../api/types'
 import { isUserLabel, tagSearchHref } from '../browser/tagSearch'
 import { useTagStyle } from '../browser/preferences'
 import LabelSearch from '../LabelSearch'
+import { useConfirmation } from '../console/shared'
 import { useI18n } from '../i18n'
 import { ErrorBox } from '../ui'
 import { X } from '../ui/Icons'
@@ -34,6 +35,7 @@ export default function ArchiveEditor({
 }) {
   const { t } = useI18n()
   const tagStyle = useTagStyle()
+  const { confirm, dialog } = useConfirmation()
   const headingId = useId(),
     tagId = useId()
   const [label, setLabel] = useState('')
@@ -195,10 +197,14 @@ export default function ArchiveEditor({
                   </button>
                   {dirty && (
                     <button
-                      className="ghost"
                       type="button"
+                      className="danger"
                       disabled={busy}
-                      onClick={() => {
+                      onClick={async () => {
+                        if (
+                          !(await confirm(t('drawer.discardChanges'), t('drawer.confirmDiscard')))
+                        )
+                          return
                         editor.discard()
                         setLabel('')
                         setLabelError(undefined)
@@ -235,6 +241,7 @@ export default function ArchiveEditor({
           </>
         )}
       </form>
+      {dialog}
     </section>
   )
 }

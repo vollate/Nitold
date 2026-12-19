@@ -5,7 +5,7 @@ import { api } from '../api/client'
 import { useCategories } from '../CategoriesSidebar'
 import { useI18n } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
-import { FolderPlus, X } from '../ui/Icons'
+import { FolderPlus, Plus, Search, X } from '../ui/Icons'
 import { byLibrary } from './selection'
 
 type Member = { id: string; library_id: string }
@@ -30,7 +30,7 @@ function MembershipPicker({
         aria-label={title}
         aria-expanded={open}
         popoverTarget={id}
-        className={withIcon ? (compact ? 'icon-btn' : 'btn-compact') : undefined}
+        className={compact ? 'icon-btn' : withIcon ? 'btn-compact' : undefined}
       >
         {(compact || withIcon) && <FolderPlus size={15} />}
         {!compact && title}
@@ -205,18 +205,7 @@ function MembershipOptions({ items }: { items: Member[] }) {
     <>
       {editable.length > 0 && (
         <div className="membership-search">
-          <svg
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            aria-hidden="true"
-          >
-            <circle cx="10.5" cy="10.5" r="6.5" />
-            <path d="m16 16 5 5" strokeLinecap="round" />
-          </svg>
+          <Search size={16} />
           <input
             type="search"
             aria-label={t('gallery.filterCategories')}
@@ -296,7 +285,7 @@ function MembershipOptions({ items }: { items: Member[] }) {
                   onChange={(e) => setNames({ ...names, [library]: e.target.value })}
                 />
                 <button className="primary" disabled={edit.isPending || !names[library]?.trim()}>
-                  {t('gallery.createJoin')}
+                  <Plus size={15} className="inline-block" /> {t('gallery.createJoin')}
                 </button>
               </form>
             </div>

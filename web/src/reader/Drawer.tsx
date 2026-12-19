@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import type { ArchiveDetail, Role } from '../api/types'
 import ArchiveEditor, { SourceLink } from '../archive/ArchiveEditor'
 import type { MetadataEditor } from '../archive/useMetadataEditor'
+import TrashButton from '../archive/TrashButton'
 import { ArchiveCategories } from '../browser/MembershipPicker'
 import Favorite from '../Favorite'
 import { useI18n } from '../i18n'
@@ -93,6 +94,11 @@ export default function Drawer({
           editor={editor}
           searchLibraryId={parseCatalogParams(back).library_id ?? a.library_id}
         />
+        {a.can_manage && (
+          <div className="drawer-trash">
+            <TrashButton archive={a} back={back} />
+          </div>
+        )}
       </aside>
     </>
   )

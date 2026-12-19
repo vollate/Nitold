@@ -37,7 +37,7 @@ export default function SettingsPanel({
   busy: boolean
 }) {
   const { t } = useI18n()
-  const saveLabel = t(saving ? 'reader.saving' : 'reader.saveDefaults')
+  const saveLabel = t('reader.saveDefaults')
   return (
     <section
       id="reader-settings"
@@ -52,8 +52,13 @@ export default function SettingsPanel({
       {hasDeviceDefaults && (
         <div className="actions">
           <small className="badge">{t('reader.deviceActive')}</small>
-          <button disabled={saving} onClick={clearDevice}>
-            {t('reader.clearDevice')}
+          <button
+            disabled={saving}
+            onClick={clearDevice}
+            title={t('reader.clearDevice')}
+            aria-label={t('reader.clearDevice')}
+          >
+            {t('reader.clearDevice.short')}
           </button>
         </div>
       )}
@@ -72,10 +77,12 @@ export default function SettingsPanel({
           onClick={save}
           title={saveLabel}
           aria-label={saveLabel}
+          aria-busy={saving}
         >
-          {saving ? saveLabel : t('reader.saveDefaults.short')}
+          {t('reader.saveDefaults.short')}
         </button>
       </div>
+      {saving && <small role="status">{t('reader.saving')}</small>}
       {deviceSaved && <small role="status">{t('reader.deviceSaved')}</small>}
       {saved && <small role="status">{t('reader.saved')}</small>}
       {hasOverrides && <button onClick={reset}>{t('reader.resetDefaults')}</button>}

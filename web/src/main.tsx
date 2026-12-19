@@ -259,6 +259,7 @@ function PrivateRoutes({ user }: { user: User }) {
             completedReopen: display.settings.completedReopen,
             setCompletedReopen: (completedReopen) => display.change({ completedReopen }),
             pending: display.pendingCompletedReopen,
+            rowVersion: display.rowVersion,
           }}
         >
           {routes}

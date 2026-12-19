@@ -63,6 +63,21 @@ test('dictionaries contain the same nonempty messages and interpolation paramete
   }
 })
 
+test('archive action labels match the shared glossary in every locale', () => {
+  const labels = (key: keyof typeof en) => [en[key], zhCN[key], ja[key]]
+  assert.deepEqual(labels('common.delete'), ['Delete', '删除', '削除'])
+  assert.deepEqual(labels('common.deletePermanently'), [
+    'Delete permanently ({{count}})',
+    '永久删除（{{count}}）',
+    '完全に削除（{{count}}）',
+  ])
+  assert.deepEqual(labels('trash.emptyBin'), ['Empty', '清空', '空にする'])
+  assert.deepEqual(labels('trash.restore'), ['Restore', '恢复', '復元'])
+  assert.deepEqual(labels('gallery.download'), ['Download', '下载', 'ダウンロード'])
+  assert.deepEqual(labels('plugin.run.short'), ['Plugin', '插件', 'プラグイン'])
+  assert.deepEqual(labels('common.run'), ['Run', '运行', '実行'])
+})
+
 test('Han text in src is confined to locale dictionaries', () => {
   const src = new URL('../src/', import.meta.url)
   const files = globSync('**/*', { cwd: src, exclude: ['i18n/locales/**'], withFileTypes: true })

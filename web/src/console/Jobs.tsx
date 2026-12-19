@@ -263,7 +263,10 @@ export function JobMonitor({
             disabled={job.cancel_requested || cancel.isPending}
             onClick={() => cancel.mutate()}
           >
-            {t(job.cancel_requested ? 'jobs.cancelRequested' : 'jobs.cancel')}
+            <span className="action-label" aria-live="polite">
+              <span aria-hidden={job.cancel_requested}>{t('jobs.cancel')}</span>
+              <span aria-hidden={!job.cancel_requested}>{t('jobs.cancelRequested')}</span>
+            </span>
           </button>
           {reconnecting && <small>{t('jobs.reconnecting')}</small>}
         </>
@@ -308,9 +311,10 @@ function JobRow({ job, library, focused }: { job: JobDTO; library?: string; focu
           </small>
         </span>
         <button ref={toggle} aria-expanded={open} onClick={() => setToggled(!open)}>
-          {plugin
-            ? t(open ? 'jobs.plugin.hide' : 'jobs.plugin.view')
-            : t(open ? 'jobs.hide' : 'jobs.view')}
+          <span className="action-label">
+            <span aria-hidden={open}>{t(plugin ? 'jobs.plugin.view' : 'jobs.view')}</span>
+            <span aria-hidden={!open}>{t(plugin ? 'jobs.plugin.hide' : 'jobs.hide')}</span>
+          </span>
         </button>
       </div>
       {open && <JobMonitor initial={job} onUpdate={setMonitored} />}

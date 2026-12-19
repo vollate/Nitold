@@ -2,9 +2,11 @@ import { useId, useState, type MouseEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
 import type { CategoryDTO } from '../api/types'
+import { useConfirmation } from '../console/shared'
 import { useI18n } from '../i18n'
 import { isLocalProgressEnabled, markLocalReadStatus } from '../reader/localProgress'
 import { Dialog, ErrorBox, Loading } from '../ui'
+import { ChevronDown, X } from '../ui/Icons'
 import { useRunPlugin } from '../plugins/RunPlugin'
 import LabelSearch from '../LabelSearch'
 import { MembershipFields } from './MembershipPicker'
@@ -69,7 +71,7 @@ function EditLabels({
               style={tagStyle({ normalized_key: v.includes(':') ? v : ':' + v })}
               onClick={() => setAdded(added.filter((x) => x !== v))}
             >
-              {v} ×
+              {v} <X size={12} />
             </button>
           ))}
         </div>
@@ -161,6 +163,21 @@ export function BatchBar({
       markLocalReadStatus(userId, a.id, a.active_revision_id, status, a.page_count)
   }
   const action = useMutation({ mutationFn: (f: () => Promise<unknown>) => f(), onSuccess: saved })
+  const confirmation = useConfirmation()
+  async function moveToTrash() {
+    const archiveIds = manageable.map((a) => a.id)
+    if (
+      await confirmation.confirm(
+        t('common.confirmDelete'),
+        t('trash.confirmBatch', { count: archiveIds.length }),
+      )
+    )
+      action.mutate(async () => {
+        await api.trashArchives(archiveIds)
+        for (const id of archiveIds) client.removeQueries({ queryKey: ['archive', id] })
+        void client.invalidateQueries({ queryKey: ['trash-archives'] })
+      })
+  }
   const download = useMutation({
     mutationFn: async (selectedIds: string[]) => {
       const url =
@@ -189,6 +206,9 @@ export function BatchBar({
       </button>
     </>
   )
+  const ratio = manageable.length > 0 && manageable.length !== items.length && (
+    <span className="batch-ratio">{` (${manageable.length}/${items.length})`}</span>
+  )
   const primary = (
     <>
       <button disabled={empty} onClick={() => setDialog('categories')}>
@@ -196,13 +216,11 @@ export function BatchBar({
       </button>
       <button disabled={!manageable.length} onClick={() => setDialog('labels')}>
         {t('gallery.labels')}
-        {manageable.length > 0 && manageable.length !== items.length && (
-          <span className="batch-ratio">{` (${manageable.length}/${items.length})`}</span>
-        )}
+        {ratio}
       </button>
     </>
   )
-  const caret = <span aria-hidden="true"> ▾</span>
+  const caret = <ChevronDown size={14} className="inline-block shrink-0" />
   return (
     <aside className="batch-bar" aria-label={t('gallery.multi')}>
       <fieldset
@@ -237,7 +255,7 @@ export function BatchBar({
                   aria-label={t('gallery.deselect', { title: a.title })}
                   onClick={() => remove(a.id)}
                 >
-                  ×
+                  <X size={16} />
                 </button>
               </div>
             ))}
@@ -265,7 +283,7 @@ export function BatchBar({
               {t('gallery.download')}
             </button>
             <button onClick={() => action.mutate(() => api.batchFavorite(ids, true))}>
-              {t('gallery.fav')}
+              {t('browser.favorite')}
             </button>
             <button onClick={() => action.mutate(() => api.batchFavorite(ids, false))}>
               {t('gallery.unfav')}
@@ -292,6 +310,12 @@ export function BatchBar({
             )}
             {plugin.button}
             {plugin.quickButton}
+            {manageable.length > 0 && (
+              <button className="danger" onClick={moveToTrash}>
+                {t('common.delete')}
+                {ratio}
+              </button>
+            )}
           </div>
         </div>
         <div className="batch-group">
@@ -310,6 +334,7 @@ export function BatchBar({
       )}
       {dialog === 'labels' && <EditLabels items={items} close={close} saved={saved} />}
       {plugin.dialog}
+      {confirmation.dialog}
     </aside>
   )
 }

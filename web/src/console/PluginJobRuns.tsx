@@ -40,7 +40,7 @@ const RunDetails = memo(function RunDetails({ run }: { run: PluginRun }) {
       {open && (
         <div className="plugin-job-run-body stack">
           <Link className="text-link" to={'/archives/' + encodeURIComponent(run.archive_id)}>
-            {t('jobs.plugin.openArchive')} ↗
+            {t('jobs.plugin.openArchive')}
           </Link>
           {run.error_code && (
             <div className="alert">

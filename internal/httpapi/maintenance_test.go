@@ -37,7 +37,7 @@ func TestMaintenanceRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg := config.Config{PublicBaseURL: "https://test.invalid", RateLimitKey: []byte("test"), SessionIdleTTL: time.Hour, SessionAbsoluteTTL: time.Hour, Argon2: config.Argon2Params{MemoryKiB: 32, Iterations: 1}}
+	cfg := config.Config{PublicBaseURL: "https://test.invalid", RecycleBinRetention: 24 * time.Hour, RateLimitKey: []byte("test"), SessionIdleTTL: time.Hour, SessionAbsoluteTTL: time.Hour, Argon2: config.Argon2Params{MemoryKiB: 32, Iterations: 1}}
 	svc, err := auth.NewService(pool, cfg, nil)
 	check(err)
 	art, err := mc.NewStore(t.TempDir(), 1<<20, "test", nil)
@@ -157,6 +157,66 @@ func TestMaintenanceRoutes(t *testing.T) {
 	}
 	call(admin, "GET", "/admin/backup/export?format=xml", "", 400)
 	call(admin, "GET", "/admin/backup/export?library_id=oops", "", 400)
+	t.Run("recycle bin", func(t *testing.T) {
+		// Exercise this route group with its own API rate-limit budget.
+		previous := a.Limiter
+		a.Limiter = cache.NewRateLimiter(nil, cfg.RateLimitKey)
+		defer func() { a.Limiter = previous }()
+		const path = "/archives/trash"
+		var mine, theirs uuid.UUID
+		check(pool.QueryRow(ctx, `SELECT id FROM qi.archives WHERE library_id=$1`, lib).Scan(&mine))
+		check(pool.QueryRow(ctx, `SELECT id FROM qi.archives WHERE library_id=$1`, readonly).Scan(&theirs))
+		single := "/archives/" + mine.String()
+		mineBody := `{"archive_ids":["` + mine.String() + `"]}`
+		both := `{"archive_ids":["` + mine.String() + `","` + theirs.String() + `"]}`
+		call(login{}, "GET", path, "", 401)
+		call(reader, "GET", path, "", 403)
+		call(manager, "GET", path+"?library_id="+readonly.String(), "", 403)
+		call(admin, "GET", path+"?limit=0", "", 400)
+		call(admin, "POST", path, `{"archive_ids":[]}`, 400)
+		call(reader, "DELETE", single, "", 403)
+		call(reader, "DELETE", "/archives/"+theirs.String(), "", 404)
+		call(manager, "POST", path, both, 403)
+		bad := manager
+		bad.csrf = ""
+		call(bad, "DELETE", single, "", 403)
+		exec(`INSERT INTO qi.jobs(kind,library_id,archive_id,status,lease_owner,lease_until) VALUES('test',$1,$2,'running',gen_random_uuid(),now()+interval '1 minute')`, lib, mine)
+		if w := call(manager, "DELETE", single, "", 409); !strings.Contains(w.Body.String(), `"code":"archive_busy"`) {
+			t.Fatal(w.Body)
+		}
+		exec(`DELETE FROM qi.jobs WHERE archive_id=$1`, mine)
+		a.locations.entries = map[locationKey]location{{archive: mine}: {}}
+		gen := a.Cache.Generation()
+		if w := call(manager, "DELETE", single, "", 200); !strings.Contains(w.Body.String(), `"trashed":1`) || a.locations.entries != nil || a.Cache.Generation() == gen {
+			t.Fatal(w.Body)
+		}
+		call(manager, "GET", single, "", 404)
+		call(admin, "DELETE", single, "", 404)
+		call(admin, "POST", path, `{"archive_ids":["`+theirs.String()+`"]}`, 200)
+		var page struct {
+			Items   []catalog.TrashedArchive
+			Total   int
+			Seconds int `json:"retention_seconds"`
+		}
+		check(json.Unmarshal(call(manager, "GET", path+"?q=a&limit=1", "", 200).Body.Bytes(), &page))
+		if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != mine || page.Items[0].ExpiresAt == nil || page.Seconds != 86400 {
+			t.Fatal(page)
+		}
+		call(manager, "POST", path+"/restore", both, 403)
+		call(manager, "POST", path+"/delete", both, 403)
+		call(manager, "POST", path+"/empty", "{}", 403)
+		call(admin, "POST", path+"/empty", "null", 400)
+		if w := call(manager, "POST", path+"/restore", mineBody, 200); !strings.Contains(w.Body.String(), `"restored":1`) {
+			t.Fatal(w.Body)
+		}
+		call(manager, "POST", path, mineBody, 200)
+		if w := call(manager, "POST", path+"/delete", mineBody, 200); !strings.Contains(w.Body.String(), `"deleted":1`) {
+			t.Fatal(w.Body)
+		}
+		if w := call(admin, "POST", path+"/empty", "{}", 200); !strings.Contains(w.Body.String(), `"deleted":1`) {
+			t.Fatal(w.Body)
+		}
+	})
 	t.Run("missing archive management", func(t *testing.T) {
 		const path = "/archives/missing"
 		mine, theirs := uuid.New(), uuid.New()

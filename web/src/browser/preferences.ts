@@ -13,6 +13,7 @@ export const CompletedReopenContext = createContext({
   completedReopen: defaults.completedReopen,
   setCompletedReopen: (_value: CompletedReopen) => {},
   pending: false,
+  rowVersion: 0,
 })
 
 export function useCompletedReopen() {
@@ -45,7 +46,7 @@ async function persist(
       browser && typeof browser === 'object' && !Array.isArray(browser) ? browser : {}
     const next = { ...displaySettings({ viewMode: fallbackView, ...previous }), ...patch }
     try {
-      await api.savePreferences(
+      const saved = await api.savePreferences(
         {
           row_version: base.row_version,
           reader_settings: base.reader_settings,
@@ -53,7 +54,7 @@ async function persist(
         },
         true,
       )
-      return next
+      return { settings: next, rowVersion: saved.row_version }
     } catch (e) {
       if (attempt >= 2 || !(e instanceof ApiError && e.status === 409)) throw e
     }
@@ -79,6 +80,7 @@ export function useBrowserPreferences(userId: string) {
   const key = `nitold.browser.${userId}`
   const [initial] = useState(() => cached(key))
   const [settings, setSettings] = useState(initial.settings)
+  const [rowVersion, setRowVersion] = useState(0)
   const pending = useRef(initial.pending)
   const session = useRef<AbortController | null>(null)
   const queue = useRef(Promise.resolve())
@@ -101,7 +103,8 @@ export function useBrowserPreferences(userId: string) {
         const saved = await persist(patch, signal, initial.settings.viewMode)
         if (!signal.aborted && patch === pending.current) {
           pending.current = {}
-          publish(saved)
+          setRowVersion(saved.rowVersion)
+          publish(saved.settings)
         }
       })
       .catch(() => {
@@ -127,6 +130,7 @@ export function useBrowserPreferences(userId: string) {
           ) {
             // Older account settings predate the layout selector. Keep this device's
             // last layout until the account has an explicit viewMode of its own.
+            setRowVersion(base.row_version)
             publish(displaySettings({ viewMode: initial.settings.viewMode, ...remote }))
           }
         })
@@ -144,5 +148,10 @@ export function useBrowserPreferences(userId: string) {
     publish({ ...settings, ...pending.current })
     if (session.current) flush(session.current.signal)
   }
-  return { settings, change, pendingCompletedReopen: pending.current.completedReopen !== undefined }
+  return {
+    settings,
+    change,
+    rowVersion,
+    pendingCompletedReopen: pending.current.completedReopen !== undefined,
+  }
 }

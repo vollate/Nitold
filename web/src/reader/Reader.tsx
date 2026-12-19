@@ -43,7 +43,7 @@ import {
   subscribeLocalProgress,
   updateLocalPage,
 } from './localProgress'
-import { spread } from './pages'
+import { nextSpreadPage, prevSpreadPage, spread } from './pages'
 import PagedStage from './PagedStage'
 import {
   catalogQueue,
@@ -73,6 +73,7 @@ type Session = {
   a: ArchiveDetail
   open: Progress
   prefs?: Preferences
+  pendingDefaults?: ReaderSettings
   prefsError?: unknown
   archivePrefs: ArchiveReaderSettings
 }
@@ -236,16 +237,14 @@ function ReaderSession({ id, userId, role, preferences, local }: ReaderProps & {
         prefsError = e
         return undefined
       }
+      // The journal is newer than a concurrent GET, even if the PUT finishes
+      // before /open. Never gate the reader on that background write.
+      const pendingDefaults = preferences.pending
       const [cloud, a, archivePrefs, prefs] = await Promise.all([
         local ? null : api.open(id),
         api.detail(id),
         api.getArchiveReaderSettings(id).catch(() => ({ settings: {}, row_version: 0 })),
-        // Flush pending saves before reading the cloud snapshot, not before opening the work.
-        preferences
-          .flush()
-          .catch(capturePrefsError)
-          .then(() => api.getPreferences())
-          .catch(capturePrefsError),
+        api.getPreferences().catch(capturePrefsError),
       ])
       const saved = local ? readLocalProgress(userId, id) : null
       const open: Progress = cloud ?? {
@@ -259,7 +258,7 @@ function ReaderSession({ id, userId, role, preferences, local }: ReaderProps & {
         if (live) setError('reader.revisionChanged')
         return
       }
-      if (live) setSession({ open, a, prefs, prefsError, archivePrefs })
+      if (live) setSession({ open, a, prefs, pendingDefaults, prefsError, archivePrefs })
     }
     load().catch((e) => {
       if (live) setError(e)
@@ -268,7 +267,11 @@ function ReaderSession({ id, userId, role, preferences, local }: ReaderProps & {
       live = false
     }
   }, [id, userId, local, epoch, preferences])
-  const restart = useCallback(() => reload((n) => n + 1), [])
+  const restart = useCallback(() => {
+    // Don't remount a restarting viewport with the superseded revision.
+    setSession(undefined)
+    reload((n) => n + 1)
+  }, [])
   return session && !error ? (
     <Viewport
       key={epoch}
@@ -363,7 +366,10 @@ export function Viewport({
   }
   const metadata = useMetadataEditor(a, updateArchive, false)
   const [defaults, setDefaults] = useState(
-    () => preferences.pending ?? readerSettings(initial.prefs?.reader_settings),
+    () =>
+      preferences.pending ??
+      initial.pendingDefaults ??
+      readerSettings(initial.prefs?.reader_settings),
   )
   const [deviceDefaults, setDeviceDefaults] = useState(() => readDeviceReaderSettings())
   const [overrides, setOverrides] = useState(initial.archivePrefs.settings ?? {})
@@ -374,21 +380,23 @@ export function Viewport({
   const { mode, fit, preset, cover_offset: offset } = settings
   const double = mode === 'double',
     total = a.page_count
-  const { completedReopen, pending } = useCompletedReopen()
+  const { completedReopen, pending, rowVersion } = useCompletedReopen()
   const savedPage = initial.open.current_page || 1
   const [reopen] = useState(() => {
-    const initialPages = spread(savedPage, total, double, offset)
     const finishedAtEnd =
       jump === null &&
       total > 1 &&
       savedPage > 1 &&
       initial.open.read_status !== 'unread' &&
-      initialPages[initialPages.length - 1] >= total
+      nextSpreadPage(savedPage, total, double, offset) === null
     if (!finishedAtEnd) return null
     // A direct link can resolve before the browser preferences finish hydrating.
-    // Never replace a journaled local choice with an older server snapshot.
-    const browser = initial.prefs?.ui_settings?.browser
-    return browser && !pending ? displaySettings(browser).completedReopen : completedReopen
+    // A pending choice may have been acknowledged while /open was in flight.
+    const prefs = initial.prefs
+    const browser = prefs?.ui_settings?.browser
+    return browser && !pending && prefs.row_version >= rowVersion
+      ? displaySettings(browser).completedReopen
+      : completedReopen
   })
   const [page, setPage] = useState(reopen === 'restart' ? 1 : (jump ?? savedPage))
   const rtl = settings.direction === 'rtl'
@@ -510,6 +518,12 @@ export function Viewport({
     })
   }, [userId, id, total, local])
   useEffect(() => {
+    if (!initial.pendingDefaults) return
+    void preferences.flush().catch((e) => {
+      if (mounted.current) setError(e)
+    })
+  }, [preferences, initial.pendingDefaults])
+  useEffect(() => {
     if (reopen === 'restart') writer.turn(1)
   }, [reopen, writer])
   useEffect(() => {
@@ -540,6 +554,8 @@ export function Viewport({
     }
   }, [writer])
   const pages = useMemo(() => spread(page, total, double, offset), [page, total, double, offset]),
+    nextPage = nextSpreadPage(page, total, double, offset),
+    prevPage = prevSpreadPage(page, total, double, offset),
     first = pages[0],
     last = pages[pages.length - 1],
     pageRange = scrubPage ?? (first === last ? first : `${first}–${last}`)
@@ -572,13 +588,13 @@ export function Viewport({
     try {
       const target = await (forward ? lookupNext() : lookupPrev())
       if (!mounted.current || !target) return
-      // Explicit switches resume the target normally. The session cleanup flushes
-      // the actual position without blocking navigation on a cloud write.
+      // Start the keepalive write before opening the next work, but never hold
+      // the navigation lock while a restart PUT (or its conflict GET) is pending.
       if (pageTurn) {
         if (forward && page < total) writer.turn(total)
-        await writer.flush(true).catch(() => {})
+        void writer.flush(true).catch(() => {})
       }
-      if (mounted.current) navigateArchive(nav, target, exit, pageTurn && !forward)
+      navigateArchive(nav, target, exit, pageTurn && !forward)
     } catch (e) {
       if (mounted.current && !(e instanceof DOMException && e.name === 'AbortError')) setError(e)
     } finally {
@@ -603,8 +619,8 @@ export function Viewport({
   }
   function move(forward: boolean) {
     if (busy || navigatingRef.current) return
-    if (forward && last < total) turn(last + 1)
-    else if (!forward && first > 1) turn(spread(first - 1, total, double, offset)[0])
+    const target = forward ? nextPage : prevPage
+    if (target !== null) turn(target)
     else if ((forward ? nextTarget : prevTarget) !== null) void goArchive(forward, true)
   }
   useEffect(() => {
@@ -901,8 +917,8 @@ export function Viewport({
             fit={fit}
             preset={preset}
             preload={settings.preload_pages}
-            previous={!busy && !navigating && (first > 1 || prevTarget !== null)}
-            next={!busy && !navigating && (last < total || nextTarget !== null)}
+            previous={!busy && !navigating && (prevPage !== null || prevTarget !== null)}
+            next={!busy && !navigating && (nextPage !== null || nextTarget !== null)}
             move={move}
           />
         )}
@@ -929,7 +945,7 @@ export function Viewport({
             className="icon-btn"
             aria-label={t('reader.firstPage')}
             title={t('reader.firstPageTitle')}
-            disabled={busy || navigating || first === 1}
+            disabled={busy || navigating || prevPage === null}
             onClick={() => turn(1)}
           >
             {navRtl ? <ChevronsRight /> : <ChevronsLeft />}
@@ -938,7 +954,7 @@ export function Viewport({
             className="icon-btn"
             aria-label={t('common.previous')}
             title={t('common.previous')}
-            disabled={busy || navigating || first === 1}
+            disabled={busy || navigating || prevPage === null}
             onClick={() => move(false)}
           >
             {navRtl ? <ChevronRight /> : <ChevronLeft />}
@@ -1000,7 +1016,7 @@ export function Viewport({
             className="icon-btn"
             aria-label={t('common.next')}
             title={t('common.next')}
-            disabled={busy || navigating || last === total}
+            disabled={busy || navigating || nextPage === null}
             onClick={() => move(true)}
           >
             {navRtl ? <ChevronLeft /> : <ChevronRight />}
@@ -1009,7 +1025,7 @@ export function Viewport({
             className="icon-btn"
             aria-label={t('reader.lastPage')}
             title={t('reader.lastPageTitle')}
-            disabled={busy || navigating || last === total}
+            disabled={busy || navigating || nextPage === null}
             onClick={() => turn(total)}
           >
             {navRtl ? <ChevronsLeft /> : <ChevronsRight />}
@@ -1028,13 +1044,13 @@ export function Viewport({
           className="button icon-btn reader-download"
           href={media.download(a.id)}
           download
-          title={t('drawer.download')}
-          aria-label={t('drawer.download')}
+          title={t('gallery.download')}
+          aria-label={t('gallery.download')}
         >
           <Download />
         </a>
         <div role="status" className="sync">
-          {mode !== 'webtoon' && last === total && nextTarget === null && (
+          {mode !== 'webtoon' && nextPage === null && nextTarget === null && (
             <span>{t('reader.endOfList')} </span>
           )}
           {syncError != null && (

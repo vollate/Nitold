@@ -5,6 +5,7 @@ import { admin } from '../api/client'
 import type { AdminGroup, AdminUser, Subject, Role } from '../api/types'
 import { useI18n, type MessageKey, type Translate } from '../i18n'
 import { Dialog, ErrorBox, useRequiredFieldMessages } from '../ui'
+import { X } from '../ui/Icons'
 
 export function useDirectory() {
   const users = useQuery({ queryKey: ['admin', 'users'], queryFn: admin.users }),
@@ -24,7 +25,7 @@ export function ToastRegion({ children }: { children: ReactNode }) {
     </ToastTarget.Provider>
   )
 }
-function Toast({ children }: { children: ReactNode }) {
+export function Toast({ children }: { children: ReactNode }) {
   const region = useContext(ToastTarget)
   return region && createPortal(<div className="toast-item">{children}</div>, region)
 }
@@ -109,13 +110,14 @@ export function useActions() {
         {!busy && (
           <button
             type="button"
+            className="icon-btn"
             aria-label={t('common.close')}
             onClick={() => {
               setError(null)
               setMessage(undefined)
             }}
           >
-            ×
+            <X />
           </button>
         )}
       </Toast>

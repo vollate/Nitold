@@ -109,6 +109,12 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 409, "conflict")
 	case errors.As(err, &db) && (strings.HasPrefix(db.Code, "23") || strings.HasPrefix(db.Code, "22")):
 		problem(w, 400, "invalid_request")
+	case errors.Is(err, catalog.ErrArchiveBusy), errors.As(err, &db) && db.Code == "55006" && db.Message == "archive has active running jobs":
+		problem(w, 409, "archive_busy")
+	case errors.Is(err, catalog.ErrTrashStorageReadOnly):
+		problem(w, 409, "trash_storage_readonly")
+	case errors.Is(err, catalog.ErrTrashDeleteFailed):
+		problem(w, 500, "trash_delete_failed")
 	case errors.As(err, &db) && db.Code == "55006":
 		problem(w, 409, "busy")
 	default:

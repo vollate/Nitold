@@ -1,6 +1,6 @@
 # Nitold
 
-Nitold 是一款面向单机和 NAS 的自托管多用户漫画与图集书库。前端界面内嵌在单个 Go 二进制中，原始书库始终以只读方式挂载，封面、派生图与临时解压文件独立存储，不改动原文件。
+Nitold 是一款面向单机和 NAS 的自托管多用户漫画与图集书库。前端界面内嵌在单个 Go 二进制中，原始书库默认以只读方式挂载，封面、派生图与临时解压文件独立存储。移入回收站不改动原文件。
 
 ## 功能特性
 
@@ -80,6 +80,8 @@ docker compose build app nitold-media-worker nitold-plugin-runner
 docker compose up -d --wait postgres
 ```
 
+**回收站与永久删除**：作品移入回收站后隐藏，恢复时若源文件已不存在则进入缺失列表。手动清空和自动永久删除都会删除源文件或整个图集目录。需要此功能时，仅将 `app.volumes` 的 `/library:ro` 改为 `/library:rw`，并确保 UID `10001` 有写权限。只读或删除失败时保留回收站记录；不需要自动删除可设置 `NITOLD_RECYCLE_BIN_RETENTION=0`。
+
 在宿主机单独准备迁移凭据文件 `/etc/nitold/migrator_url`（内容为 `postgres://postgres:<引导密码>@postgres:5432/nitold?sslmode=disable`，授予 UID `10001` 只读权限），仅在迁移时临时挂载：
 
 ```sh
@@ -141,7 +143,7 @@ CGO_ENABLED=0 go build -mod=readonly -trimpath -o nitold-media-worker ./cmd/nito
 
 准备好空数据库 `nitold`（确保可创建 `pgcrypto`、`pg_trgm` 扩展）以及带 ACL 账号的 Redis 实例。使用专用非 root 用户运行服务，并为其准备目录：
 
-- 书库目录（如 `/srv/comics`）：运行用户只读访问
+- 书库目录（如 `/srv/comics`）：默认只读；永久删除源文件需运行用户有写权限
 - 缓存与暂存目录（如 `/var/lib/nitold/cache`、`/var/lib/nitold/scratch`）：真实目录（非符号链接），属主为运行用户，权限 `0700`
 
 将数据库、Redis 及密钥文件存放于 `/etc/nitold/`（仅运行用户可读），导出运行环境变量：
@@ -230,7 +232,8 @@ ZIP 快扫按中央目录索引，不验证每一页是否能解码；原图和�
 | `ALLOWED_ORIGINS` | 空 | 附加可信来源列表，逗号分隔，需精确到协议、主机与端口 |
 | `COOKIE_SECURE` | `true` | 仅通过 HTTPS 发送认证 Cookie |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | 空 | 原生 HTTPS 证书链与私钥路径，须成对配置 |
-| `NITOLD_LIBRARY_ROOT` | 空 | 只读书库根目录 |
+| `NITOLD_LIBRARY_ROOT` | 空 | 书库根目录；未配置时永久删除仅清理数据库记录 |
+| `NITOLD_RECYCLE_BIN_RETENTION` | `720h`（30 天） | 回收站保留期，支持 `30d`、`7d` 等；启动时及每小时自动永久删除过期作品，`0` 关闭自动永久删除 |
 | `NITOLD_CACHE_DIR` | 系统临时目录 | 派生图缓存目录（默认配额 `20 GiB`，可用 `NITOLD_CACHE_QUOTA_BYTES` 调整） |
 | `NITOLD_SCRATCH_DIR` | 系统临时目录 | 临时解压与渲染目录（默认配额 `8 GiB`，可用 `NITOLD_SCRATCH_QUOTA_BYTES` 调整） |
 | `NITOLD_WATCH_ENABLED` | `true` | 是否启用书库文件系统变更自动监听 |

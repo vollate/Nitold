@@ -16,17 +16,18 @@ import (
 )
 
 type Runner struct {
-	store            *Store
-	workers          int
-	beat             time.Duration
-	logRetention     time.Duration
-	logPruneInterval time.Duration
-	mu               sync.RWMutex
-	handlers         map[string]Handler
+	store               *Store
+	workers             int
+	beat                time.Duration
+	logRetention        time.Duration
+	maintenanceInterval time.Duration
+	trashPurge          func(context.Context) (int, error)
+	mu                  sync.RWMutex
+	handlers            map[string]Handler
 }
 
 func NewRunner(store *Store, workers int) *Runner {
-	return &Runner{store: store, workers: max(workers, 1), beat: 20 * time.Second, logPruneInterval: time.Hour, handlers: make(map[string]Handler)}
+	return &Runner{store: store, workers: max(workers, 1), beat: 20 * time.Second, maintenanceInterval: time.Hour, handlers: make(map[string]Handler)}
 }
 func (r *Runner) Register(kind string, h Handler) {
 	r.mu.Lock()
@@ -36,6 +37,14 @@ func (r *Runner) Register(kind string, h Handler) {
 
 // SetLogRetention configures event cleanup before Run. Zero disables it.
 func (r *Runner) SetLogRetention(d time.Duration) { r.logRetention = d }
+
+// SetTrashPurge registers optional recycle bin cleanup before Run.
+func (r *Runner) SetTrashPurge(retention time.Duration, fn func(context.Context) (int, error)) {
+	r.trashPurge = nil
+	if retention > 0 {
+		r.trashPurge = fn
+	}
+}
 
 // Run blocks until cancellation and waits for handlers and heartbeats to exit.
 func (r *Runner) Run(ctx context.Context) {
@@ -56,15 +65,15 @@ func (r *Runner) Run(ctx context.Context) {
 			}
 		}
 	}()
-	if r.logRetention > 0 {
+	periodic := func(name string, fn func(context.Context) error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			t := time.NewTicker(r.logPruneInterval)
+			t := time.NewTicker(r.maintenanceInterval)
 			defer t.Stop()
-			for {
-				if _, err := r.store.PruneEvents(ctx, r.logRetention); err != nil && ctx.Err() == nil {
-					slog.Error("prune job events", "err", err)
+			for ctx.Err() == nil {
+				if err := fn(ctx); err != nil && ctx.Err() == nil {
+					slog.Error(name, "err", err)
 				}
 				select {
 				case <-ctx.Done():
@@ -73,6 +82,18 @@ func (r *Runner) Run(ctx context.Context) {
 				}
 			}
 		}()
+	}
+	if r.logRetention > 0 {
+		periodic("prune job events", func(ctx context.Context) error {
+			_, err := r.store.PruneEvents(ctx, r.logRetention)
+			return err
+		})
+	}
+	if r.trashPurge != nil {
+		periodic("purge expired trash", func(ctx context.Context) error {
+			_, err := r.trashPurge(ctx)
+			return err
+		})
 	}
 	for range r.workers {
 		go func() {

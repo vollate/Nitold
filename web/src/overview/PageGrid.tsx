@@ -106,7 +106,10 @@ export default function PageGrid(props: Props) {
               setPicking(!changing)
             }}
           >
-            {t(changing ? 'common.cancel' : 'overview.changeCover')}
+            <span className="action-label">
+              <span aria-hidden={changing}>{t('overview.changeCover')}</span>
+              <span aria-hidden={!changing}>{t('common.cancel')}</span>
+            </span>
           </button>
           {changing && (
             <small role="status" className="max-w-fit flex-1">

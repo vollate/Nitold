@@ -88,10 +88,17 @@ function Editors({
                 setGlobalDraft({ ...globalDraft, ...settingChange(globalDraft, patch) })
               }}
             />
-            <button className="primary" onClick={() => save.mutate(globalDraft)}>
-              {t(save.isPending ? 'reader.saving' : 'reader.saveDefaults')}
+            <button
+              className="primary"
+              title={t('reader.saveDefaults')}
+              aria-label={t('reader.saveDefaults')}
+              aria-busy={save.isPending}
+              onClick={() => save.mutate(globalDraft)}
+            >
+              {t('reader.saveDefaults.short')}
             </button>
           </fieldset>
+          {save.isPending && <small role="status">{t('reader.saving')}</small>}
           {save.isSuccess && <small role="status">{t('reader.saved')}</small>}
           {save.error && <ErrorBox error={save.error} />}
           <label>
@@ -123,16 +130,20 @@ function Editors({
               />
               <div className="actions">
                 <button
+                  title={t('reader.saveDevice')}
+                  aria-label={t('reader.saveDevice')}
                   onClick={() => {
                     setCookie(writeDeviceReaderSettings(device))
                     setDevicePatch({})
                     setDeviceSaved(true)
                   }}
                 >
-                  {t('reader.saveDevice')}
+                  {t('reader.saveDevice.short')}
                 </button>
                 {active && (
                   <button
+                    title={t('reader.clearDevice')}
+                    aria-label={t('reader.clearDevice')}
                     onClick={() => {
                       clearDeviceReaderSettings()
                       setCookie({})
@@ -140,7 +151,7 @@ function Editors({
                       setDeviceSaved(false)
                     }}
                   >
-                    {t('reader.clearDevice')}
+                    {t('reader.clearDevice.short')}
                   </button>
                 )}
               </div>
@@ -152,13 +163,15 @@ function Editors({
           <div className="actions">
             <button
               className="danger"
+              title={clearLabel}
+              aria-label={clearLabel}
               disabled={!count}
               onClick={async () => {
                 if (await confirm(clearLabel, t('reader.confirmClearLocalProgress', { count })))
                   clearLocalProgress(userId)
               }}
             >
-              {clearLabel}
+              {t('reader.clearLocalProgress.short', { count })}
             </button>
           </div>
           {dialog}

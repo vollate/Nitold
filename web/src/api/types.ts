@@ -268,6 +268,18 @@ export interface Label {
   normalized_key: string
   is_system: boolean
 }
+export interface TrashedArchive {
+  id: string
+  library_id: string
+  library_name: string
+  title: string
+  last_path: string
+  page_count: number
+  label_count: number
+  trashed_at: string
+  expires_at?: string | null
+}
+
 export interface MissingArchive {
   id: string
   library_id: string

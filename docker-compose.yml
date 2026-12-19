@@ -28,6 +28,7 @@ services:
       PLUGIN_ENDPOINT: unix:///run/nitold-plugin/plugin.sock
       PLUGINS_ENABLED: ${NITOLD_PLUGINS_ENABLED:-true}
       NITOLD_LOG_RETENTION: ${NITOLD_LOG_RETENTION-720h}
+      NITOLD_RECYCLE_BIN_RETENTION: ${NITOLD_RECYCLE_BIN_RETENTION-720h} # 30 days; 0 disables automatic permanent deletion
       HTTPS_PROXY: ${HTTPS_PROXY:-${https_proxy:-}}
       HTTP_PROXY: ${HTTP_PROXY:-${http_proxy:-}}
       ALL_PROXY: ${ALL_PROXY:-${all_proxy:-}}
@@ -40,6 +41,7 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       # Optional native HTTPS: - ./certs:/certs:ro
+      # Permanent deletion requires a writable library: change only this app mount to :rw.
       - ${NITOLD_LIBRARY_ROOT:-./library}:/library:ro
       - derivatives:/cache
       - scratch:/scratch

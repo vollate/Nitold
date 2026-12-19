@@ -12,7 +12,7 @@ import { api } from './api/client'
 import type { Archive, Role } from './api/types'
 import { useI18n } from './i18n'
 import { ErrorBox, Loading } from './ui'
-import { ArrowDown, ArrowUp } from './ui/Icons'
+import { ArrowDown, ArrowUp, Help } from './ui/Icons'
 import CategoriesSidebar, { CreateCategory, useCategories } from './CategoriesSidebar'
 import LabelSearch from './LabelSearch'
 import { filterTerms, toggleFilter } from './filters'
@@ -271,12 +271,12 @@ export default function Browser({
                 {t('gallery.search')}
               </button>
               <button
-                className="help-trigger ghost"
+                className="icon-btn"
                 aria-label={t('gallery.help')}
                 title={t('gallery.help')}
                 popoverTarget="syntax-help"
               >
-                ?
+                <Help />
               </button>
             </div>
             <div className="filter-row [&>.check]:min-h-10">
@@ -304,11 +304,7 @@ export default function Browser({
                 />
                 {t('gallery.favoritesOnly')}
               </label>
-              <button
-                className="ghost disabled:invisible"
-                disabled={!filters}
-                onClick={clearFilters}
-              >
+              <button className="disabled:invisible" disabled={!filters} onClick={clearFilters}>
                 {t('browser.clear')}
               </button>
               <button
@@ -374,7 +370,6 @@ export default function Browser({
                 ))}
               </select>
               <button
-                className="ghost"
                 aria-label={t('browser.toggleOrder')}
                 title={t(order === 'desc' ? 'browser.descending' : 'browser.ascending')}
                 disabled={categoryOnly}

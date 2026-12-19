@@ -4,6 +4,7 @@ import { admin } from '../api/client'
 import type { AdminLabel, AdminLibrary, Gate, Target } from '../api/types'
 import { useI18n } from '../i18n'
 import { ErrorBox, Loading } from '../ui'
+import { Check } from '../ui/Icons'
 import {
   Form,
   SubjectSelect,
@@ -172,7 +173,14 @@ export default function Policies() {
                   onClick={() => l && addGate({ label_id: l.id })}
                 >
                   {t('policies.restrictGlobal', { label: k })}
-                  {!l ? ` ${t('policies.missingTag')}` : exists ? ' ✓' : ''}
+                  {!l ? (
+                    ` ${t('policies.missingTag')}`
+                  ) : (
+                    <Check
+                      size={15}
+                      className={exists ? 'inline-block' : 'inline-block invisible'}
+                    />
+                  )}
                 </button>
               )
             })}

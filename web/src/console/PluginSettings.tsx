@@ -195,10 +195,11 @@ export function PluginSettings({
               {t('plugin.autoRun')}
             </label>
           )}
-          <button className="primary" disabled={!valid}>
-            {t(busy ? 'reader.saving' : 'common.save')}
+          <button className="primary" disabled={!valid} aria-busy={busy}>
+            {t('common.save')}
           </button>
           {testLogin}
+          {busy && <small role="status">{t('reader.saving')}</small>}
         </div>
       </form>
       {secrets.error && <ErrorBox error={secrets.error} retry={secrets.refetch} />}

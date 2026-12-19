@@ -67,8 +67,8 @@ function Tools({ a, state }: { a: Archive; state: { back: string; queue?: Catalo
         className="button icon-btn"
         href={media.download(a.id)}
         download
-        title={t('drawer.download')}
-        aria-label={t('drawer.download')}
+        title={t('gallery.download')}
+        aria-label={t('gallery.download')}
       >
         <Download size={15} />
       </a>

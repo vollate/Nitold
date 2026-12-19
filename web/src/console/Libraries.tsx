@@ -7,6 +7,7 @@ import { JobMonitor, terminal } from './Jobs'
 import type { AdminLibrary, LibraryBase, JobDTO, Scan } from '../api/types'
 import { useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading, useRequiredFieldMessages } from '../ui'
+import { Plus } from '../ui/Icons'
 import {
   Form,
   SubjectSelect,
@@ -51,19 +52,25 @@ function ScanTools({ id }: { id: string }) {
   return (
     <div className="scan">
       <div className="actions">
-        <button className="primary" disabled={scanDisabled} onClick={() => scan('background')}>
-          {t(pending === 'background' ? 'libraries.scanning' : 'libraries.startScan')}
+        <button
+          className="primary"
+          aria-busy={pending === 'background'}
+          disabled={scanDisabled}
+          onClick={() => scan('background')}
+        >
+          {t('libraries.startScan')}
         </button>
         <Link
           className="button"
           to={'/?' + new URLSearchParams({ library_id: id, untaggedonly: '1' })}
         >
-          {t('libraries.organize')} →
+          {t('libraries.organize')}
         </Link>
-        <button className="ghost" disabled={scanDisabled} onClick={() => scan('sync')}>
-          {t(pending === 'sync' ? 'libraries.scanning' : 'libraries.scanNow')}
+        <button aria-busy={pending === 'sync'} disabled={scanDisabled} onClick={() => scan('sync')}>
+          {t('libraries.scanNow')}
         </button>
       </div>
+      {pending && <small role="status">{t('libraries.scanning')}</small>}
       {feedback}
       {job && <JobMonitor key={job.id} initial={job} onUpdate={setJob} />}
       {report && (
@@ -215,33 +222,46 @@ function LibraryActions({ library }: { library: AdminLibrary }) {
         </fieldset>
       </form>
     )
-  if (mode === 'delete')
-    return (
-      <fieldset className="alert" disabled={remove.isPending}>
-        <h3>{t('libraries.deleteTitle', { name: library.name })}</h3>
-        <p>{t('libraries.deleteRecords')}</p>
-        <p>
-          <strong>{t('libraries.deleteFilesSafe')}</strong>
-        </p>
-        {remove.error && <ErrorBox error={remove.error} />}
-        <div className="actions">
-          <button type="button" className="danger" onClick={() => remove.mutate()}>
-            {t('libraries.confirmDelete')}
-          </button>
-          <button type="button" onClick={cancel}>
-            {t('common.cancel')}
-          </button>
-        </div>
-      </fieldset>
-    )
   return (
     <div className="actions">
-      <button type="button" className="ghost" onClick={() => setMode('edit')}>
-        {t('common.editRename')}
+      <button type="button" onClick={() => setMode('edit')}>
+        {t('common.edit')}
       </button>
-      <button type="button" className="ghost danger" onClick={() => setMode('delete')}>
+      <button type="button" className="danger" onClick={() => setMode('delete')}>
         {t('common.delete')}
       </button>
+      {mode === 'delete' && (
+        <Dialog
+          title={t('libraries.deleteTitle', { name: library.name })}
+          close={cancel}
+          busy={remove.isPending}
+        >
+          <p>{t('libraries.deleteRecords')}</p>
+          <p>
+            <strong>{t('libraries.deleteFilesSafe')}</strong>
+          </p>
+          {remove.error && <ErrorBox error={remove.error} />}
+          <div className="actions dialog-actions">
+            <button
+              type="button"
+              className="ghost"
+              autoFocus
+              disabled={remove.isPending}
+              onClick={cancel}
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              className="danger"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate()}
+            >
+              {t('common.confirmDelete')}
+            </button>
+          </div>
+        </Dialog>
+      )}
     </div>
   )
 }
@@ -338,7 +358,7 @@ export function AdminLibraries() {
       <div className="library-head">
         <h2>{t('settings.tab.libraries')}</h2>
         <button className="primary" onClick={() => setCreating(true)}>
-          + {t('libraries.create')}
+          <Plus size={15} className="inline-block" /> {t('libraries.create')}
         </button>
       </div>
       {creating && (

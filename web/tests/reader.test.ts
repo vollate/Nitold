@@ -5,7 +5,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createMemoryRouter, MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createServer } from 'vite'
-import { spread, lookahead, readerPreset } from '../src/reader/pages.ts'
+import {
+  spread,
+  nextSpreadPage,
+  prevSpreadPage,
+  lookahead,
+  readerPreset,
+} from '../src/reader/pages.ts'
 import { ProgressWriter } from '../src/reader/sync.ts'
 import { inQueueNext, inQueuePrev } from '../src/reader/nextArchive.ts'
 test('oversized pages always use streaming originals', () => {
@@ -134,52 +140,37 @@ test('reader starts with both bars visible, fullscreen in the header and downloa
   })
 })
 
-test('double spreads isolate both covers and are symmetric in either direction', () => {
+function checkSpreads(total: number, double: boolean, cover: boolean, expected: number[][]) {
+  for (let page = 1; page <= total; page++) {
+    // A direct jump to the back cover selects its last (solo) occurrence.
+    const i = expected.findLastIndex((pages) => pages.includes(page))
+    assert.deepEqual(spread(page, total, double, cover), expected[i])
+    assert.equal(nextSpreadPage(page, total, double, cover), expected[i + 1]?.[0] ?? null)
+    assert.equal(prevSpreadPage(page, total, double, cover), expected[i - 1]?.[0] ?? null)
+  }
+}
+
+test('double spreads visit an odd back cover both paired and solo, symmetrically', () => {
   const examples = [
     [[1]],
     [[1], [2]],
-    [[1], [2], [3]],
+    [[1], [2, 3], [3]],
     [[1], [2, 3], [4]],
-    [[1], [2, 3], [4], [5]],
+    [[1], [2, 3], [4, 5], [5]],
     [[1], [2, 3], [4, 5], [6]],
-    [[1], [2, 3], [4, 5], [6], [7]],
+    [[1], [2, 3], [4, 5], [6, 7], [7]],
   ]
-  for (const [index, expected] of examples.entries()) {
-    const total = index + 1
-    const view = (page: number) => spread(page, total, true, true)
-    let first = 1,
-      last = total
-    for (const pages of expected) {
-      assert.deepEqual(view(first), pages)
-      for (const n of pages) assert.deepEqual(view(n), pages)
-      first = pages.at(-1)! + 1
-    }
-    for (const pages of [...expected].reverse()) {
-      assert.deepEqual(view(last), pages)
-      last = pages[0] - 1
-    }
-    assert.equal(first, total + 1)
-    assert.equal(last, 0)
-  }
-  assert.deepEqual(spread(6, 6, true, false), [5, 6])
+  for (const [index, expected] of examples.entries()) checkSpreads(index + 1, true, true, expected)
 })
 
-test('spreads partition a manifest, including isolated covers and trailing single pages', () => {
-  for (const double of [false, true])
-    for (const offset of [false, true])
-      for (let total = 1; total < 10; total++) {
-        const seen = []
-        for (let p = 1; p <= total;) {
-          const s = spread(p, total, double, offset)
-          seen.push(...s)
-          assert.deepEqual(spread(s.at(-1)!, total, double, offset), s)
-          p = s.at(-1)! + 1
-        }
-        assert.deepEqual(
-          seen,
-          Array.from({ length: total }, (_, i) => i + 1),
-        )
-      }
+test('single pages and unoffset pairs partition the manifest without overlap', () => {
+  for (let total = 1; total < 10; total++) {
+    const singles = Array.from({ length: total }, (_, i) => [i + 1])
+    for (const cover of [false, true]) checkSpreads(total, false, cover, singles)
+    const pairs = []
+    for (let i = 0; i < total; i += 2) pairs.push(singles.slice(i, i + 2).flat())
+    checkSpreads(total, true, false, pairs)
+  }
 })
 test('lookahead bounds forward pages and only includes a previous page when enabled', () => {
   assert.deepEqual(lookahead(4, 5, 12), [6, 7, 8, 9, 3])

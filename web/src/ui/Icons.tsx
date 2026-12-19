@@ -28,6 +28,35 @@ function icon(children: ReactNode) {
   }
 }
 
+export const Help = icon(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14m0 3h.01" />
+  </>,
+)
+export const Sparkle = icon(<path d="M12 2q1 9 10 10-9 1-10 10Q11 13 2 12q9-1 10-10Z" />)
+export const Search = icon(
+  <>
+    <circle cx="10.5" cy="10.5" r="6.5" />
+    <path d="m16 16 5 5" />
+  </>,
+)
+export const Globe = icon(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <ellipse cx="12" cy="12" rx="4" ry="9" />
+    <path d="M3 12h18" />
+  </>,
+)
+export const Contrast = icon(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" />
+  </>,
+)
+export const List = icon(<path d="M3 6h18M3 12h18M3 18h18" />)
+export const ListCompact = icon(<path d="M3 4h5v5H3zM11 6.5h10M3 15h5v5H3zM11 17.5h10" />)
+export const ListExtended = icon(<path d="M3 4h8v16H3zM14 6h7M14 12h7M14 18h5" />)
 export const ArrowLeft = icon(<path d="M20 12H4m7-7-7 7 7 7" />)
 export const ArrowUp = icon(<path d="M12 20V4m-7 7 7-7 7 7" />)
 export const ArrowDown = icon(<path d="M12 4v16m-7-7 7 7 7-7" />)

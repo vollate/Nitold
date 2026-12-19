@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '../i18n'
-import { ChevronLeft, ChevronRight } from '../ui/Icons'
+import { ChevronLeft, ChevronRight, Grid, List, ListCompact, ListExtended } from '../ui/Icons'
 import {
   columnOptions,
   defaultPriority,
@@ -14,10 +14,10 @@ import {
 } from './display'
 
 const viewIcons = {
-  minimal: 'M2 4h12M2 8h12M2 12h12',
-  compact: 'M2 3h3v3H2zM7 4.5h7M2 10h3v3H2zM7 11.5h7',
-  extended: 'M2 3h5v10H2zM9 4h5M9 8h5M9 12h3',
-  thumbnail: 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z',
+  minimal: <List size={16} />,
+  compact: <ListCompact size={16} />,
+  extended: <ListExtended size={16} />,
+  thumbnail: <Grid size={16} />,
 }
 
 const panelId = 'display-settings'
@@ -44,19 +44,7 @@ export function DisplayControls({
             aria-pressed={settings.viewMode === mode}
             onClick={() => change({ viewMode: mode })}
           >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 16 16"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d={viewIcons[mode]} />
-            </svg>
+            {viewIcons[mode]}
             <span>{t(`gallery.${mode}`)}</span>
           </button>
         ))}
@@ -257,23 +245,13 @@ export function Pager({
   if (position === 'top')
     return (
       <nav className="pager pager-top" aria-label={t('gallery.top')}>
-        <button
-          className="ghost"
-          aria-label={t('common.previous')}
-          disabled={page <= 1}
-          onClick={() => go(page - 1)}
-        >
+        <button aria-label={t('common.previous')} disabled={page <= 1} onClick={() => go(page - 1)}>
           <ChevronLeft size={16} />
         </button>
         <span aria-current="page">
           {page} / {end}
         </span>
-        <button
-          className="ghost"
-          aria-label={t('common.next')}
-          disabled={page >= end}
-          onClick={() => go(page + 1)}
-        >
+        <button aria-label={t('common.next')} disabled={page >= end} onClick={() => go(page + 1)}>
           <ChevronRight size={16} />
         </button>
       </nav>

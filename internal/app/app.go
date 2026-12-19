@@ -179,6 +179,7 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	api.Plugins.Renderer = renderer
 	api.Plugins.AfterApply = func() { local.InvalidateAllPolicies(); _ = redis.Delete(context.Background(), redis.LabelsDictKey()) }
 	api.Catalog.SetSharedCache(redis)
+	api.Catalog.SetLibraryRoot(c.LibraryRoot)
 	api.Catalog.SetDimensionProber(opener, c.LibraryRoot)
 	api.Scanner.AfterPublish = func() {
 		local.InvalidateAllPolicies()
@@ -207,6 +208,15 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	}
 	runner := jobs.NewRunner(queue, c.JobWorkers)
 	runner.SetLogRetention(c.LogRetention)
+	runner.SetTrashPurge(c.RecycleBinRetention, func(ctx context.Context) (int, error) {
+		n, err := api.Catalog.PurgeExpiredTrash(ctx, c.RecycleBinRetention)
+		if n > 0 {
+			local.InvalidateAllPolicies()
+			_ = redis.Delete(context.WithoutCancel(ctx), redis.LabelsDictKey())
+			api.LocationsClear()
+		}
+		return n, err
+	})
 	runner.RegisterLibraryScan(api.Scanner)
 	runner.RegisterCoversGenerate(c.LibraryRoot, opener, artifacts, renderer)
 	runner.Register(jobs.KindPluginBatch, api.Plugins.HandleBatch)

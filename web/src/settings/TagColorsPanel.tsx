@@ -99,7 +99,7 @@ export default function TagColorsPanel({
               <code>{value}</code>
               {changed ? (
                 <button
-                  className="icon-btn ghost"
+                  className="icon-btn"
                   title={action}
                   aria-label={action}
                   onClick={(e) => {

@@ -23,7 +23,7 @@ func cleanEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"HTTP_ADDR", "PUBLIC_BASE_URL", "ALLOWED_ORIGINS", "TLS_CERT_FILE", "TLS_KEY_FILE", "DATABASE_URL", "MIGRATOR_DATABASE_URL", "REDIS_URL", "DEPLOYMENT_ID", "RATE_LIMIT_KEY", "COOKIE_SECURE", "SESSION_ABSOLUTE_TTL", "SESSION_IDLE_TTL", "AUTH_CACHE_TTL", "REDIS_OP_TIMEOUT", "ARGON2_MEMORY_KIB", "ARGON2_ITERATIONS", "ARGON2_PARALLELISM", "ARGON2_MAX_CONCURRENT_HASHES",
 		"NITOLD_WATCH_ENABLED", "NITOLD_WATCH_DEBOUNCE", "NITOLD_WATCH_SYNC_INTERVAL", "NITOLD_LIBRARY_ROOT", "NITOLD_CACHE_DIR", "MEDIA_ENDPOINT", "NITOLD_NODE_ID", "NITOLD_CACHE_QUOTA_BYTES",
-		"NITOLD_SCRATCH_DIR", "NITOLD_SCRATCH_QUOTA_BYTES", "NITOLD_POPPLER_BIN_DIR", "NITOLD_JOB_WORKERS", "NITOLD_LOG_RETENTION", "CURSOR_KEY", "PLUGINS_ENABLED", "PLUGIN_ENDPOINT", "NITOLD_PLUGINS_DEV_DIR", "NITOLD_DENO_BIN", "VAULT_KEK"} {
+		"NITOLD_SCRATCH_DIR", "NITOLD_SCRATCH_QUOTA_BYTES", "NITOLD_POPPLER_BIN_DIR", "NITOLD_JOB_WORKERS", "NITOLD_LOG_RETENTION", "NITOLD_RECYCLE_BIN_RETENTION", "CURSOR_KEY", "PLUGINS_ENABLED", "PLUGIN_ENDPOINT", "NITOLD_PLUGINS_DEV_DIR", "NITOLD_DENO_BIN", "VAULT_KEK"} {
 		for _, key := range []string{k, k + "_FILE"} {
 			t.Setenv(key, "")
 			if err := os.Unsetenv(key); err != nil {
@@ -97,6 +97,27 @@ func TestLogRetention(t *testing.T) {
 		t.Setenv("NITOLD_LOG_RETENTION", raw)
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "NITOLD_LOG_RETENTION") {
 			t.Errorf("%q: expected retention error, got %v", raw, err)
+		}
+	}
+}
+
+func TestRecycleBinRetention(t *testing.T) {
+	cleanEnv(t)
+	if c, err := Load(); err != nil || c.RecycleBinRetention != 720*time.Hour {
+		t.Fatal(c.RecycleBinRetention, err)
+	}
+	const key = "NITOLD_RECYCLE_BIN_RETENTION"
+	t.Setenv("NITOLD_LOG_RETENTION", "1d")
+	for raw, want := range map[string]time.Duration{"720h": 720 * time.Hour, "30d": 720 * time.Hour, "7d": 168 * time.Hour, "0": 0} {
+		t.Setenv(key, raw)
+		if c, err := Load(); err != nil || c.RecycleBinRetention != want || c.LogRetention != 24*time.Hour {
+			t.Errorf("%q: %v, %v", raw, c.RecycleBinRetention, err)
+		}
+	}
+	for _, raw := range []string{"", "-1h", "-7d", "0d", "106752d", "bad"} {
+		t.Setenv(key, raw)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("%q: %v", raw, err)
 		}
 	}
 }

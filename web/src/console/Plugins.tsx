@@ -12,6 +12,7 @@ import type {
 } from '../api/types'
 import { useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading } from '../ui'
+import { Plus } from '../ui/Icons'
 import {
   isUnchangedRun,
   PatchPreview,
@@ -94,7 +95,7 @@ function RunCard({ run, name, enabled }: { run: PluginRun; name: string; enabled
       <small>
         {new Date(run.started_at).toLocaleString(locale)} ·{' '}
         <Link className="text-link" to={'/archives/' + encodeURIComponent(run.archive_id)}>
-          {run.archive_title || run.archive_id} ↗
+          {run.archive_title || run.archive_id}
         </Link>
       </small>
       {unchanged ? (
@@ -253,7 +254,7 @@ function PluginRow({
             select('new')
           }}
         >
-          + {t('plugin.override')}
+          <Plus size={15} className="inline-block" /> {t('plugin.override')}
         </button>
       )}
     </div>
@@ -415,7 +416,9 @@ export default function Plugins() {
           )}
         </div>
         <div className="actions">
-          <button onClick={() => setInstall(true)}>+ {t('plugin.installCustom')}</button>
+          <button onClick={() => setInstall(true)}>
+            <Plus size={15} className="inline-block" /> {t('plugin.installCustom')}
+          </button>
           {!!builtin_items?.length && (
             <button
               disabled={action.isPending}

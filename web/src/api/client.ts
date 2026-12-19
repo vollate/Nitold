@@ -1,6 +1,7 @@
 import type {
   ArchiveList,
   MissingArchive,
+  TrashedArchive,
   CacheStats,
   ClearCacheResult,
   BackupStats,
@@ -197,6 +198,21 @@ const lrr = '/admin/imports/lrr'
 const configPath = (id: string) => '/admin/plugin-configs/' + enc(id)
 const secretPath = (id: string, name: string) => configPath(id) + '/secrets/' + enc(name)
 export const api = {
+  trashArchive: (id: string) => request<{ trashed: number }>(archive(id), 'DELETE'),
+  trashArchives: (archive_ids: string[]) =>
+    request<{ trashed: number }>('/archives/trash', 'POST', { archive_ids }),
+  listTrash: (params?: { library_id?: string; q?: string; limit?: number; offset?: number }) =>
+    request<Items<TrashedArchive> & { total: number; retention_seconds: number }>(
+      '/archives/trash' + query(params ?? {}),
+    ),
+  restoreTrash: (archive_ids: string[]) =>
+    request<{ restored: number }>('/archives/trash/restore', 'POST', { archive_ids }),
+  deleteTrash: (archive_ids: string[]) =>
+    request<{ deleted: number }>('/archives/trash/delete', 'POST', { archive_ids }),
+  emptyTrash: (library_id?: string) =>
+    request<{ deleted: number }>('/archives/trash/empty', 'POST', {
+      library_id: library_id ?? null,
+    }),
   listMissingArchives: (params?: {
     library_id?: string
     q?: string

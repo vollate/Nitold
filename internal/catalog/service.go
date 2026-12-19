@@ -60,6 +60,9 @@ func (s *Service) ListLibraries(ctx context.Context, p *authz.UserPolicy) ([]Lib
 // SetSharedCache configures optional DTO caching before serving requests.
 func (s *Service) SetSharedCache(c *cache.RedisClient) { s.shared = c }
 
+// SetLibraryRoot pins the configured source tree for restore checks and purges.
+func (s *Service) SetLibraryRoot(root string) { s.libraryRoot = root }
+
 // SetDimensionProber configures optional lazy metadata enrichment before serving.
 func (s *Service) SetDimensionProber(prober media.DimensionProber, libraryRoot string) {
 	s.prober = prober

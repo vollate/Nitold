@@ -111,6 +111,10 @@ textarea {
   padding: 0.45rem 0.75rem;
 }
 button,
+.button {
+  border-color: var(--border);
+}
+button,
 .button,
 select {
   min-height: 36px;
@@ -441,7 +445,7 @@ article:not(.multi) .book-title:hover {
   justify-content: space-between;
   font-weight: 600;
 }
-.category-side button {
+:is(.category-head, .category-groups) button {
   border-color: transparent;
   background: transparent;
   text-align: start;
@@ -646,6 +650,10 @@ article:not(.multi) .book-title:hover {
 .search-wrap {
   position: relative;
   flex: 1;
+}
+.search-entry .search-wrap input,
+.search-entry > button {
+  min-height: var(--compact-size);
 }
 .search-entry .search-wrap input {
   padding-inline-end: 2.5rem;
@@ -1023,22 +1031,12 @@ button.pill.tag[aria-pressed='true'] {
   border-color: color-mix(in srgb, var(--ring) 32%, var(--border));
 }
 .actions.card-tools {
+  --compact-size: 26px;
   flex-wrap: nowrap;
-  gap: 0;
+  gap: 2px;
   margin-inline-start: auto;
   align-items: center;
   font-size: 0.85rem;
-}
-.card-tools > :is(button, a),
-.card-tools > div > button {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
 }
 .card-tools button[aria-pressed='true'] {
   color: var(--destructive);
@@ -2119,6 +2117,9 @@ fieldset.stack {
   background: var(--error-bg);
   color: var(--error);
 }
+.danger:where(:not(.ghost, .batch-menu button)):hover:not(:disabled) {
+  border-color: var(--destructive);
+}
 .scan {
   margin: 1rem 0;
 }
@@ -2192,7 +2193,7 @@ fieldset.stack {
 :is(.icon-btn, .btn-compact, .reader-next-archive) > svg {
   flex: none;
 }
-.icon-btn:hover:not(:disabled) {
+.icon-btn:where(:not(.ghost, .dialog-close)):hover:not(:disabled) {
   border-color: var(--muted-foreground);
 }
 .icon-btn[aria-pressed='true'] {
@@ -2515,6 +2516,11 @@ fieldset.stack {
 .drawer .metadata-editor {
   margin-top: 0.9rem;
 }
+.drawer-trash {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
 .metadata-editor .section-line {
   margin: 0;
 }
@@ -2720,9 +2726,8 @@ fieldset.stack {
   .book-meta .badge {
     padding-inline: 0.18rem;
   }
-  .book-meta .card-tools > :is(button, a),
-  .book-meta .card-tools > div > button {
-    width: 24px;
+  .book-meta .card-tools {
+    --compact-size: 24px;
   }
   .chips code {
     display: none;
@@ -2793,9 +2798,8 @@ fieldset.stack {
   .minimal .card-tools {
     gap: 0.1rem;
   }
-  .gallery-row .card-tools > :is(button, a),
-  .gallery-row .card-tools > div > button {
-    height: 30px;
+  .gallery-row .card-tools {
+    --compact-size: 30px;
   }
   .tag-group {
     display: block;
@@ -2859,6 +2863,53 @@ fieldset.stack {
 .missing-row small {
   display: block;
   color: var(--muted-foreground);
+}
+.trash-policy.notice {
+  margin: 0;
+  padding: 0.6rem 0.85rem;
+  font-size: 0.9rem;
+  background: var(--muted);
+  color: var(--foreground);
+}
+.archive-actions {
+  gap: 0.4rem;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.archive-actions button {
+  min-height: var(--compact-size);
+  padding-inline: 0.6rem;
+  white-space: nowrap;
+}
+.archive-actions button:last-child {
+  margin-inline-start: auto;
+}
+.trash-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+.trash-row .missing-row {
+  border: 0;
+}
+.trash-row time {
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 36rem) {
+  .archive-actions button {
+    flex: 1 0 auto;
+  }
+  .trash-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-bottom: 0.65rem;
+  }
+  .trash-row button {
+    justify-self: end;
+  }
 }
 .plugin-console,
 .plugin-form,
@@ -3222,14 +3273,15 @@ button.plugin-quick small {
   max-width: 12rem;
   margin-top: 0;
 }
-.quick-label {
+/* Size the button to its widest state without exposing both labels. */
+.action-label {
   display: grid;
   white-space: nowrap;
 }
-.quick-label > span {
+.action-label > span {
   grid-area: 1 / 1;
 }
-.quick-label > [aria-hidden='true'] {
+.action-label > [aria-hidden='true'] {
   visibility: hidden;
 }
 .drawer .plugin-quick {

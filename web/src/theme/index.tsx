@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { api, ApiError } from '../api/client'
 import { formatApiError, useI18n } from '../i18n'
+import { Contrast } from '../ui/Icons'
 import {
   normalizeThemePreference,
   resolveTheme,
@@ -153,18 +154,7 @@ export function ThemeSwitcher() {
   return (
     <>
       <span className="theme-control">
-        <svg
-          aria-hidden="true"
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-        >
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" />
-        </svg>
+        <Contrast size={16} />
         <select
           aria-label={t('theme.label')}
           value={preference}

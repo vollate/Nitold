@@ -229,6 +229,9 @@ func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib 
 	if err != nil {
 		return "", uuid.Nil, err
 	}
+	if before.status == "trashed" {
+		return "unchanged", uuid.Nil, nil
+	}
 	if before.probed && before.available && before.current && before.status == "ready" && i.Format != media.FormatFolder && len(before.activeHash) > 0 &&
 		before.sourceSize != nil && *before.sourceSize == i.SizeBytes &&
 		before.sourceMtimeNS != nil && *before.sourceMtimeNS == i.ModTimeUnixNS {
@@ -272,7 +275,11 @@ func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib 
 		// Folder discovery also carries an mtime (latest image). Refresh it even
 		// when the content hash and thus the published revision haven't changed.
 		if !before.probed || before.sourceMtimeNS == nil || *before.sourceMtimeNS != i.ModTimeUnixNS || before.sourceSize == nil || *before.sourceSize != i.SizeBytes {
-			_, err := s.pool.Exec(ctx, `UPDATE qi.archive_locations SET source_size=$1,source_mtime_ns=$2,container_probed=true,last_verified_at=now() WHERE library_id=$3 AND storage_root=$4 AND object_key=$5 AND revision_id=$6`, i.SizeBytes, i.ModTimeUnixNS, lib, path, i.RelPath, before.revision)
+			// Lock the archive before its location, as purge does. The location
+			// date trigger also takes an archive lock.
+			_, err := s.pool.Exec(ctx, `UPDATE qi.archive_locations SET source_size=$1,source_mtime_ns=$2,container_probed=true,last_verified_at=now()
+ WHERE library_id=$3 AND storage_root=$4 AND object_key=$5 AND revision_id=$6
+ AND archive_id=(SELECT id FROM qi.archives WHERE id=$7 AND status='ready' FOR NO KEY UPDATE)`, i.SizeBytes, i.ModTimeUnixNS, lib, path, i.RelPath, before.revision, before.archive)
 			return "unchanged", uuid.Nil, err
 		}
 		return "unchanged", uuid.Nil, nil
@@ -302,6 +309,11 @@ func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib 
 		loc, err := lookup(ctx, tx, lib, path, i.RelPath)
 		if err != nil {
 			return err
+		}
+		// The archive may have entered the bin during source I/O.
+		if loc.status == "trashed" {
+			result = "unchanged"
+			return nil
 		}
 		if sameRevision(loc) {
 			result = "unchanged"

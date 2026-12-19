@@ -17,7 +17,11 @@ import (
 
 func validKey(key string) bool { return filepath.IsLocal(key) && filepath.Clean(key) == key }
 func (s *Scanner) openLibrary(path string) (*os.Root, error) {
-	base, err := os.OpenRoot(s.libraryRoot)
+	return openLibraryRoot(s.libraryRoot, path)
+}
+
+func openLibraryRoot(libraryRoot, path string) (*os.Root, error) {
+	base, err := os.OpenRoot(libraryRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +198,8 @@ func (s *Scanner) reconcileMissing(ctx context.Context, lib uuid.UUID, path stri
 			}
 		}
 		// starts_with is literal (unlike LIKE, '%' and '_' are ordinary characters).
-		locations, err := tx.Exec(ctx, `UPDATE qi.archive_locations SET available=false WHERE library_id=$1 AND storage_root=$2 AND available AND
+		locations, err := tx.Exec(ctx, `UPDATE qi.archive_locations x SET available=false WHERE library_id=$1 AND storage_root=$2 AND available
+ AND EXISTS (SELECT FROM qi.archives a WHERE a.id=x.archive_id AND a.status='ready') AND
  (($3='' AND NOT(object_key=ANY($4::text[])) AND (last_verified_at IS NULL OR last_verified_at<=$5)) OR ($3<>'' AND (object_key=$3 OR ($6 AND starts_with(object_key,$3||'/')))))`, lib, path, sel.key, sel.present, sel.started, sel.subtree)
 		if err != nil {
 			return err

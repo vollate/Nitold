@@ -219,7 +219,7 @@ function PluginRequestError({ error }: { error: Error }) {
         )}{' '}
         {id && (
           <Link className="text-link" to={jobLink(id)}>
-            {t('jobs.plugin.runs')} →
+            {t('jobs.plugin.runs')}
           </Link>
         )}
       </div>
@@ -344,14 +344,8 @@ export function useRunPlugin(props: Props) {
         if (props.archive && lastId) void configs.refetch()
       }}
     >
-      {props.archive ? (
-        <>
-          <Puzzle />
-          {!iconOnly && t('plugin.run.short')}
-        </>
-      ) : (
-        title
-      )}
+      {props.archive && <Puzzle />}
+      {!iconOnly && t('plugin.run.short')}
     </button>
   )
   const quickButton = quick && !configs.error && (
@@ -380,7 +374,7 @@ export function useRunPlugin(props: Props) {
       }
     >
       {applied ? <Check /> : <Zap />}
-      <span className="quick-label" aria-live="polite">
+      <span className="action-label" aria-live="polite">
         <span aria-hidden={applied}>{t('plugin.quickRun')}</span>
         <span aria-hidden={!applied}>{t('plugin.applied')}</span>
       </span>
@@ -562,7 +556,7 @@ function RunPluginDialog({
             <div className="notice" role="status">
               {t('plugin.queued')} ·{' '}
               <Link className="text-link" to={jobLink(job)} state={{ back: '/' + location.search }}>
-                {t('plugin.trackBatch')} →
+                {t('plugin.trackBatch')}
               </Link>
             </div>
           ) : (
@@ -591,7 +585,7 @@ function RunPluginDialog({
                   {t('plugin.resyncHint')}{' '}
                   {role === 'admin' ? (
                     <Link className="text-link" to="/settings?tab=plugins">
-                      {t('plugin.openSettings')} →
+                      {t('plugin.openSettings')}
                     </Link>
                   ) : (
                     t('plugin.contactAdmin')
@@ -654,11 +648,11 @@ function RunPluginDialog({
                       ? 'plugin.startBatch'
                       : failed || unchanged || start.isError
                         ? 'common.retry'
-                        : 'plugin.run',
+                        : 'common.run',
                   )}
                 </button>
               ) : (
-                <button type="button" onClick={close}>
+                <button type="button" className="ghost" onClick={close}>
                   {t('common.close')}
                 </button>
               )}

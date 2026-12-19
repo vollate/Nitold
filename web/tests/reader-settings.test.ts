@@ -37,7 +37,7 @@ test('compact reader controls retain full accessible names without shortening de
   for (const [full, short] of [
     ['Two-page spread', 'Double'],
     ['Fit width', 'Width'],
-    ['Save for this device', 'Save to device'],
+    ['Save for this device', 'Save locally'],
     ['Save as global defaults', 'Save globally'],
   ]) {
     assert.ok(panel.includes(`aria-label="${full}"`))

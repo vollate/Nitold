@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from 'react'
 import ArchiveEditor, { SourceLink } from '../archive/ArchiveEditor'
 import { useMetadataEditor } from '../archive/useMetadataEditor'
+import TrashButton from '../archive/TrashButton'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, media } from '../api/client'
@@ -137,9 +138,10 @@ function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: strin
                 {a.can_manage && (
                   <RunPluginButton key={a.id} archive={a} role={role} userId={userId} />
                 )}
-                <a className="button ghost btn-compact" href={media.download(a.id)} download>
-                  <Download /> {t('drawer.download')}
+                <a className="button btn-compact" href={media.download(a.id)} download>
+                  <Download /> {t('gallery.download')}
                 </a>
+                {a.can_manage && <TrashButton archive={a} back={back} />}
               </div>
               <SourceLink value={a.source_url} />
               {a.description && <p className="desc">{a.description}</p>}

@@ -25,14 +25,25 @@ function loadPage(url: string, priority: 'high' | 'low'): CachedPage {
   img.src = url
   const entry: CachedPage = { img, decoded: false, failed: false, ready: prepare() }
   async function prepare() {
-    let ok: boolean
+    let ok: boolean, fallback: number | undefined
     try {
-      await img.decode()
-      ok = true
+      // Allow slow downloads, but don't pin the old spread if decode() never
+      // settles after load. The visible images also use synchronous decoding.
+      ok = await Promise.race([
+        img.decode().then(() => true),
+        loaded.then(
+          (success) =>
+            success &&
+            new Promise<boolean>((resolve) => {
+              fallback = window.setTimeout(() => resolve(true), 1500)
+            }),
+        ),
+      ])
     } catch {
       // Includes older browsers without decode().
       ok = await loaded
     }
+    window.clearTimeout(fallback)
     img.onload = img.onerror = null
     entry.decoded = ok
     entry.failed = !ok

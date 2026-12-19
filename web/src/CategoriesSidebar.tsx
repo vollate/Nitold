@@ -4,7 +4,7 @@ import { api } from './api/client'
 import type { CategoryDTO, CategoryInput, Role, Visibility } from './api/types'
 import { useI18n } from './i18n'
 import { Dialog, ErrorBox, Loading, useRequiredFieldMessages } from './ui'
-import { ChevronDown, ChevronRight, Pencil, Plus } from './ui/Icons'
+import { ChevronDown, ChevronRight, Pencil, Plus, Sparkle } from './ui/Icons'
 
 const groups = ['personal', 'shared', 'global'] as const
 export function useCategories(libraryId?: string, enabled = true) {
@@ -182,10 +182,11 @@ function EditCategory({
         </label>
         {update.error && <ErrorBox error={update.error} />}
         {remove.error && <ErrorBox error={remove.error} />}
-        <div className="actions category-edit-actions">
+        {confirming && <p role="alert">{t('categories.confirmDelete', { name: c.name })}</p>}
+        <div className="actions dialog-actions category-edit-actions">
           <button
             type="button"
-            className="danger ghost"
+            className="danger"
             disabled={busy || confirming}
             onClick={() => {
               setConfirming(true)
@@ -315,7 +316,9 @@ export default function CategoriesSidebar({
                             onClick={() => choose(c.id)}
                           >
                             {c.kind === 'dynamic' && (
-                              <small aria-label={t('categories.dynamic')}>✧</small>
+                              <small aria-label={t('categories.dynamic')}>
+                                <Sparkle size={14} />
+                              </small>
                             )}
                             <span className="category-name">{c.name}</span>
                             {!libraryId && (libs.data?.items.length ?? 0) > 1 && (

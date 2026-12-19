@@ -11,6 +11,7 @@ import {
 import { api, ApiError } from '../api/client'
 import type { Preferences } from '../api/types'
 import { en } from './locales/en'
+import { Globe } from '../ui/Icons'
 import { ja } from './locales/ja'
 import { zhCN } from './locales/zh-CN'
 import { matchBrowserLocale, normalizeLocalePreference } from './detect'
@@ -199,19 +200,7 @@ export function LocaleSwitcher() {
   return (
     <>
       <span className="locale-control">
-        <svg
-          aria-hidden="true"
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-        >
-          <circle cx="12" cy="12" r="9" />
-          <ellipse cx="12" cy="12" rx="4" ry="9" />
-          <path d="M3 12h18" />
-        </svg>
+        <Globe size={16} />
         <select
           className="locale-switcher"
           aria-label={t('locale.label')}
