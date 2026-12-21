@@ -444,7 +444,11 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
   assert.match(await pluginDialog.getByRole('alert').innerText(), /Failed/)
   const failedLogs = pluginDialog.locator('.plugin-logs')
   await failedLogs.getByText('ERROR', { exact: true }).waitFor()
-  await failedLogs.getByText('Request timed out retry=false attempts=1').waitFor()
+  await failedLogs.getByText('Request timed out', { exact: true }).waitFor()
+  assert.doesNotMatch(await failedLogs.innerText(), /retry=false/)
+  await failedLogs.locator('summary').click()
+  await failedLogs.getByText('retry=false', { exact: true }).waitFor()
+  await failedLogs.getByText('attempts=1', { exact: true }).waitFor()
   assert.ok(await pluginDialog.getByLabel('Configuration').isEnabled())
   assert.equal(await pluginDialog.getByRole('button', { name: 'Apply changes' }).count(), 0)
   await pluginDialog.getByRole('button', { name: 'Retry' }).click()
@@ -1028,7 +1032,20 @@ test('plugin dialogs share the last choice; quick runs apply inline, retry with 
           ...run,
           status: 'failed',
           error_code: 'execution_failed',
-          logs: [{ level: 'error', message: 'Lookup failed' }],
+          logs: [
+            {
+              level: 'error',
+              message: 'NeoEHentai lookup failed',
+              fields: {
+                stage: 'title',
+                event: 'error',
+                host: 'exhentai.org',
+                languageFiltered: true,
+                code: 'invalid_search_results',
+                reason: 'cloudflare_challenge',
+              },
+            },
+          ],
         },
       })
     if (result === 'miss')
@@ -1116,8 +1133,17 @@ test('plugin dialogs share the last choice; quick runs apply inline, retry with 
       await dialog.getByText('NeoEHentai lookup', { exact: false }).waitFor()
     } else {
       await dialog.getByRole('alert').waitFor()
-      if (failure === 'failed')
-        await dialog.locator('.plugin-logs').getByText('Lookup failed').waitFor()
+      if (failure === 'failed') {
+        await dialog
+          .getByRole('alert')
+          .filter({ hasText: /Cloudflare requested verification/ })
+          .waitFor()
+        await dialog
+          .getByRole('listitem')
+          .getByText(/ExHentai · Language filter on/)
+          .waitFor()
+        assert.doesNotMatch(await dialog.innerText(), /invalid_search_results|stage=title/)
+      }
     }
     if (failure === 'error') {
       result = 'applied'
@@ -2306,7 +2332,10 @@ test('built-in packages, structured cookies, login checks and linked metadata co
       case 'PATCH /admin/plugin-configs/config-0':
       case 'PATCH /admin/plugin-configs/config-1': {
         const c = configs.find((c) => key.endsWith('/' + c.id))
-        return json(Object.assign(c, req.postDataJSON(), { row_version: c.row_version + 1 }))
+        Object.assign(c, req.postDataJSON(), { row_version: c.row_version + 1 })
+        // Simulate reopening a disabled configuration with a custom grant.
+        if (c.id === 'config-1' && !c.enabled) c.grants = { 'archive.read': ['meta'] }
+        return json(c)
       }
       case 'GET /admin/plugin-configs/config-0/secrets':
         return json({
@@ -2490,10 +2519,15 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   await checkPluginLayout(page)
   const autoRun = (r) => r.getByLabel('Auto-run on new galleries')
   assert.equal(await autoRun(neo).isChecked(), false)
+  assert.equal(await neo.getByLabel('Scope').inputValue(), '')
+  await neo.getByLabel('Enabled', { exact: true }).uncheck()
   await autoRun(neo).check()
+  assert.ok(await neo.getByLabel('Enabled', { exact: true }).isChecked())
   await button('Save', neo).click()
   await summary(neo).getByText('Enabled').waitFor()
   assert.deepEqual(configs[1].grants, builtins[1].manifest.capabilities)
+  assert.equal(configs[1].enabled, true)
+  assert.equal(configs[1].library_id, null)
   assert.equal(configs[1].login_config_id, configs[0].id)
   assert.deepEqual(configs[1].config, {
     ...Object.fromEntries(
@@ -2520,11 +2554,29 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   assert.equal(await neo.getByText('Grant all declared permissions').count(), 0)
   assert.equal(await link.inputValue(), configs[0].id)
   await link.selectOption('')
+  await neo.getByLabel('Enabled', { exact: true }).uncheck()
   await button('Save', neo.getByRole('form', { name: 'Configuration', exact: true })).click()
   await neo.locator('fieldset:not(:disabled) button.primary').waitFor()
   assert.equal(configs[1].login_config_id, null)
   assert.deepEqual(configs[1].hook_events, [])
   assert.equal(await summary(neo).getByText('Auto', { exact: true }).count(), 0)
+  assert.equal(configs[1].enabled, false)
+  const resetGrants = neo.getByLabel('Replace differing permissions with all declared permissions')
+  await resetGrants.waitFor()
+  await autoRun(neo).check()
+  await neo.getByLabel('Enabled', { exact: true }).uncheck()
+  await neo.getByText('Auto-run is paused while this configuration is disabled.').waitFor()
+  await neo.getByLabel('Enabled', { exact: true }).check()
+  await button('Save', neo).click()
+  await summary(neo).getByText('Auto', { exact: true }).waitFor()
+  assert.equal(configs[1].enabled, true)
+  assert.deepEqual(configs[1].hook_events, ['archive.imported'])
+  assert.deepEqual(configs[1].grants, { 'archive.read': ['meta'] })
+  assert.ok(await autoRun(neo).isChecked())
+  await resetGrants.check()
+  await button('Save', neo).click()
+  await resetGrants.waitFor({ state: 'detached' })
+  assert.deepEqual(configs[1].grants, builtins[1].manifest.capabilities)
   await summary(date).click()
   await date.getByLabel('Namespace').selectOption('timestamp')
   await date.getByLabel('Overwrite').check()
@@ -2552,6 +2604,7 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   await date.getByLabel('Overwrite').check()
   await button('Save', date).click()
   await summary(date).getByText('Enabled · 2').waitFor()
+  await summary(date).getByText('Auto · Global').waitFor()
   await date.getByRole('button', { name: 'Library A', pressed: true }).waitFor()
   assert.deepEqual(configs[3].config, { namespace: 'date_added', overwrite: true, custom: 0 })
   assert.equal(await date.getByLabel('Namespace').inputValue(), 'date_added')
@@ -2572,7 +2625,13 @@ test('NeoEHentai explains empty searches without opening logs and retries in pla
   for (const languageFiltered of [true, false]) {
     if (!languageFiltered) logs.push(trace('title', 'fallback', { reason: 'without_language' }))
     for (const variant of [1, 2]) {
-      const fields = { variant, artistFiltered: false, languageFiltered }
+      const fields = {
+        variant,
+        host: 'exhentai.org',
+        expunged: false,
+        artistFiltered: false,
+        languageFiltered,
+      }
       if (variant === 2)
         logs.push(trace('title', 'fallback', { ...fields, reason: 'alternate_query' }))
       logs.push(
@@ -2623,7 +2682,20 @@ test('NeoEHentai explains empty searches without opening logs and retries in pla
           assert.equal(url.searchParams.get('job_id'), 'failed-job')
           return json({
             items: [
-              { job_id: 'failed-job', logs: [{ level: 'error', message: 'Failed fixture' }] },
+              {
+                job_id: 'failed-job',
+                logs: [
+                  {
+                    ...trace('title', 'error', {
+                      code: 'invalid_search_results',
+                      reason: 'parse_exception',
+                      httpStatus: 200,
+                    }),
+                    level: 'error',
+                    message: 'NeoEHentai lookup failed',
+                  },
+                ],
+              },
             ],
           })
         }
@@ -2634,7 +2706,7 @@ test('NeoEHentai explains empty searches without opening logs and retries in pla
         return r.fulfill({
           status: 502,
           headers: { 'X-Nitold-Job-ID': 'failed-job' },
-          json: { code: 'network_error' },
+          json: { code: 'parse_error' },
         })
       default:
         return json({ items: [] })
@@ -2647,6 +2719,10 @@ test('NeoEHentai explains empty searches without opening logs and retries in pla
   await dialog.getByText('按标题搜了 4 次').waitFor()
   await dialog.getByText(zhCN['plugin.languageRemoved']).waitFor()
   await dialog.getByText(zhCN['plugin.coverNotTried']).waitFor()
+  const readable = dialog.locator('.plugin-logs ol')
+  assert.equal(await readable.getByRole('listitem').count(), logs.length - 4)
+  assert.match(await readable.innerText(), /ExHentai · 已限定语言 · 排除已删除画廊 · 候选 0 个/)
+  assert.match(await readable.innerText(), /精简关键词后再试/)
   const raw = dialog.getByText('event=no_match', { exact: true })
   assert.equal(await raw.isVisible(), false)
   await dialog.getByText(`技术日志（${logs.length} 条）`).click()
@@ -2655,8 +2731,9 @@ test('NeoEHentai explains empty searches without opening logs and retries in pla
   await checkPluginLayout(page)
   await dialog.getByLabel('Gallery URL').fill('123/abc')
   await dialog.getByRole('button', { name: zhCN['common.retry'] }).click()
-  await dialog.getByText(zhCN['errors.network_error']).waitFor()
-  await dialog.getByText('Failed fixture').waitFor()
+  await dialog.getByText(zhCN['failure.parser']).waitFor()
+  await dialog.getByText(zhCN['step.title'], { exact: true }).waitFor()
+  assert.doesNotMatch(await dialog.innerText(), /parse_exception/)
   assert.equal(await dialog.getByText(zhCN['plugin.noMatch']).count(), 0)
 })
 
@@ -7035,6 +7112,13 @@ test('Settings preserves catalog history, isolates directory errors and confirms
   assert.ok(await button('Disable').isDisabled())
   assert.equal(writes.length, 4)
   await button('Background jobs').click()
+  await Promise.all([
+    page.waitForResponse((r) => {
+      const url = new URL(r.url())
+      return url.pathname === '/api/v1/jobs' && url.searchParams.get('library_id') === 'lib'
+    }),
+    page.getByRole('combobox', { name: 'Library', exact: true }).selectOption('lib'),
+  ])
   const back = page.getByRole('link', { name: /Back to library/ })
   assert.equal(await back.getAttribute('href'), new URL(catalog).pathname + new URL(catalog).search)
   assert.equal(await page.evaluate(() => window.history.length), history)
@@ -7189,8 +7273,11 @@ test('Jobs shows live and reopened batch plugin runs from the authorized endpoin
   assert.equal(await runRows.count(), 1)
   assert.equal(await logs.count(), 0, 'closed runs should not mount log bodies')
   await run.locator('summary').click()
-  await logs.getByText(markup, { exact: false }).waitFor()
+  await logs.getByRole('listitem').getByText(markup, { exact: false }).waitFor()
   await logs.getByText('INFO', { exact: true }).waitFor()
+  await logs.getByText('Candidates: 2', { exact: true }).waitFor()
+  assert.doesNotMatch(await logs.innerText(), /candidates=2|cached=false/)
+  await logs.locator('summary').click()
   await logs.getByText('candidates=2', { exact: true }).waitFor()
   await logs.getByText('cached=false', { exact: true }).waitFor()
   assert.equal(await logs.locator('img').count(), 0)
@@ -7239,8 +7326,27 @@ test('Jobs shows live and reopened batch plugin runs from the authorized endpoin
     archive_id: 'old-archive-id',
     status: 'failed',
     apply_status: 'none',
-    error_code: 'network_error',
-    logs: [{ level: 'error', message: 'Transport unavailable', fields: { status: 503 } }],
+    error_code: 'parse_error',
+    logs: [
+      {
+        level: 'info',
+        message: 'NeoEHentai lookup',
+        fields: { stage: 'title', event: 'miss', reason: 'search_warning', candidates: 0 },
+      },
+      {
+        level: 'error',
+        message: 'NeoEHentai lookup failed',
+        fields: {
+          stage: 'cover_hash',
+          event: 'error',
+          host: 'exhentai.org',
+          code: 'invalid_search_results',
+          reason: 'links_wrong_host',
+          httpStatus: 200,
+          igneous: filtered,
+        },
+      },
+    ],
   }
   fixture.runs = [failed, missed, { ...complete, apply_status: 'applied' }]
   fixture.job = {
@@ -7254,12 +7360,16 @@ test('Jobs shows live and reopened batch plugin runs from the authorized endpoin
   await run.getByText('Applied', { exact: true }).waitFor()
   const failure = runRows.filter({ hasText: 'old-archive-id' })
   await failure.locator('summary').click()
-  await failure.getByText('network_error', { exact: true }).waitFor()
   await failure
-    .getByText('The plugin could not reach the remote service.', { exact: false })
+    .getByRole('alert')
+    .filter({ hasText: /result links were invalid/ })
     .waitFor()
-  await failure.getByText('ERROR', { exact: true }).waitFor()
-  await failure.getByText('Transport unavailable', { exact: false }).waitFor()
+  await failure.getByText(/The site flagged the search terms/).waitFor()
+  await failure.getByText('Search by cover hash', { exact: true }).waitFor()
+  assert.doesNotMatch(await failure.innerText(), /links_wrong_host|httpStatus=200/)
+  await failure.locator('.plugin-logs summary').click()
+  await failure.getByText('reason=links_wrong_host', { exact: true }).waitFor()
+  assert.ok(!(await failure.innerText()).includes(filtered))
   const noMatch = runRows.filter({ hasText: 'No match fixture' })
   await noMatch.locator('summary').getByText('Succeeded', { exact: true }).waitFor()
   await noMatch.locator('summary').getByText('Unchanged', { exact: true }).waitFor()

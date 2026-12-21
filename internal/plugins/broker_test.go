@@ -256,6 +256,38 @@ func TestRedirectUploadAndLimits(t *testing.T) {
 		t.Fatal("ignored request budget")
 	}
 }
+func TestEHCookieScopeAndExpiry(t *testing.T) {
+	jar, err := loadCookies([]byte("session=seed; "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex, _ := url.Parse("https://exhentai.org/")
+	eh, _ := url.Parse("https://e-hentai.org/")
+	if jar.header(ex) != "session=seed" {
+		t.Fatal("failed to seed bound host")
+	}
+	if err := jar.update(ex, []*http.Cookie{
+		{Name: "session", Value: "seed", Domain: ".ExHentai.org"},
+		{Name: "other", Value: "bad", Domain: ".e-hentai.org"},
+	}); err != nil || jar.dirty {
+		t.Fatal("unnecessary vault update", err)
+	}
+	if err := jar.update(ex, []*http.Cookie{{Name: "session", Value: "next", Domain: ".ExHentai.org"}}); err != nil || !jar.dirty || jar.header(ex) != "session=next" || jar.header(eh) != "session=seed" {
+		t.Fatal("incorrect update scope", err)
+	}
+	if err := jar.update(ex, []*http.Cookie{{Name: "session", MaxAge: -1}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := jar.encoded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar, err = loadCookies(raw)
+	if err != nil || jar.header(ex) != "" || jar.header(eh) != "session=seed" {
+		t.Fatal("expired cookie restored or unrelated host affected", err)
+	}
+}
+
 func TestBoundCookieRefresh(t *testing.T) {
 	var seen string
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

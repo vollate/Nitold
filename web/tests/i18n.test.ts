@@ -8,6 +8,7 @@ import { en } from '../src/i18n/locales/en.ts'
 import { zhCN } from '../src/i18n/locales/zh-CN.ts'
 import { ja } from '../src/i18n/locales/ja.ts'
 import type { Translate } from '../src/i18n/types.ts'
+import { failureAdvice, runSteps } from '../src/plugins/runLog.ts'
 
 // node --test strips .ts types but cannot load .tsx. Load the public entry
 // through the project's Vite transformer, in middleware mode (no HTTP listener).
@@ -97,6 +98,90 @@ test('translate interpolates literal values and uses English for missing transla
     assert.equal(i18n.translate('ja', 'reader.page', { page: 4 }), 'Page 4')
   } finally {
     runtimeJa['reader.page'] = saved
+  }
+})
+
+test('run steps retain conditions, translate results and prefer specific page diagnostics in each locale', () => {
+  for (const locale of ['en', 'zh-CN', 'ja'] as const) {
+    const t: Translate = (key, params) => i18n.translate(locale, key, params)
+    const lookup = { level: 'info', message: 'NeoEHentai lookup' } as const
+    const steps = runSteps(t, [
+      {
+        ...lookup,
+        fields: {
+          stage: 'title',
+          event: 'start',
+          host: 'exhentai.org',
+          languageFiltered: true,
+          expunged: false,
+        },
+      },
+      {
+        ...lookup,
+        fields: { stage: 'title', event: 'miss', reason: 'search_warning', candidates: 0 },
+      },
+      { ...lookup, fields: { stage: 'title', event: 'fallback', reason: 'without_language' } },
+      { ...lookup, fields: { stage: 'cover_hash', event: 'start' } },
+      {
+        level: 'warn',
+        message: 'Custom plugin message',
+        fields: { stage: 'title', event: 'hit', other: 'raw data' },
+      },
+    ])
+    assert.equal(steps.length, 4)
+    assert.equal(steps[0].text, `${t('step.title')} · ${t('step.warning')}`)
+    assert.equal(
+      steps[0].detail,
+      ['ExHentai', t('step.language'), t('step.normal'), t('step.candidates', { count: 0 })].join(
+        ' · ',
+      ),
+    )
+    assert.ok(steps[1].text.includes(t('step.relax')))
+    assert.equal(steps[2].badge, t('step.start'))
+    assert.equal(steps[3].badge, t('step.warn'))
+    assert.equal(steps[3].text, 'Custom plugin message')
+    assert.doesNotMatch(JSON.stringify(steps), /raw data|NeoEHentai lookup|languageFiltered/)
+    for (const [reason, key] of [
+      ['missing_search_form', 'failure.form'],
+      ['links_wrong_host', 'failure.links'],
+      ['cloudflare_challenge', 'failure.challenge'],
+      ['parse_exception', 'failure.parser'],
+      ['unfiltered_empty', 'failure.noResults'],
+    ] as const) {
+      assert.equal(
+        failureAdvice(
+          t,
+          [
+            {
+              level: 'error',
+              message: 'NeoEHentai lookup failed',
+              fields: { code: 'invalid_search_results', pageKind: reason },
+            },
+          ],
+          'parse_error',
+        ),
+        t(key),
+      )
+    }
+    for (const code of [
+      'invalid_search_results',
+      'invalid_search_response',
+      'authentication_required',
+      'access_denied',
+      'rate_limited',
+      'network_timeout',
+      'network_error',
+      'query_too_long',
+      'api_error',
+      'gallery_error',
+      'invalid_gallery_reference',
+      'request_denied',
+      'bound_request_denied',
+      'login_unavailable',
+    ]) {
+      assert.ok(failureAdvice(t, [], code), code)
+    }
+    assert.equal(failureAdvice(t, [], 'constructor'), undefined)
   }
 })
 

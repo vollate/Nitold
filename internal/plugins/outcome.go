@@ -16,6 +16,7 @@ import (
 )
 
 var errConfigUnavailable = fmt.Errorf("%w: plugin configuration unavailable", pgx.ErrNoRows)
+var errLoginUnavailable = fmt.Errorf("%w: linked login unavailable", errDenied)
 
 // RunError identifies the exact failed invocation. Logs still require the
 // normal history endpoint's archive and requester authorization checks.
@@ -81,6 +82,8 @@ func runErrorCode(e error) string {
 		return "plugin_schema_mismatch"
 	case errors.Is(e, errConfigUnavailable):
 		return "config_unavailable"
+	case errors.Is(e, errLoginUnavailable):
+		return "login_unavailable"
 	case errors.Is(e, ErrConflict):
 		return "conflict"
 	case errors.Is(e, errDenied), errors.Is(e, auth.ErrForbidden):

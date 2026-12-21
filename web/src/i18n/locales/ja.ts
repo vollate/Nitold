@@ -266,7 +266,11 @@ export const ja: Record<MessageKey, string> = {
   'plugin.rawJson': 'JSON 編集',
   'plugin.advanced': '詳細設定',
   'plugin.deleteConfig': '設定を削除',
-  'plugin.loginMissing': 'この範囲には {{name}} の設定がまだありません。',
+  'plugin.loginMissing': 'この範囲に有効な {{name}} の設定はありません。',
+  'plugin.autoPaused': 'この設定が無効な間は自動実行が停止します。',
+  'plugin.resetGrants': '現在の権限を、宣言されたすべての権限に置き換える',
+  'errors.login_unavailable':
+    '連携中のログイン設定が無効か、互換性がありません。プラグイン設定で有効にするか、連携先を変更してください。',
   'plugin.incompleteCookie': 'Cookie を更新するには必須項目をすべて入力してください。',
   'plugin.savedSecret': '保存済み · v{{version}}',
   'plugin.autoRun': '新しいギャラリーで自動実行',
@@ -370,6 +374,88 @@ export const ja: Record<MessageKey, string> = {
   'errors.plugin_runtime_unavailable':
     'プラグインを起動できません。Deno がインストールされているか、プラグイン実行サービスに接続できるか確認してください。',
   'plugin.logs': '実行ログ',
+  'step.info': '情報',
+  'step.warn': '警告',
+  'step.error': 'エラー',
+  'step.input': '入力されたギャラリーのリンクを確認',
+  'step.archive': 'ローカルのギャラリー情報を読み込み',
+  'step.source': '出典リンクを確認',
+  'step.gid': 'ギャラリー ID で検索',
+  'step.title': 'タイトルで検索',
+  'step.cover': '表紙を準備',
+  'step.hash': '表紙のハッシュで検索',
+  'step.upload': '表紙のサムネイルを送信して検索',
+  'step.gdata': 'ギャラリーのメタデータを取得',
+  'step.lookup': '一致するギャラリーを検索',
+  'step.start': '開始',
+  'step.hit': '一致',
+  'step.received': '取得済み',
+  'step.miss': '該当なし',
+  'step.skip': 'スキップ',
+  'step.fallback': '再試行',
+  'step.empty': '検索結果なし',
+  'step.filtered': '絞り込み後の結果なし',
+  'step.warning': 'サイトから検索語に関する警告がありました',
+  'step.ambiguous': '一致する候補が複数あり、特定できません',
+  'step.mismatch': '十分に一致するタイトルがありません',
+  'step.wrongId': 'ギャラリー ID が一致しません',
+  'step.relax': '言語の絞り込みを解除して再検索',
+  'step.shorten': 'キーワードを減らして再検索',
+  'step.long': '検索語が多すぎるか長すぎます',
+  'step.missing': '検索できるタイトルがありません',
+  'step.conflict': '出典タグが異なるギャラリーを指しています',
+  'step.disabled': 'サムネイルの送信はオフです',
+  'step.tryUpload': '表紙のハッシュに一致する結果なし',
+  'step.tryTitle': '表紙で見つからないためギャラリー情報で検索',
+  'step.tryCover': 'タイトルで見つからないため表紙で検索',
+  'step.filename': 'タイトルまたはファイル名のリンク',
+  'step.short': '検索語を短縮',
+  'step.language': '言語指定あり',
+  'step.anyLanguage': '全言語',
+  'step.artist': '作者指定あり',
+  'step.expunged': '削除済みを含む',
+  'step.normal': '削除済みを除く',
+  'step.candidates': '候補 {{count}} 件',
+  'failure.structure':
+    '検索結果も該当なしの表示も認識できませんでした。プラグインを更新するか、ギャラリーの URL を入力してください。',
+  'failure.response':
+    '想定した検索ページが返されませんでした。サーバーのプロキシとサイトの稼働状況を確認してください。',
+  'failure.form':
+    '検索欄も有効な検索結果もありません。連携先のログインをテストするか、ギャラリーの URL を入力してください。',
+  'failure.links':
+    '検索結果のリンクが無効か、別のサイトを指しています。検索先を確認し、信頼できる URL を入力してください。',
+  'failure.parser':
+    'ページの解析に失敗しました。プラグインとランナーを更新するか、ギャラリーの URL を入力してください。',
+  'failure.empty': 'サイトからの応答が空です。サーバーの接続を確認し、後で再試行してください。',
+  'failure.noResults':
+    'ギャラリーが見つかりません。条件を減らすか、ギャラリーの URL を入力してください。',
+  'failure.warning':
+    '検索語に関する警告がありました。タイトルを短くするか、ギャラリーの URL を入力してください。',
+  'failure.challenge':
+    'Cloudflare が認証を求めています。サーバーからサイトにアクセスできることを確認してください。',
+  'failure.panda':
+    'ExHentai が Sad Panda ページを返しました。連携先の Cookie を更新してログインをテストしてください。',
+  'failure.denied':
+    'アクセスが拒否されました。連携先のログインをテストし、アカウントの権限を確認してください。',
+  'failure.rate':
+    'リクエスト制限または IP の一時ブロックです。実行を一時停止し、バッチの間隔を長くしてください。',
+  'failure.timeout':
+    '通信がタイムアウトしました。サーバーの接続やプロキシを確認し、後で再試行してください。',
+  'failure.long': '検索語が長すぎます。タイトルを短くするか、ギャラリーの URL を入力してください。',
+  'failure.language': '言語の指定が無効です。プラグイン設定で修正または削除してください。',
+  'failure.api':
+    'メタデータサービスが要求を拒否しました。ギャラリーの URL を確認し、後で再試行してください。',
+  'failure.gallery':
+    'ギャラリーが利用できないか ID が一致しません。出典リンクと閲覧権限を確認してください。',
+  'failure.grants':
+    'プラグインに送信権限がありません。許可されたドメインと HTTP メソッドを確認してください。',
+  'failure.bound':
+    'ログイン情報付きの要求が拒否されました。プラグインと連携先の通信権限を確認してください。',
+  'failure.upstream':
+    '外部サービスでエラーが発生しました。稼働状況を確認し、後で再試行してください。',
+  'failure.archive': 'ギャラリー情報を読み込めません。プラグインの読み取り権限を確認してください。',
+  'failure.metadata':
+    'メタデータの形式が不正です。ギャラリーの URL を確認し、プラグインを更新してください。',
   'plugin.noLogs': 'この実行のログはありません。',
   'plugin.sourceUrl': '参照元 URL',
   'plugin.batchCount': '対象作品数：{{count}}',

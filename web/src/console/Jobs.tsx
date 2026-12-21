@@ -325,12 +325,13 @@ function JobRow({ job, library, focused }: { job: JobDTO; library?: string; focu
 export default function Jobs() {
   const { t } = useI18n()
   const [params] = useSearchParams()
-  const id = params.get('job')
+  const [library, setLibrary] = useState('')
+  const id = library ? null : params.get('job')
   const libraries = useQuery({ queryKey: ['libraries'], queryFn: api.libraries })
   const names = new Map(libraries.data?.items.map((l) => [l.id, l.name]))
   const list = useQuery({
-    queryKey: ['jobs'],
-    queryFn: () => api.listJobs({ limit: 30 }),
+    queryKey: ['jobs', library],
+    queryFn: () => api.listJobs({ limit: 30, library_id: library || undefined }),
     refetchInterval: 5000,
   })
   const recent = list.data?.items ?? []
@@ -344,6 +345,19 @@ export default function Jobs() {
   return (
     <section className="panel">
       <h2>{t('settings.tab.jobs')}</h2>
+      {!!names.size && (
+        <label>
+          {t('reader.library')}
+          <select value={library} onChange={(e) => setLibrary(e.target.value)}>
+            <option value="">{t('shell.allLibraries')}</option>
+            {Array.from(names, ([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {list.error && <ErrorBox error={list.error} retry={list.refetch} />}
       {(list.isPending || (missing && linked.isPending)) && <Loading />}
       {missing && linked.error && !linked.data && (

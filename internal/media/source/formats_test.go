@@ -42,15 +42,9 @@ func tarFixture(t *testing.T, ext string) []byte {
 	}
 	p, _ := images(t)
 	w := tar.NewWriter(out)
-	for _, name := range []string{"page10.png", "not-image.txt", "../escape.png", ".hidden/page.png", "page2.png"} {
+	for _, name := range []string{"Vol:1/12:30.png", "not-image.txt", "../escape.png", ".hidden/page.png", "page2.png", "C:bad.png", "dir/NUL.png"} {
 		must(t, w.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(p))}))
 		_, err := w.Write(p)
-		must(t, err)
-	}
-	if ext != ".tar" {
-		// Scratch rejects colon-bearing names; the fast manifest must skip them too.
-		must(t, w.WriteHeader(&tar.Header{Name: "bad:name.png", Size: 1}))
-		_, err := w.Write([]byte{0})
 		must(t, err)
 	}
 	must(t, w.WriteHeader(&tar.Header{Name: "link.png", Typeflag: tar.TypeSymlink, Linkname: "../x"}))
@@ -88,7 +82,11 @@ func TestFileFormats(t *testing.T) {
 				must(t, err)
 				ps, err := s.ListPages(ctx)
 				must(t, err)
-				if len(ps) != 2 || ps[0].MemberKey != "page2.png" || ps[1].MemberKey != "page10.png" {
+				second := "page10.png"
+				if tc.f == media.FormatTAR {
+					second = "Vol:1/12:30.png"
+				}
+				if len(ps) != 2 || ps[0].MemberKey != "page2.png" || ps[1].MemberKey != second {
 					t.Fatal(ps)
 				}
 				for _, p := range ps {
@@ -417,7 +415,11 @@ func TestFastScanSolidAndTAR(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(dir, "book"+tc.ext), b, 0600))
 			res, err := o.FastScan(t.Context(), root, "book"+tc.ext, tc.f)
 			must(t, err)
-			assertFastPages(t, res, "page2.png", "page10.png")
+			if tc.f == media.FormatTAR {
+				assertFastPages(t, res, "page2.png", "Vol:1/12:30.png")
+			} else {
+				assertFastPages(t, res, "page2.png", "page10.png")
+			}
 			assertPrefix(t, res, b)
 			dims, err := o.ProbeDimensions(t.Context(), root, "book"+tc.ext, tc.f, res.Pages)
 			must(t, err)

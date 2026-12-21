@@ -36,6 +36,72 @@ func (f *failedProbe) ProbeDimensions(ctx context.Context, _ *os.Root, _ string,
 	return nil, context.DeadlineExceeded
 }
 
+func TestWatcherPublishesNestedImports(t *testing.T) {
+	pool := jobstest.Pool(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lib uuid.UUID
+	must(pool.QueryRow(ctx, `insert into qi.libraries(name) values('books') returning id`).Scan(&lib))
+	root := t.TempDir()
+	var pngData, archive bytes.Buffer
+	must(png.Encode(&pngData, image.NewGray(image.Rect(0, 0, 1, 1))))
+	z := zip.NewWriter(&archive)
+	member, err := z.Create("page.png")
+	must(err)
+	_, err = member.Write(pngData.Bytes())
+	must(err)
+	must(z.Close())
+	must(os.WriteFile(filepath.Join(root, "offline.cbz"), archive.Bytes(), 0600))
+	sc := catalog.NewScanner(pool, source.Opener{}, root)
+	created := make(chan uuid.UUID, 8)
+	sc.OnArchivesCreated = func(_ context.Context, got uuid.UUID, ids []uuid.UUID) {
+		if got != lib {
+			t.Errorf("wrong library %s", got)
+		}
+		for _, id := range ids {
+			created <- id
+		}
+	}
+	watch := catalog.NewWatcher(sc, 50*time.Millisecond, time.Hour)
+	done := make(chan error, 1)
+	go func() { done <- watch.Run(ctx) }()
+	defer func() { cancel(); must(<-done) }()
+	expect := func(key string) {
+		t.Helper()
+		select {
+		case id := <-created:
+			var got string
+			must(pool.QueryRow(ctx, `select object_key from qi.archive_locations where archive_id=$1 and available`, id).Scan(&got))
+			if got != key {
+				t.Fatalf("got %q want %q", got, key)
+			}
+		case <-ctx.Done():
+			t.Fatal("missing import", key)
+		}
+	}
+	expect("offline.cbz")
+	stage := filepath.Join(root, "copy.tmp")
+	must(os.MkdirAll(filepath.Join(stage, "gallery"), 0700))
+	must(os.WriteFile(filepath.Join(stage, "gallery", "01.png"), pngData.Bytes(), 0600))
+	must(os.Rename(stage, filepath.Join(root, "books")))
+	expect("books/gallery")
+	file := filepath.Join(root, "books", "new.cbz")
+	must(os.WriteFile(file+".part", archive.Bytes(), 0600))
+	must(os.Rename(file+".part", file))
+	expect("books/new.cbz")
+	r, err := sc.ScanLibrary(ctx, lib)
+	must(err)
+	if r.Skipped != 3 || len(created) != 0 {
+		t.Fatal(r, len(created))
+	}
+}
+
 func TestFastManifestAndLazyDimensions(t *testing.T) {
 	ctx := t.Context()
 	pool := jobstest.Pool(t)

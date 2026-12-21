@@ -88,7 +88,7 @@ type watchState struct {
 }
 
 func (s *watchState) schedule(r watchRoot, rel string) {
-	k := watchKey{r, rel}
+	k := watchKey{r, filepath.ToSlash(rel)}
 	e := watchEvent{k, s.roots[r], time.Now().Add(s.debounce)}
 	if el := s.pending[k]; el != nil {
 		el.Value = e
@@ -99,7 +99,7 @@ func (s *watchState) schedule(r watchRoot, rel string) {
 }
 func (s *watchState) forget(k watchKey) { s.deadlines.Remove(s.pending[k]); delete(s.pending, k) }
 
-func (s *watchState) addTree(ctx context.Context, r watchRoot, dir string, ingest bool) {
+func (s *watchState) addTree(ctx context.Context, r watchRoot, dir string) {
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -122,8 +122,15 @@ func (s *watchState) addTree(ctx context.Context, r watchRoot, dir string, inges
 				return err
 			}
 		}
-		if ingest && (d.IsDir() || d.Type().IsRegular() && source.IsArchive(rel)) {
-			s.schedule(r, rel)
+		// Walk contents after registering the directory: files copied before
+		// Add (including a whole moved tree) need not generate any events.
+		if d.Type().IsRegular() {
+			switch {
+			case source.IsArchive(rel):
+				s.schedule(r, rel)
+			case source.IsImage(rel):
+				s.schedule(r, filepath.Dir(rel))
+			}
 		}
 		return nil
 	})
@@ -173,7 +180,7 @@ func (s *watchState) refresh(ctx context.Context) {
 		// Do not walk every stable library on each configuration refresh.
 		if old := prev[r]; old == nil || !os.SameFile(old, st) || s.retry[r] {
 			delete(s.retry, r)
-			s.addTree(ctx, r, real, prev != nil)
+			s.addTree(ctx, r, real)
 		}
 	}
 	for r := range prev {
@@ -210,9 +217,9 @@ func (s *watchState) onEvent(ctx context.Context, e fsnotify.Event) {
 		if err != nil || !filepath.IsLocal(rel) || rel == "." || ignoredPath(rel) {
 			continue
 		}
-		if e.Has(fsnotify.Create) {
+		if e.Has(fsnotify.Create) || e.Has(fsnotify.Rename) {
 			if st, err := os.Lstat(e.Name); err == nil && st.IsDir() {
-				s.addTree(ctx, r, e.Name, true)
+				s.addTree(ctx, r, e.Name)
 			}
 		}
 		s.schedule(r, rel)
@@ -278,6 +285,11 @@ func (w *Watcher) Run(ctx context.Context) error {
 				return nil
 			}
 			slog.Warn("filesystem watcher", "err", err)
+			if errors.Is(err, fsnotify.ErrEventOverflow) {
+				for r := range s.roots {
+					s.retry[r] = true
+				}
+			}
 		case e, ok := <-f.Events:
 			if !ok {
 				return nil

@@ -94,7 +94,7 @@ func (p *pages) indexTAR(ctx context.Context, f io.ReaderAt, fileSize int64) err
 		}
 		total += h.Size
 		name := strings.TrimPrefix(h.Name, "./")
-		if h.Typeflag != tar.TypeReg || !visible(name) || !imageName(name) {
+		if h.Typeflag != tar.TypeReg || !scratchPage(name) {
 			continue
 		}
 		for k := range h.PAXRecords {

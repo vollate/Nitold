@@ -3,8 +3,14 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
 import type { PluginRun } from '../api/types'
-import { formatApiError, useI18n } from '../i18n'
-import { isUnchangedRun, PatchPreview, PluginLogs, UnchangedResult } from '../plugins/RunPlugin'
+import { useI18n } from '../i18n'
+import {
+  isUnchangedRun,
+  PatchPreview,
+  PluginLogs,
+  RunFailure,
+  UnchangedResult,
+} from '../plugins/RunPlugin'
 import { ErrorBox, Loading } from '../ui'
 
 export const isPluginJob = (kind: string) => kind === 'plugin.batch' || kind === 'plugin.run'
@@ -42,11 +48,7 @@ const RunDetails = memo(function RunDetails({ run }: { run: PluginRun }) {
           <Link className="text-link" to={'/archives/' + encodeURIComponent(run.archive_id)}>
             {t('jobs.plugin.openArchive')}
           </Link>
-          {run.error_code && (
-            <div className="alert">
-              {formatApiError({ code: run.error_code }, t)} · <code>{run.error_code}</code>
-            </div>
-          )}
+          {run.status === 'failed' && <RunFailure run={run} />}
           {unchanged ? (
             <UnchangedResult run={run} />
           ) : (

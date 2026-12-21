@@ -106,7 +106,8 @@ func previousBuiltin(sum []byte) bool {
 		"bd1ce701ea9d160124956d35a1ce1cc7a77f029a330ea774c31ce31b8943eda2",
 		"6131521333e58032ba0a16505192fe63c20b096a1ff14705030f53fbb21542ec",
 		"452621485f8aaef96459acac3d50721d4df45f3b17d9f829722c9ec76cddc212",
-		"db880ff55e3cb8145ab4bfc5a68e4a2aab1ba673bc01d9b7307c66f3e2b3faeb":
+		"db880ff55e3cb8145ab4bfc5a68e4a2aab1ba673bc01d9b7307c66f3e2b3faeb",
+		"72cdb088e848312aa40efcdf7d86959fa1b4fb61c1df0f87d440543c115f0a38": // NeoEHentai search-page diagnostics
 		return true
 	}
 	return false
@@ -462,6 +463,7 @@ func (s *Service) UpdateConfig(ctx context.Context, actor, id uuid.UUID, in Conf
 		if in.RunAs != nil && json.Unmarshal(in.RunAs, &runAs) != nil {
 			return ErrInvalid
 		}
+		hadHooks := len(hooks) != 0
 		if in.HookEvents != nil {
 			hooks = in.HookEvents
 		}
@@ -469,7 +471,9 @@ func (s *Service) UpdateConfig(ctx context.Context, actor, id uuid.UUID, in Conf
 			if slices.Contains(m.Types, "login") {
 				return ErrInvalid
 			}
-			if runAs == nil || in.HookEvents != nil && in.RunAs == nil {
+			// An ordinary settings save resubmits hook_events. Do not silently
+			// replace a scoped run-as account with the editing administrator.
+			if runAs == nil || !hadHooks && in.RunAs == nil {
 				runAs = &actor
 			}
 		}

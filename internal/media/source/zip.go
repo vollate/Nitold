@@ -8,9 +8,31 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+
+	"github.com/klauspost/compress/zstd"
 
 	"nitold/internal/media"
 )
+
+const zipMethodZstd = 93
+
+// Bound the streaming history independently of the uncompressed page size.
+// File.Open keeps archive/zip's size and CRC checks around this decoder.
+func openZIPZstd(r io.Reader) io.ReadCloser {
+	const window = 32 << 20
+	d, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(window), zstd.WithDecoderMaxMemory(window))
+	if err != nil {
+		// zip.Decompressor has no error return; surface initialization errors on Read.
+		return io.NopCloser(zipDecoderError{err})
+	}
+	return d.IOReadCloser()
+}
+
+type zipDecoderError struct{ err error }
+
+func (e zipDecoderError) Read([]byte) (int, error) { return 0, e.err }
 
 type zipSource struct {
 	pages
@@ -97,6 +119,16 @@ func regularZIPFile(e *zip.File) bool {
 	return (kind == 0 || kind == 0100000) && e.Mode().IsRegular()
 }
 
+// Retain at most the parent and leaf, without cleaning away suspicious segments.
+func invalidZIPExample(name string) string {
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		if j := strings.LastIndexAny(name[:i], `/\`); j >= 0 {
+			name = "…" + name[j:]
+		}
+	}
+	return fmt.Sprintf("; invalid/hidden path example: %.96q", name)
+}
+
 func (p *pages) indexZIP(ctx context.Context, f io.ReaderAt, size int64) error {
 	if err := checkZIP64Count(f, size); err != nil {
 		return err
@@ -109,13 +141,14 @@ func (p *pages) indexZIP(ctx context.Context, f io.ReaderAt, size int64) error {
 		return err
 	}
 	b.active = false
+	zr.RegisterDecompressor(zipMethodZstd, openZIPZstd)
 	if len(zr.File) > media.MaxArchiveEntries {
 		return errors.New("too many ZIP entries")
 	}
 	ms := []member{}
 	var total uint64
 	var nonRegular, invalidPath, unsupported int
-	var example, attrs string
+	var example, attrs, invalid string
 	for i, e := range zr.File {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -135,7 +168,10 @@ func (p *pages) indexZIP(ctx context.Context, f io.ReaderAt, size int64) error {
 		switch {
 		case key == "":
 			invalidPath++
-		case !imageName(key):
+			if invalid == "" {
+				invalid = invalidZIPExample(e.Name)
+			}
+		case memberMIME(key) == "":
 			unsupported++
 			if example == "" {
 				example = fmt.Sprintf("; unsupported file %s", memberExample(key))
@@ -147,14 +183,14 @@ func (p *pages) indexZIP(ctx context.Context, f io.ReaderAt, size int64) error {
 			if e.Flags&1 != 0 {
 				return fmt.Errorf("encrypted ZIP page %s", memberExample(key))
 			}
-			if e.Method != zip.Store && e.Method != zip.Deflate {
+			if e.Method != zip.Store && e.Method != zip.Deflate && e.Method != zipMethodZstd {
 				return fmt.Errorf("unsupported ZIP compression method %d for %s", e.Method, memberExample(key))
 			}
 			ms = append(ms, member{key, i, int64(e.UncompressedSize64), e.Open})
 		}
 	}
 	if len(ms) == 0 {
-		return fmt.Errorf("no indexable image pages (non-regular=%d, invalid/hidden path=%d, unsupported extension=%d)%s%s", nonRegular, invalidPath, unsupported, example, attrs)
+		return fmt.Errorf("no indexable image pages (non-regular=%d, invalid/hidden path=%d, unsupported extension=%d)%s%s%s", nonRegular, invalidPath, unsupported, example, attrs, invalid)
 	}
 	return p.init(ms)
 }

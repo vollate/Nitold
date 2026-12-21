@@ -227,6 +227,28 @@ func sameOrigin(a, b *url.URL) bool {
 	}
 	return a.Scheme == b.Scheme && a.Hostname() == b.Hostname() && port(a) == port(b)
 }
+
+// A preference cookie can outlive the login. If a supplied account field
+// expired or was cleared, don't mistake the remaining cookies for a session.
+func missingEHLogin(seed, header string) bool {
+	if header == "" {
+		return true
+	}
+	original, _ := http.ParseCookie(seed)
+	current, _ := http.ParseCookie(header)
+	for _, c := range original {
+		if c.Name != "ipb_member_id" && c.Name != "ipb_pass_hash" {
+			continue
+		}
+		if !slices.ContainsFunc(current, func(v *http.Cookie) bool {
+			return v.Name == c.Name && v.Value != "" && v.Value != "0"
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (result HttpResult, err error) {
 	method := o.Method
 	if method == "" {
@@ -329,12 +351,18 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 						jar, e = loadCookies(value)
 						if e != nil {
 							clear(value)
-							return result, errDenied
+							return result, errCredential
 						}
 						b.jars[s.Secret] = jar
 					}
 					rejectEHLogin = s.Secret == "eh_cookie" && (b.Manifest.ID == "org.nitold.neo-ehentai" || b.Manifest.ID == "org.nitold.eh-login")
-					if cookie := jar.header(u); cookie != "" {
+					cookie := jar.header(u)
+					if rejectEHLogin && missingEHLogin(jar.Seed, cookie) {
+						// Don't silently turn an expired bound session into an anonymous search.
+						clear(value)
+						return result, errCredential
+					}
+					if cookie != "" {
 						req.Header.Set("Cookie", cookie)
 						if b.observeSecret != nil {
 							for _, c := range req.Cookies() {
@@ -351,6 +379,8 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 				clear(value)
 			}
 		}
+		// Leave Accept-Encoding unset for bound requests. Transport negotiates
+		// gzip and transparently decompresses it before the response size cap.
 		resp, e := tr.RoundTrip(req)
 		if e != nil {
 			return result, transportError(ctx, e)
@@ -374,6 +404,10 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 				resp.Body.Close()
 				return result, e
 			}
+			if rejectEHLogin && len(cookies) > 0 && missingEHLogin(jar.Seed, jar.header(u)) {
+				resp.Body.Close()
+				return result, errCredential
+			}
 		}
 		switch resp.StatusCode {
 		case 301, 302, 303, 307, 308:
@@ -382,6 +416,10 @@ func (b *HTTPBroker) Fetch(ctx context.Context, raw string, o FetchOptions) (res
 				next, e := u.Parse(loc)
 				if e != nil {
 					return result, errDenied
+				}
+				if rejectEHLogin && (strings.EqualFold(next.Hostname(), "forums.e-hentai.org") ||
+					strings.EqualFold(next.Path, "/login.php") || strings.EqualFold(next.Path, "/signin.php")) {
+					return result, errCredential
 				}
 				if !sameOrigin(next, u) {
 					bound = false

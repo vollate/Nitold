@@ -12,7 +12,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +36,17 @@ type Scanner struct {
 
 func NewScanner(pool *pgxpool.Pool, opener media.SourceOpener, libraryRoot string) *Scanner {
 	return &Scanner{pool: pool, opener: opener, libraryRoot: libraryRoot}
+}
+
+// Publication has already committed. A disconnected client or cancelled scan
+// must not cancel delivery, but a blocked hook must not hold up shutdown forever.
+func (s *Scanner) notifyCreated(ctx context.Context, lib uuid.UUID, ids []uuid.UUID) {
+	if len(ids) == 0 || s.OnArchivesCreated == nil {
+		return
+	}
+	op, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	s.OnArchivesCreated(op, lib, ids)
 }
 
 // ScanLibrary commits each item separately. Discovery/DB setup/cancellation errors
@@ -83,19 +93,22 @@ func (s *Scanner) ScanLibraryProgress(ctx context.Context, libraryID uuid.UUID, 
 	discoveredAt := time.Now().Unix()
 	out.Discovered = len(items)
 	var created []uuid.UUID
+	flush := func() {
+		ids := created
+		created = nil
+		s.notifyCreated(ctx, libraryID, ids)
+	}
+	defer flush() // also drain committed items if a serial decoder panics
 	present := make([]string, len(items))
 	for n, item := range items {
 		present[n] = item.RelPath
 	}
 	finish := func(ctx context.Context) (ScanReport, error) {
+		flush()
 		if err := context.Cause(ctx); err != nil {
 			return out, err
 		}
-		err := s.reconcileMissing(ctx, libraryID, path, root, missingSelection{present: present, started: &started})
-		if len(created) > 0 && s.OnArchivesCreated != nil {
-			s.OnArchivesCreated(ctx, libraryID, created)
-		}
-		return out, err
+		return out, s.reconcileMissing(ctx, libraryID, path, root, missingSelection{present: present, started: &started})
 	}
 	var mu sync.Mutex
 	budget := scanErrorBudget
@@ -142,6 +155,9 @@ func (s *Scanner) ScanLibraryProgress(ctx context.Context, libraryID uuid.UUID, 
 			case "created":
 				out.Created++
 				created = append(created, id)
+				if len(created) == 200 {
+					flush()
+				}
 			case "updated", "restored":
 				out.Updated++
 			case "unchanged":
@@ -220,7 +236,7 @@ func lookup(ctx context.Context, q interface {
 	return v, err
 }
 func (s *Scanner) scanItem(ctx context.Context, root *os.Root, path string, lib uuid.UUID, i media.DiscoveredItem, discoveredAt int64) (string, uuid.UUID, error) {
-	if !filepath.IsLocal(i.RelPath) || filepath.Clean(i.RelPath) != i.RelPath {
+	if !validKey(i.RelPath) {
 		return "", uuid.Nil, errors.New("invalid object key")
 	}
 	// Capture the location before inspecting the source. A competing publication

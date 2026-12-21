@@ -267,7 +267,11 @@ export const en = {
   'plugin.rawJson': 'Raw JSON',
   'plugin.advanced': 'Advanced',
   'plugin.deleteConfig': 'Delete configuration',
-  'plugin.loginMissing': 'No {{name}} configuration for this scope yet.',
+  'plugin.loginMissing': 'No enabled {{name}} configuration for this scope.',
+  'plugin.autoPaused': 'Auto-run is paused while this configuration is disabled.',
+  'plugin.resetGrants': 'Replace differing permissions with all declared permissions',
+  'errors.login_unavailable':
+    'The linked login is disabled or incompatible. Enable it or link a compatible login in plugin settings.',
   'plugin.incompleteCookie': 'Enter all required cookie fields to replace the cookie.',
   'plugin.savedSecret': 'Saved · v{{version}}',
   'plugin.autoRun': 'Auto-run on new galleries',
@@ -369,6 +373,85 @@ export const en = {
   'errors.plugin_runtime_unavailable':
     'Nitold could not start the plugin. Check that Deno is installed or the plugin runner is running and reachable.',
   'plugin.logs': 'Run logs',
+  'step.info': 'INFO',
+  'step.warn': 'WARN',
+  'step.error': 'ERROR',
+  'step.input': 'Check the supplied gallery link',
+  'step.archive': 'Read gallery details',
+  'step.source': 'Check for a source link',
+  'step.gid': 'Search by gallery ID',
+  'step.title': 'Search by title',
+  'step.cover': 'Prepare the cover',
+  'step.hash': 'Search by cover hash',
+  'step.upload': 'Search by uploading a thumbnail',
+  'step.gdata': 'Fetch gallery metadata',
+  'step.lookup': 'Find a matching gallery',
+  'step.start': 'Started',
+  'step.hit': 'Found',
+  'step.received': 'Received',
+  'step.miss': 'No match',
+  'step.skip': 'Skipped',
+  'step.fallback': 'Next',
+  'step.empty': 'No results',
+  'step.filtered': 'No results left after filtering',
+  'step.warning': 'The site flagged the search terms',
+  'step.ambiguous': 'Several galleries match equally well',
+  'step.mismatch': 'No title matched closely enough',
+  'step.wrongId': 'The gallery ID did not match',
+  'step.relax': 'Try again without the language filter',
+  'step.shorten': 'Try fewer keywords',
+  'step.long': 'Too many or overly long search terms',
+  'step.missing': 'No searchable title',
+  'step.conflict': 'Source labels point to different galleries',
+  'step.disabled': 'Thumbnail upload is off',
+  'step.tryUpload': 'The cover hash had no match',
+  'step.tryTitle': 'No cover match; try gallery details',
+  'step.tryCover': 'No title match; try the cover',
+  'step.filename': 'Link in title or filename',
+  'step.short': 'Shortened query',
+  'step.language': 'Language filter on',
+  'step.anyLanguage': 'All languages',
+  'step.artist': 'Artist filter on',
+  'step.expunged': 'Expunged galleries included',
+  'step.normal': 'Expunged galleries excluded',
+  'step.candidates': 'Candidates: {{count}}',
+  'failure.structure':
+    'The search page had no recognizable results or empty notice. Update the plugin or enter the gallery URL.',
+  'failure.response':
+    'The site did not return the expected search page. Check the server proxy and site availability.',
+  'failure.form':
+    'The page had no search form or recognizable results. Verify the linked login or try the gallery URL.',
+  'failure.links':
+    'The result links were invalid or pointed to another site. Check the search site and enter a trusted gallery URL.',
+  'failure.parser':
+    'The plugin could not parse the page. Update the plugin and runner or use the gallery URL.',
+  'failure.empty':
+    'The site returned an empty response. Check the server connection and retry later.',
+  'failure.noResults':
+    'The search returned no galleries. Try fewer filters or use the gallery URL.',
+  'failure.warning': 'The site flagged the query. Shorten the title or use the gallery URL.',
+  'failure.challenge':
+    'Cloudflare requested verification. Check site access from the server before retrying.',
+  'failure.panda':
+    'ExHentai returned the Sad Panda page. Refresh the linked cookies and test the login.',
+  'failure.denied': 'The site denied access. Test the linked login and check account permissions.',
+  'failure.rate':
+    'The site limited requests or temporarily blocked the server. Pause runs and increase the batch delay.',
+  'failure.timeout': 'The request timed out. Check the server connection or proxy and retry later.',
+  'failure.long': 'The query is too long. Shorten the title or enter the gallery URL.',
+  'failure.language': 'The language filter is invalid. Correct or clear it in plugin settings.',
+  'failure.api':
+    'The metadata service rejected the request. Check the gallery URL and retry later.',
+  'failure.gallery':
+    'The gallery is unavailable or its ID does not match. Check the source link and access permissions.',
+  'failure.grants':
+    'The plugin cannot send this request. Check the allowed domains and HTTP methods.',
+  'failure.bound':
+    'The signed-in request was blocked. Check permissions for both the plugin and its linked login.',
+  'failure.upstream': 'The remote service returned an error. Check its status and retry later.',
+  'failure.archive': 'The plugin could not read the gallery. Check its read permissions.',
+  'failure.metadata':
+    'The metadata response was invalid. Verify the gallery URL and update the plugin.',
   'plugin.noLogs': 'No logs available for this run.',
   'plugin.sourceUrl': 'Source URL',
   'plugin.batchCount': 'Works in this batch: {{count}}',

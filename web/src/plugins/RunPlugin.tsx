@@ -16,6 +16,7 @@ import { formatApiError, useI18n } from '../i18n'
 import { Dialog, ErrorBox, Loading, useRequiredFieldMessages } from '../ui'
 import { Check, Puzzle, Refresh, Zap } from '../ui/Icons'
 import { pluginChoices, rememberPlugin, useLastPlugin } from './lastPlugin'
+import { failureAdvice, isLookup, runSteps } from './runLog'
 
 const metadataFields = ['title', 'description', 'sourceUrl', 'coverPageNo'] as const
 
@@ -76,7 +77,8 @@ function logFields(fields?: PluginLog['fields']) {
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return []
   // The backend authorizes and sanitizes these records. As defense in depth,
   // only display scalar fields and skip obvious credential-bearing keys.
-  const sensitive = /authorization|cookie|password|passwd|secret|credential|token|apikey|sessionid/i
+  const sensitive =
+    /authorization|cookie|password|passwd|secret|credential|token|apikey|sessionid|ipbmemberid|ipbpasshash|igneous/i
   return Object.entries(fields).filter(
     ([key, value]) =>
       !sensitive.test(key.replace(/[^a-z0-9]/gi, '')) &&
@@ -84,14 +86,23 @@ function logFields(fields?: PluginLog['fields']) {
   )
 }
 
-function isLookup(log: PluginLog) {
-  return log.message === 'NeoEHentai lookup' || log.message === 'NeoEHentai lookup failed'
+export function RunFailure({ run }: { run: PluginRun }) {
+  const { t } = useI18n()
+  const code = run.error_code
+  const advice = failureAdvice(t, run.logs, code) ?? (code && formatApiError({ code }, t))
+  return (
+    <div className="alert" role="alert">
+      {t('jobs.status.failed')}
+      {advice && ` · ${advice}`} {code && <code>{code}</code>}
+    </div>
+  )
 }
 
 function LookupMiss({ logs }: { logs: PluginLog[] }) {
   const { t } = useI18n()
   const steps = logs.map((l) => l.fields)
   const searches = steps.filter((f) => f?.stage === 'title' && f.event === 'miss')
+  const warned = searches.some((f) => f?.hasSearchWarn || f?.reason === 'search_warning')
   const empty = searches.length > 0 && searches.every((f) => f?.candidates === 0)
   const relaxed =
     searches.some((f) => f?.languageFiltered === true) &&
@@ -112,16 +123,20 @@ function LookupMiss({ logs }: { logs: PluginLog[] }) {
     <div className="plugin-result" role="status">
       <strong>{t('plugin.noMatch')}</strong>
       <div>
-        {empty
-          ? t('plugin.titleEmpty', { count: searches.length })
-          : searches.length > 0
-            ? t('plugin.titleUncertain')
-            : null}{' '}
-        {empty && relaxed && t('plugin.languageRemoved')} {coverResult()}
+        {warned
+          ? t('failure.warning')
+          : empty
+            ? t('plugin.titleEmpty', { count: searches.length })
+            : searches.length > 0
+              ? t('plugin.titleUncertain')
+              : null}{' '}
+        {!warned && empty && relaxed && t('plugin.languageRemoved')} {coverResult()}
       </div>
-      <div>
-        {searches.some((f) => f?.expunged) ? t('plugin.tryNormalSearch') : t('plugin.tryUrl')}
-      </div>
+      {!warned && (
+        <div>
+          {searches.some((f) => f?.expunged) ? t('plugin.tryNormalSearch') : t('plugin.tryUrl')}
+        </div>
+      )}
     </div>
   )
 }
@@ -135,44 +150,37 @@ export function PluginLogs({ logs, showEmpty }: { logs?: PluginLog[]; showEmpty?
       )
     : []
   if (!entries.length) return showEmpty ? <p>{t('plugin.noLogs')}</p> : null
-  const fold = entries.length > 2 || entries.some(isLookup)
-  const rows = entries.map(({ level, message, fields }, i) => (
-    <div className="plugin-log-line" key={i}>
-      <span className="badge" data-level={level}>
-        {level.toUpperCase()}
-      </span>
-      <span>
-        {message}
-        {logFields(fields).map(([key, value]) => (
-          <small key={key}>{` ${key}=${value}`}</small>
-        ))}
-      </span>
-    </div>
-  ))
-  if (!fold)
-    return (
-      <div className="plugin-logs">
-        <strong>{t('plugin.logs')}</strong>
-        {rows}
-      </div>
-    )
-  const error = entries.filter((l) => l.level === 'error').at(-1)
-  const code = error?.fields?.code
-  const explanation =
-    code === 'invalid_gallery_reference'
-      ? t('plugin.invalidUrl')
-      : code === 'rate_limited'
-        ? t('errors.rate_limited')
-        : code === 'request_denied' || code === 'bound_request_denied'
-          ? t('plugin.checkGrants')
-          : null
+  const steps = runSteps(t, entries)
+  const technical = entries.some((l) => isLookup(l) || logFields(l.fields).length)
   return (
     <div className="plugin-logs">
-      {error && <div>{isLookup(error) ? explanation : error.message}</div>}
-      <details>
-        <summary>{t('plugin.logDetails', { count: entries.length })}</summary>
-        {rows}
-      </details>
+      <strong>{t('plugin.logs')}</strong>
+      <ol aria-label={t('plugin.logs')}>
+        {steps.map(({ level, badge, text, detail }, i) => (
+          <li className="plugin-log-line" key={i}>
+            <span className="badge" data-level={level}>
+              {badge}
+            </span>
+            <span>
+              <span>{text}</span>
+              {detail && <small>{detail}</small>}
+            </span>
+          </li>
+        ))}
+      </ol>
+      {technical && (
+        <details>
+          <summary>{t('plugin.logDetails', { count: entries.length })}</summary>
+          {entries.map(({ level, message, fields }, i) => (
+            <code className="plugin-log-raw" key={i}>
+              {level} {message}
+              {logFields(fields).map(([key, value]) => (
+                <span key={key}>{` ${key}=${value}`}</span>
+              ))}
+            </code>
+          ))}
+        </details>
+      )}
     </div>
   )
 }
@@ -204,9 +212,10 @@ function PluginRequestError({ error }: { error: Error }) {
   const generic = failure?.status === 503 && (!failure.code || failure.code === 'unavailable')
   const code = generic && run?.error_code ? run.error_code : failure?.code
   const message =
-    generic && (!code || code === 'unavailable')
+    failureAdvice(t, run?.logs, code) ??
+    (generic && (!code || code === 'unavailable')
       ? t('plugin.serviceError')
-      : formatApiError({ code, status: failure?.status }, t)
+      : formatApiError({ code, status: failure?.status }, t))
   return (
     <>
       <div className="alert" role="alert">
@@ -615,15 +624,7 @@ function RunPluginDialog({
                 </label>
               )}
               {failed ? (
-                <div className="alert" role="alert">
-                  {t('jobs.status.failed')}
-                  {run.error_code && (
-                    <>
-                      {' '}
-                      · {formatApiError({ code: run.error_code }, t)} <code>{run.error_code}</code>
-                    </>
-                  )}
-                </div>
+                <RunFailure run={run} />
               ) : (
                 !unchanged &&
                 run?.apply_status === 'applied' && (

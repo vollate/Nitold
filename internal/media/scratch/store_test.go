@@ -24,6 +24,28 @@ func testStore(t *testing.T, quota int64) *Store {
 	}
 	return s
 }
+func TestVirtualMemberNameNeverBecomesPath(t *testing.T) {
+	s := testStore(t, 0)
+	const name = "Vol:1/12:30.png"
+	e, err := s.Get(t.Context(), [32]byte{1}, func(w *Writer) error {
+		if err := w.Add("skip", 0, nil); err != nil {
+			return err
+		}
+		return w.Add(name, 4, strings.NewReader("page"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if files := e.Files(); len(files) != 1 || files[0].Name != name || files[0].Index != 1 {
+		t.Fatal(files)
+	}
+	entries, err := os.ReadDir(e.dir)
+	if err != nil || len(entries) != 2 || entries[0].Name() != "1" || entries[1].Name() != "manifest" {
+		t.Fatal(entries, err)
+	}
+}
+
 func TestSingleflightAndPublication(t *testing.T) {
 	s := testStore(t, 0)
 	key := sha256.Sum256([]byte("book"))

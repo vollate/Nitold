@@ -75,6 +75,7 @@ async function fetchHTTP(url, options = {}) {
   return Object.freeze({
     ...r,
     body: undefined,
+    bodyBytes: data.byteLength,
     headers: Object.freeze(r.headers),
     ok: r.status >= 200 && r.status < 300,
     text: async () => dec.decode(data),
@@ -85,29 +86,23 @@ async function fetchHTTP(url, options = {}) {
 const entities = (s) =>
   s.replace(
     /&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi,
-    (_, k) =>
-      k[0] === "#"
-        ? String.fromCodePoint(
-          Math.min(
-            0x10ffff,
-            k[1] === "x" ? parseInt(k.slice(2), 16) : Number(k.slice(1)),
-          ),
-        )
-        : ({
-          amp: "&",
-          lt: "<",
-          gt: ">",
-          quot: '"',
-          apos: "'",
-          nbsp: "\u00a0",
-        }[k]),
+    (_, key) => {
+      const k = key.toLowerCase();
+      if (k[0] !== "#") {
+        return { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" }[k];
+      }
+      const cp = k[1] === "x" ? parseInt(k.slice(2), 16) : Number(k.slice(1));
+      return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)
+        ? String.fromCodePoint(cp) : "\ufffd";
+    },
   );
 function parseHTML(html) {
   const root = { children: [] };
   let cur = root;
   for (
     const [tok] of String(html).matchAll(
-      /<!--[\s\S]*?(?:-->|$)|<\/?[\w!:-]+(?:[^>"']|"[^"]*"|'[^']*')*>|[^<]+|</g,
+      // Resynchronize at the next tag after a truncated attribute or quote.
+      /<!--[\s\S]*?(?:-->|$)|<\/?[\w!:-]+(?=[\s/>])(?:[^<>"']|"(?:[^"<]|<(?![a-z!/]))*"|'(?:[^'<]|<(?![a-z!/]))*')*>|[^<]+|</gi,
     )
   ) {
     if (tok.startsWith("<!")) continue;
@@ -126,13 +121,20 @@ function parseHTML(html) {
     const tag = start[1].toLowerCase(), attrs = Object.create(null);
     for (
       const a of tok.slice(start[0].length, -1).matchAll(
-        /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g,
+        /([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g,
       )
     ) attrs[a[1].toLowerCase()] = entities(a[2] ?? a[3] ?? a[4] ?? "");
+    // A new anchor implicitly closes an unclosed one, including its children.
+    if (tag === "a") {
+      let n = cur;
+      while (n.parent && n.tag !== "a") n = n.parent;
+      if (n.parent) cur = n.parent;
+    }
     const node = { parent: cur, tag, attrs, children: [] };
     cur.children.push(node);
     if (
-      !tok.endsWith("/>") &&
+      // In <a href=/g/1/a/> the final slash belongs to the unquoted URL.
+      !(tok.endsWith("/>") && (tok.length === start[0].length + 2 || /[\s"']\/>$/.test(tok))) &&
       ![
         "area",
         "base",
@@ -170,6 +172,17 @@ function parseHTML(html) {
     }
     return true;
   }
+  // Malformed pages can nest thousands of unclosed elements. Walk in
+  // document order without recursion or spreading unbounded child arrays.
+  function* descendants(node, direct = false) {
+    const stack = [node.children.values()];
+    while (stack.length) {
+      const { value, done } = stack.at(-1).next();
+      if (done) { stack.pop(); continue; }
+      yield value;
+      if (!direct && value.children?.length) stack.push(value.children.values());
+    }
+  }
   function view(n) {
     function select(selector) {
       let current = [n], direct = false;
@@ -180,27 +193,24 @@ function parseHTML(html) {
         }
         const result = new Set();
         for (const p of current) {
-          const visit = (x) => {
-            for (const c of x.children) {
-              if (typeof c !== "string") {
-                if (matches(c, token)) result.add(c);
-                if (!direct) visit(c);
-              }
-            }
-          };
-          visit(p);
+          for (const c of descendants(p, direct)) {
+            if (typeof c !== "string" && matches(c, token)) result.add(c);
+          }
         }
         current = [...result];
         direct = false;
       }
       return current.map(view);
     }
-    const text = (x) =>
-      typeof x === "string" ? x : x.children.map(text).join("");
+    function text(separator = "") {
+      const parts = [];
+      for (const c of descendants(n)) if (typeof c === "string") parts.push(c);
+      return parts.join(separator);
+    }
     return Object.freeze({
       select,
       first: (s) => select(s)[0],
-      text: () => text(n),
+      text,
       attr: (name) => n.attrs?.[name.toLowerCase()] ?? null,
     });
   }

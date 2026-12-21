@@ -28,6 +28,7 @@ function response(body: unknown, type = 'text/html', url?: string, status = 200)
   return {
     ok: status >= 200 && status < 300,
     status,
+    bodyBytes: Buffer.byteLength(String(body)),
     url,
     headers: { 'content-type': type },
     text: async () => String(body),
@@ -594,6 +595,182 @@ test('NeoEHentai bounds all search stages and stops after a final metadata HTTP 
   assert.equal(g.calls[4].url, 'https://upld.e-hentai.org/image_lookup.php')
   assert.equal(g.calls[4].options.credentials, 'omit')
   assert.equal(g.calls[5].url, api)
+})
+
+test('harness decodes mixed-case entities, recovers after broken attributes and handles deep unclosed tags', () => {
+  const dom = parse(
+    `<div data-bad="broken><a title='a > b &AMP; c' class=glink data-x=&#X1F30D;>${'<i>'.repeat(12000)}&#X41;&AMP;&NbSp;&LT;&#0;&#xD800;&#X110000;`,
+  )
+  const link = dom.first('.glink')
+  assert.equal(link.attr('title'), 'a > b & c')
+  assert.equal(link.attr('data-x'), '🌍')
+  assert.equal(link.text(), 'A&\u00a0<���')
+  assert.equal(dom.select('i').length, 12000)
+  assert.equal(parse('<a href="/a">first<a href="/b">second').first('a').text(), 'first')
+})
+
+test('NeoEHentai recognizes empty pages and keyword warnings outside paragraph tags', async () => {
+  for (const [body, reason] of [
+    ['<div>No unfiltered results found.</div>', 'unfiltered_empty'],
+    [
+      '<aside>No unfiltered results in this page range. Try the next page.</aside>',
+      'unfiltered_empty',
+    ],
+    ['<span>Found <b>0</b> results.</span>', 'empty'],
+    ['<td>No matching galleries were found.</td>', 'empty'],
+    ['<div class="other searchwarn">Unsupported syntax</div>', 'search_warning'],
+    ['You provided too many keywords.', 'search_warning'],
+    ['The keyword &#X22;x&#X22; is short and may be ignored.', 'search_warning'],
+    ['You must enter at least one search term', 'search_warning'],
+  ]) {
+    const g = setup(
+      [response(`<title>Listing</title><script>bad()</script>${body}<footer>more</footer>`)],
+      { title: 'Example' },
+    )
+    assert.deepEqual(await neo({ config: { useExhentai: true } }), {})
+    const fields = g.logs.find(
+      (l) => l.fields.stage === 'title' && l.fields.event === 'miss',
+    )?.fields
+    assert.equal(fields?.reason, reason, body)
+    assert.equal(fields?.candidates, 0)
+    assert.equal(g.logs.at(-1)?.fields.event, 'no_match')
+  }
+})
+
+test('NeoEHentai relaxes a Pixiv query safely, then searches by hash and opt-in upload', async () => {
+  const title = '4054630 (Pixiv) emoji - vveltall2 (81143220)'
+  const g = setup(
+    [
+      response('<div class=searchwarn>You provided too many keywords</div>'),
+      response('<section>No unfiltered results found.</section>'),
+      response(row('/g/9/a/', 'Unrelated work')),
+      response('Found 0 results.'),
+      response(coverLink),
+      response(good),
+    ],
+    { title },
+  )
+  const patch = await neo({
+    config: {
+      useExhentai: true,
+      languageFilter: 'Chinese',
+      searchByCoverFirst: false,
+      useCoverSearch: true,
+      allowCoverUpload: true,
+    },
+    loginLinked: true,
+  })
+  assert.equal(patch.sourceUrl, 'https://exhentai.org/g/123/abc/')
+  const full = title.replace(' - ', ' ')
+  assert.deepEqual(
+    g.calls.slice(0, 3).map((c) => new URL(c.url).searchParams.get('f_search')),
+    [full + ' language:Chinese', full, 'pixiv emoji vveltall2'],
+  )
+  assert.match(g.calls[3].url, /f_shash=/)
+  assert.equal(g.calls[4].options.multipart[0].filename, 'cover.webp')
+  assert.ok(g.calls.slice(0, 5).every((c) => c.options.credentials === 'plugin-bound'))
+  assert.equal(g.calls[5].options.credentials, 'omit')
+  assert.doesNotMatch(
+    JSON.stringify(g.logs),
+    /4054630|vveltall2|81143220|Chinese|too many keywords|Unrelated|a9993e/,
+  )
+})
+
+test('NeoEHentai bounds verbose and long Unicode queries and matches against the original title', async () => {
+  for (const title of [
+    'one two three four five six seven eight nine ten eleven twelve',
+    '猫'.repeat(1800),
+  ]) {
+    const g = setup([response(row('/g/2/b/', title)), response(good)], { title })
+    const patch = await neo({ config: { languageFilter: 'Chinese' } })
+    assert.equal(patch.sourceUrl, 'https://e-hentai.org/g/2/b/')
+    assert.ok(g.calls[0].url.length < 8192)
+    assert.ok(new URL(g.calls[0].url).searchParams.get('f_search')!.split(' ').length <= 5)
+  }
+})
+
+test('NeoEHentai records bounded diagnostics and stops on blocks and structural failures', async () => {
+  for (const [body, reason, code, kind, status = 200, type = 'text/html'] of [
+    ['Your IP address has temporarily been banned', 'ban_notice', 'rate_limited', 'upstream_error'],
+    ['Your IP has been temporarily banned', 'ban_notice', 'rate_limited', 'upstream_error'],
+    ['Excessive pageloads', 'ban_notice', 'rate_limited', 'upstream_error'],
+    ['Opening pages too fast', 'ban_notice', 'rate_limited', 'upstream_error'],
+    ['Flood control', 'ban_notice', 'rate_limited', 'upstream_error'],
+    ['<title>Just a moment...</title>', 'cloudflare_challenge', 'upstream_error', 'upstream_error'],
+    [
+      '<script src="/cdn-cgi/challenge-platform/x"></script>',
+      'cloudflare_challenge',
+      'upstream_error',
+      'upstream_error',
+      403,
+    ],
+    [
+      '<div class=searchwarn>Cloudflare challenge</div>',
+      'cloudflare_challenge',
+      'upstream_error',
+      'upstream_error',
+    ],
+    ['<input type=password>', 'login_page', 'authentication_required', 'auth_failed'],
+    ['Your session has expired', 'login_page', 'authentication_required', 'auth_failed'],
+    ['Sad Panda', 'sad_panda', 'authentication_required', 'auth_failed'],
+    ['<title>Sign in</title>', 'login_page', 'authentication_required', 'auth_failed'],
+    ['Access denied', 'access_denied', 'access_denied', 'auth_failed'],
+    ['binary', 'sad_panda', 'authentication_required', 'auth_failed', 200, 'image/gif'],
+    ['<p>private text</p>', 'missing_search_form', 'invalid_search_results', 'parse_error'],
+    [
+      '<form><input name=f_search></form>',
+      'no_glink_rows',
+      'invalid_search_results',
+      'parse_error',
+    ],
+    [
+      row('https://evil.example/g/1/a/', 'private text'),
+      'links_wrong_host',
+      'invalid_search_results',
+      'parse_error',
+    ],
+    [
+      'private text',
+      'unexpected_content_type',
+      'invalid_search_response',
+      'parse_error',
+      200,
+      'text/private',
+    ],
+  ] as const) {
+    const g = setup([response(body, type + '; secret=private', undefined, status)], {
+      title: 'private query',
+    })
+    await assert.rejects(
+      neo({
+        config: {
+          useExhentai: true,
+          languageFilter: 'Chinese',
+          useCoverSearch: true,
+          searchByCoverFirst: false,
+        },
+      }),
+      { code: kind },
+    )
+    const f = g.logs.at(-1)!.fields
+    assert.equal(f.code, code, body)
+    assert.equal(f.reason, reason, body)
+    assert.equal(f.httpStatus, status)
+    assert.equal(f.host, 'exhentai.org')
+    assert.equal(f.bodyBytes, Buffer.byteLength(body))
+    assert.equal(g.calls.length, 1)
+    assert.equal(g.covers(), 0)
+    assert.doesNotMatch(JSON.stringify(g.logs), /private|evil.example|secret/)
+  }
+  const g = setup([response(noHits)], { title: 'Sample' })
+  Object.assign((globalThis as any).nitold.html, {
+    parse() {
+      throw new Error('private exception')
+    },
+  })
+  await assert.rejects(neo({ config: {} }), /invalid_search_results/)
+  assert.equal(g.logs.at(-1)?.fields.reason, 'parse_exception')
+  assert.doesNotMatch(JSON.stringify(g.logs), /private/)
 })
 
 test('NeoEHentai errors on auth, HTTP, transport and search parsing failures without retrying', async () => {

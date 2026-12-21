@@ -59,6 +59,12 @@ func imageName(s string) bool {
 	return imageMIME(s) != ""
 }
 
+// ZIP names may have spaces or dots after the extension. Ignore them for
+// type detection only, never for key identity or filesystem discovery.
+func memberMIME(key string) string {
+	return imageMIME(strings.TrimRight(key, " ."))
+}
+
 func imageMIME(s string) string {
 	switch strings.ToLower(path.Ext(s)) {
 	case ".jpg", ".jpeg", ".jfif", ".jpe":

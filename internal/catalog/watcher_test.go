@@ -2,11 +2,12 @@ package catalog
 
 import (
 	"context"
-	"github.com/google/uuid"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func TestWatchFilesystem(t *testing.T) {
@@ -19,6 +20,7 @@ func TestWatchFilesystem(t *testing.T) {
 		}
 	}
 	must(os.Mkdir(dir, 0700))
+	must(os.WriteFile(filepath.Join(dir, "before.cbz"), nil, 0600))
 	id := uuid.New()
 	syncs := make(chan struct{}, 4)
 	events := make(chan string, 32)
@@ -69,8 +71,23 @@ func TestWatchFilesystem(t *testing.T) {
 		}
 	}
 	write := func(key string) { t.Helper(); must(os.WriteFile(filepath.Join(dir, key), []byte("content"), 0600)) }
+	expect("+before.cbz")
 	write("file.zip.part")
-	must(os.Remove(filepath.Join(dir, "file.zip.part")))
+	must(os.Rename(filepath.Join(dir, "file.zip.part"), filepath.Join(dir, "book.cbz")))
+	expect("+book.cbz")
+	outside := filepath.Join(base, "outside")
+	must(os.WriteFile(outside, nil, 0600))
+	must(os.Rename(outside, filepath.Join(dir, "moved.zip")))
+	expect("+moved.zip")
+	must(os.MkdirAll(filepath.Join(outside, "pictures"), 0700))
+	must(os.WriteFile(filepath.Join(outside, "pictures", "01.jpg"), nil, 0600))
+	must(os.WriteFile(filepath.Join(outside, "album.zip"), nil, 0600))
+	must(os.Rename(outside, filepath.Join(dir, "tree")))
+	expect("+tree/album.zip")
+	expect("+tree/pictures")
+	expect("+tree")
+	write("tree/pictures/02.jpg")
+	expect("+tree/pictures")
 	write("file.zip")
 	time.Sleep(20 * time.Millisecond)
 	write("file.zip")

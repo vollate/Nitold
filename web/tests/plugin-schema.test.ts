@@ -127,13 +127,13 @@ test('blank cookie drafts skip rotation; partial replacements are rejected', () 
   )
 })
 
-test('prefer enabled scoped login, then enabled global, then first compatible', () => {
+test('prefer enabled scoped login, then enabled global, never link a disabled provider', () => {
   const first = { id: 'first', enabled: false, library_id: null },
     global = { ...first, id: 'global', enabled: true },
     scoped = { ...global, id: 'local', library_id: 'lib' }
   assert.equal(preferredLogin([first, global, scoped], 'lib'), 'local')
   assert.equal(preferredLogin([first, global], 'lib'), 'global')
-  assert.equal(preferredLogin([first], 'lib'), 'first')
+  assert.equal(preferredLogin([first], 'lib'), '')
   assert.equal(preferredLogin([], 'lib'), '')
 })
 

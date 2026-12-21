@@ -136,6 +136,72 @@ func TestScanProgressAndFastSkip(t *testing.T) {
 		}
 	}
 }
+func TestCommittedImportsSurviveCancellation(t *testing.T) {
+	sc, _, lib, dir := newScanFixture(t)
+	var seen []uuid.UUID
+	sc.OnArchivesCreated = func(ctx context.Context, got uuid.UUID, ids []uuid.UUID) {
+		if _, bounded := ctx.Deadline(); ctx.Err() != nil || !bounded || got != lib {
+			t.Errorf("invalid delivery context: %v, bounded=%v, lib=%s", ctx.Err(), bounded, got)
+		}
+		seen = append(seen, ids...)
+	}
+	for _, key := range []string{"a.zip", "b.zip"} {
+		if err := os.WriteFile(filepath.Join(dir, key), []byte(key), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, err := sc.ScanLibraryWithProgress(ctx, lib, func(int, int, string) { cancel() })
+	if !errors.Is(err, context.Canceled) || r.Created != 1 || len(seen) != 1 {
+		t.Fatal(r, err, seen)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	sc.AfterPublish = stop
+	if err := sc.IngestPath(ctx, lib, "b.zip"); err != nil || len(seen) != 2 || seen[0] == seen[1] {
+		t.Fatal(err, seen)
+	}
+	r, err = sc.ScanLibrary(t.Context(), lib)
+	if err != nil || r.Skipped != 2 || len(seen) != 2 {
+		t.Fatal(r, err, seen)
+	}
+}
+
+func TestScanDeliversFullChunksBeforeFinish(t *testing.T) {
+	sc, _, lib, dir := newScanFixture(t)
+	for i := range 201 {
+		key := fmt.Sprintf("%03d.zip", i)
+		if err := os.WriteFile(filepath.Join(dir, key), []byte(key), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := make(map[uuid.UUID]bool)
+	complete := false
+	sc.OnArchivesCreated = func(ctx context.Context, _ uuid.UUID, ids []uuid.UUID) {
+		if ctx.Err() != nil || !complete && len(ids) != 200 || complete && len(ids) != 1 {
+			t.Errorf("unexpected delivery at complete=%v: %d, %v", complete, len(ids), ctx.Err())
+		}
+		for _, id := range ids {
+			if id == uuid.Nil || seen[id] {
+				t.Errorf("invalid or duplicate ID %s", id)
+			}
+			seen[id] = true
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, err := sc.ScanLibraryProgress(ctx, lib, func(p catalog.ScanProgress) {
+		if p.Done == 201 {
+			complete = true
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) || r.Created != 201 || len(seen) != 201 {
+		t.Fatal(r, err, len(seen))
+	}
+}
+
 func TestScanWorkersAndCancellation(t *testing.T) {
 	sc, f, lib, dir := newScanFixture(t)
 	for i := range 10 {

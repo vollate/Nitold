@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -139,6 +140,98 @@ func TestNeoEHentaiRejectedLogin(t *testing.T) {
 	}
 }
 
+func TestNeoEHentaiExpiredLogin(t *testing.T) {
+	pkg, err := builtin.Read("neo-ehentai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const seed = "ipb_member_id=mock; ipb_pass_hash=mock; star=preference"
+	if missingEHLogin(seed, seed) || !missingEHLogin(seed, "star=preference; ipb_member_id=mock") || !missingEHLogin(seed, "") {
+		t.Fatal("lost account cookies must not silently authenticate with preference cookies")
+	}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "https://forums.e-hentai.org/index.php?act=Login", http.StatusFound)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "ipb_pass_hash", MaxAge: -1, Path: "/"})
+		fmt.Fprint(w, `<p>No results</p>`)
+	}))
+	defer ts.Close()
+	u, _ := url.Parse(ts.URL)
+	m := pkg.Parsed
+	m.Capabilities.HTTP = &HTTPGrant{Domains: []string{u.Hostname()}, Methods: []string{"GET"}}
+	m.SecretBindings[0].Origin = ts.URL
+	for _, path := range []string{"/redirect", "/expired"} {
+		b := HTTPBroker{
+			Manifest: m, Grants: m.Capabilities, allowLoopbackHTTP: true, proxyFunc: http.ProxyURL(nil),
+			tlsConfig: ts.Client().Transport.(*http.Transport).TLSClientConfig,
+			Secret:    func(context.Context, SecretBinding, string, string) ([]byte, error) { return []byte(seed), nil },
+		}
+		if _, err := b.Fetch(t.Context(), ts.URL+path, FetchOptions{Credentials: "plugin-bound"}); !errors.Is(err, errCredential) || b.requests.Load() != 1 {
+			t.Fatal(path, err)
+		}
+	}
+}
+
+func TestNeoEHentaiSearchFallback(t *testing.T) {
+	if _, err := exec.LookPath("deno"); err != nil {
+		t.Skip("requires Deno")
+	}
+	pkg, err := builtin.Read("neo-ehentai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := Invocation{Source: pkg.Source, TimeoutMs: 5000, Context: map[string]any{
+		"config": map[string]any{"useExhentai": true, "languageFilter": "Chinese", "useCoverSearch": true, "searchByCoverFirst": false, "allowCoverUpload": true}, "loginLinked": true,
+	}}
+	var b invocationBroker
+	const warning = `<div class=searchwarn data-test="&#X26;">You provided too many keywords: private-query</div>`
+	var calls int
+	patch, err := NewRunner("deno", "").Run(t.Context(), in, func(ctx context.Context, method string, raw Document) (any, error) {
+		switch method {
+		case "archive.getMeta":
+			return archiveMeta{Title: "4054630 (Pixiv) emoji - vveltall2 (81143220)"}, nil
+		case "archive.readCoverSha1":
+			return strings.Repeat("f", 40), nil
+		case "archive.readCoverThumb":
+			return map[string]any{"bytes": []byte("sample"), "mime": "image/jpeg"}, nil
+		case "http.fetch":
+			var req struct {
+				URL     string
+				Options FetchOptions
+			}
+			if json.Unmarshal(raw, &req) != nil || req.Options.Credentials != "plugin-bound" {
+				return nil, errDenied
+			}
+			u, e := url.Parse(req.URL)
+			if e != nil || u.Hostname() != "exhentai.org" || strings.Contains(u.Query().Get("f_search"), " - ") {
+				return nil, errDenied
+			}
+			calls++
+			body := "<section>No unfiltered results in this page range.</section>"
+			switch calls {
+			case 1:
+				body = warning
+			case 4:
+				if !u.Query().Has("f_shash") {
+					return nil, errDenied
+				}
+			case 5:
+				if len(req.Options.Multipart) == 0 {
+					return nil, errDenied
+				}
+			}
+			return HttpResult{Status: 200, URL: req.URL, Headers: map[string]string{"content-type": "text/html; other=private-header"}, Body: []byte(body)}, nil
+		}
+		return b.handle(ctx, method, raw)
+	})
+	logs, _ := json.Marshal(b.safeLogs())
+	if err != nil || calls != 5 || string(patch) != "{}" || !strings.Contains(string(logs), `"reason":"search_warning"`) || !strings.Contains(string(logs), fmt.Sprintf(`"bodyBytes":%d`, len(warning))) || !strings.Contains(string(logs), `"event":"no_match"`) || strings.Contains(string(logs), "private-") || strings.Contains(string(logs), "vveltall2") {
+		t.Fatalf("unexpected outcome: %s %v (%d requests) %s", patch, err, calls, logs)
+	}
+}
+
 func TestNeoEHentaiHTTPEncoding(t *testing.T) {
 	if _, err := exec.LookPath("deno"); err != nil {
 		t.Skip("requires Deno")
@@ -163,13 +256,27 @@ func TestNeoEHentaiHTTPEncoding(t *testing.T) {
 			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 				if r.Method == "GET" {
+					if r.Header.Get("Accept-Encoding") != "gzip" || !strings.Contains(r.Header.Get("Accept"), "text/html") || !strings.Contains(r.UserAgent(), "Nitold") {
+						t.Error("missing negotiation headers")
+					}
+					if r.URL.Path == "/results" {
+						if r.Header.Get("Cookie") != "session=renewed" {
+							t.Error("redirect lost refreshed cookie")
+						}
+						w.Header().Set("Content-Encoding", "gzip")
+						gz := gzip.NewWriter(w)
+						fmt.Fprint(gz, `<a href="/g/1/a/"><div class="glink">Other &#X26; &AMP;</div></a><a href="/g/2/b/"><div class="glink">桜声</div></a>`)
+						gz.Close()
+						return
+					}
 					if r.URL.RawQuery != "advsearch=1&f_sfu=on&f_sft=on&f_sfl=on&f_search=%E6%A1%9C%E5%A3%B0+language%3Achinese" {
 						t.Error("bad search query")
 					}
 					if r.Header.Get("Cookie") != "session=fixture" {
 						t.Error("linked E-Hentai search was anonymous")
 					}
-					fmt.Fprint(w, `<a href="/g/1/a/"><div class="glink">Other</div></a><a href="/g/2/b/"><div class="glink">桜声</div></a>`)
+					http.SetCookie(w, &http.Cookie{Name: "session", Value: "renewed", Path: "/"})
+					http.Redirect(w, r, "/results", http.StatusFound)
 					return
 				}
 				if r.URL.Path != "/api.php" || r.Header.Get("Cookie") != "" {

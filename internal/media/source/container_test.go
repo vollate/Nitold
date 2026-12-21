@@ -232,6 +232,9 @@ func TestSourceRejectsInRootSymlinks(t *testing.T) {
 }
 
 func TestLargeFolderPageIsStreamOnly(t *testing.T) {
+	if media.MaxSourcePageBytes != 256<<20 || media.MaxPageBytes != 64<<20 {
+		t.Fatal("unexpected stream or render limit")
+	}
 	dir, root := setup(t)
 	ctx := t.Context()
 	o := source.Opener{}
@@ -239,16 +242,18 @@ func TestLargeFolderPageIsStreamOnly(t *testing.T) {
 	name := "1 (3).png"
 	path := filepath.Join(dir, name)
 	must(t, os.WriteFile(path, p, 0600))
-	must(t, os.Truncate(path, media.MaxSourcePageBytes))
-	res, err := o.FastScan(ctx, root, ".", media.FormatFolder)
-	must(t, err)
-	if len(res.Pages) != 1 || res.Pages[0].SourceBytes != media.MaxSourcePageBytes {
-		t.Fatal(res.Pages)
+	for _, size := range []int64{156_919_198, media.MaxSourcePageBytes} {
+		must(t, os.Truncate(path, size))
+		res, err := o.FastScan(ctx, root, ".", media.FormatFolder)
+		must(t, err)
+		if len(res.Pages) != 1 || res.Pages[0].SourceBytes != size {
+			t.Fatal(res.Pages)
+		}
 	}
 	s, err := o.Open(root, ".", media.FormatFolder)
 	must(t, err)
 	defer s.Close()
-	m := source.Member{Key: name, MIME: "image/png", Size: res.Pages[0].SourceBytes}
+	m := source.Member{Key: name, MIME: "image/png", Size: media.MaxSourcePageBytes}
 	r, _, n, err := m.Open(ctx, s, true)
 	must(t, err)
 	got, err := io.Copy(io.Discard, r)

@@ -187,7 +187,7 @@ func (o Opener) FastScan(ctx context.Context, root *os.Root, rel string, format 
 func (p *pages) headerPages() []media.PageInfo {
 	ps := make([]media.PageInfo, 0, len(p.sorted))
 	for i, m := range p.sorted {
-		ps = append(ps, media.PageInfo{PageNo: i + 1, MemberIndex: m.index, MemberKey: m.key, SourceBytes: m.size, MediaType: imageMIME(m.key)})
+		ps = append(ps, media.PageInfo{PageNo: i + 1, MemberIndex: m.index, MemberKey: m.key, SourceBytes: m.size, MediaType: memberMIME(m.key)})
 	}
 	return ps
 }

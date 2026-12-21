@@ -63,7 +63,14 @@ func (s *Store) Enqueue(ctx context.Context, in EnqueueInput) (Job, bool, error)
 	}
 }
 
+const ImportHTTPDelayMS = 8000
+
 // Claim returns (nil, nil) when no runnable job is available.
+// Serialize plugins for the same import, and automatic HTTP batches for
+// the same plugin (including different libraries and watch events). Checking
+// earlier queued rows as well as running ones prevents a second SKIP LOCKED
+// worker from overtaking the head before its claim commits. Keep cooldowns
+// between jobs in the queue, without occupying a worker or a connection.
 func (s *Store) Claim(ctx context.Context, workerID uuid.UUID, lease time.Duration) (*Job, error) {
 	if workerID == uuid.Nil || lease.Microseconds() < 1 {
 		return nil, errors.New("invalid worker or lease")
@@ -72,9 +79,19 @@ func (s *Store) Claim(ctx context.Context, workerID uuid.UUID, lease time.Durati
         status='running',attempt=attempt+1,lease_owner=$1,
         lease_until=now()+$2::bigint*interval '1 microsecond',lease_token=lease_token+1,
         progress=0,result=CASE WHEN kind='plugin.batch' THEN result END,error_code=NULL,updated_at=now()
-        WHERE id=(SELECT id FROM qi.jobs WHERE status='queued' AND run_after<=now()
-                  ORDER BY priority DESC,run_after,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-        RETURNING `+cols, workerID, lease.Microseconds()))
+        WHERE id=(SELECT q.id FROM qi.jobs q WHERE q.status='queued' AND q.run_after<=now()
+                  AND (NOT (q.payload ? 'import_group') OR NOT EXISTS (
+                    SELECT FROM qi.jobs b WHERE b.kind='plugin.batch' AND b.payload ? 'import_group'
+                      AND b.payload->>'import_group'=q.payload->>'import_group'
+                      AND b.status IN ('queued','running')
+                      AND (b.status='running' OR (b.created_at,b.id)<(q.created_at,q.id))))
+                  AND (NOT (q.payload ? 'auto_http_plugin') OR NOT EXISTS (
+                    SELECT FROM qi.jobs b WHERE b.kind='plugin.batch' AND b.payload ? 'auto_http_plugin'
+                      AND b.payload->>'auto_http_plugin'=q.payload->>'auto_http_plugin'
+                      AND coalesce(b.finished_at,'infinity') > now()-$3::int*interval '1 millisecond'
+                      AND (b.status<>'queued' OR (b.created_at,b.id)<(q.created_at,q.id))))
+                  ORDER BY q.priority DESC,q.run_after,q.id LIMIT 1 FOR UPDATE SKIP LOCKED)
+        RETURNING `+cols, workerID, lease.Microseconds(), ImportHTTPDelayMS))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

@@ -30,7 +30,7 @@ const (
 	TileMaxHeight           = 8192
 	TileMaxPixels           = 24_000_000
 	MaxArchiveExpandedBytes = 20 << 30
-	MaxSourcePageBytes      = 128 << 20 // Streamed originals, including scratch members.
+	MaxSourcePageBytes      = 256 << 20 // Streamed originals, including scratch members.
 	MaxPageBytes            = 64 << 20  // Buffered render inputs, outputs and worker IPC.
 	MaxArchivePages         = 20000
 	MaxArchiveEntries       = 100000

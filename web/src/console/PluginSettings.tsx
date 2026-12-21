@@ -47,7 +47,10 @@ export function PluginSettings({
     client = useQueryClient(),
     formId = useId()
   const declared = manifest.capabilities,
-    properties = schemaProperties(manifest.secretsSchema)
+    properties = schemaProperties(manifest.secretsSchema),
+    defaults = allDeclaredGrants(declared),
+    customGrants =
+      config && JSON.stringify(allDeclaredGrants(config.grants)) !== JSON.stringify(defaults)
   const [library, setLibrary] = useState(
       config ? (config.library_id ?? '') : (scopes[0]?.id ?? ''),
     ),
@@ -56,6 +59,8 @@ export function PluginSettings({
     ),
     [raw, setRaw] = useState(false),
     [busy, setBusy] = useState(false),
+    [enabled, setEnabled] = useState(config?.enabled ?? !!builtinName),
+    [autoRun, setAutoRun] = useState(config?.hook_events?.includes('archive.imported') ?? false),
     [chosenLogin, chooseLogin] = useState<string | undefined>(
       config ? (config.login_config_id ?? '') : undefined,
     )
@@ -97,12 +102,15 @@ export function PluginSettings({
       const form = e.currentTarget,
         secrets = takeSecrets(form, properties)
       const data = new FormData(form)
+      const hooks: PluginConfig['hook_events'] =
+        config?.hook_events?.filter((event) => event !== 'archive.imported') ?? []
+      if (autoRun) hooks.push('archive.imported')
       const fields = {
         name: String(data.get('name') ?? '').trim(),
         config: objectJSON(text),
-        grants: allDeclaredGrants(declared),
-        hook_events: data.has('autoRun') ? ['archive.imported' as const] : [],
-        enabled: data.has('enabled'),
+        grants: customGrants && !data.has('resetGrants') ? config.grants : defaults,
+        hook_events: hooks,
+        enabled,
         ...(!manifest.types.includes('login') && { login_config_id: linked?.id ?? null }),
       }
       if (!fields.name) throw 'common.requiredField'
@@ -165,10 +173,15 @@ export function PluginSettings({
         ))}
         {!raw && <SchemaEditor schema={manifest.configSchema} text={text} change={setText} />}
         {linked ? (
-          <small>{t('plugin.linkedLogin', { name: linked.name })}</small>
+          <small>
+            {t('plugin.linkedLogin', { name: linked.name })}
+            {!linked.enabled && (
+              <span className="diff-remove"> · {t('errors.login_unavailable')}</span>
+            )}
+          </small>
         ) : (
           manifest.loginFrom &&
-          !compatible.length && (
+          !compatible.some((c) => c.enabled) && (
             <small>
               {t('plugin.loginMissing', {
                 name: providers[0]?.manifest.name ?? manifest.loginFrom,
@@ -176,12 +189,20 @@ export function PluginSettings({
             </small>
           )
         )}
+        {customGrants && (
+          <label className="check">
+            <input type="checkbox" name="resetGrants" />
+            {t('plugin.resetGrants')}
+          </label>
+        )}
+        {autoRun && !enabled && <small>{t('plugin.autoPaused')}</small>}
         <div className="actions plugin-primary-actions">
           <label className="check">
             <input
               name="enabled"
               type="checkbox"
-              defaultChecked={config?.enabled ?? !!builtinName}
+              checked={enabled}
+              onChange={(e) => setEnabled(e.target.checked)}
             />
             {t('categories.enabled')}
           </label>
@@ -190,7 +211,11 @@ export function PluginSettings({
               <input
                 type="checkbox"
                 name="autoRun"
-                defaultChecked={config?.hook_events?.includes('archive.imported') ?? false}
+                checked={autoRun}
+                onChange={(e) => {
+                  setAutoRun(e.target.checked)
+                  if (e.target.checked) setEnabled(true)
+                }}
               />
               {t('plugin.autoRun')}
             </label>
@@ -225,8 +250,9 @@ export function PluginSettings({
               <select value={linked?.id ?? ''} onChange={(e) => chooseLogin(e.target.value)}>
                 <option value="">{t('plugin.ownSecrets')}</option>
                 {compatible.map((c) => (
-                  <option key={c.id} value={c.id}>
+                  <option key={c.id} value={c.id} disabled={!c.enabled}>
                     {c.name}
+                    {!c.enabled && ` · ${t('people.status.disabled')}`}
                   </option>
                 ))}
               </select>

@@ -23,6 +23,26 @@ func ValidBatchIDs(ids []uuid.UUID) bool {
 	return true
 }
 
+// LockManagedSubset is for server-generated import events only. Unlike a user
+// request, a hidden or concurrently removed item must not veto its siblings.
+// Recheck only the locked rows after any wait, preserving discovery order.
+func LockManagedSubset(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, lib uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	f := authz.BuildArchiveSQL(*p, []uuid.UUID{lib}, true, 3)
+	query := `SELECT a.id FROM unnest($1::uuid[]) WITH ORDINALITY x(id,n) JOIN qi.archives a ON a.id=x.id WHERE a.id=ANY($2::uuid[]) AND ` + f.SQL
+	collect := func(suffix string, candidates []uuid.UUID) ([]uuid.UUID, error) {
+		rows, err := tx.Query(ctx, query+suffix, append([]any{ids, candidates}, f.Args...)...)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	}
+	locked, err := collect(` ORDER BY a.id FOR SHARE OF a`, ids)
+	if err != nil || len(locked) == 0 {
+		return nil, err
+	}
+	return collect(` ORDER BY x.n`, locked)
+}
+
 // LockBatch checks every requested archive, taking locks in UUID order. As in
 // LockVisible, repeat the visibility check after any lock wait (new snapshot).
 // Return library IDs only after all requested archives pass both checks.

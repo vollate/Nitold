@@ -17,7 +17,7 @@ import (
 // This policy is only for virtual ZIP members, never filesystem discovery.
 // Do not path.Clean: rejecting a parent segment is different from resolving it.
 func zipPath(s string) string {
-	if len(s) > 4096 || !utf8.ValidString(s) || strings.ContainsAny(s, ":\x00") {
+	if len(s) > 4096 || !utf8.ValidString(s) || strings.IndexByte(s, 0) >= 0 {
 		return ""
 	}
 	s = strings.ReplaceAll(s, `\`, "/")
@@ -47,6 +47,7 @@ func zipPath(s string) string {
 		}
 		out = append(out, part)
 	}
+	// Check drive prefixes only after removing leading ./ components.
 	key := strings.Join(out, "/")
 	if !scratch.ValidMemberName(key) {
 		return ""

@@ -3172,9 +3172,23 @@ fieldset.stack {
   font-size: 0.875rem;
   overflow-wrap: anywhere;
 }
+.plugin-logs ol {
+  margin: 0.35rem 0;
+  padding: 0;
+  line-height: 1.5;
+}
 .plugin-logs summary {
-  color: var(--foreground);
+  color: var(--muted-foreground);
   padding-block: 0.25rem;
+  cursor: pointer;
+}
+.plugin-log-raw {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0.35rem;
+  background: var(--muted);
+  font-size: 0.78rem;
 }
 .plugin-log-line {
   display: flex;
@@ -3189,7 +3203,7 @@ fieldset.stack {
   min-width: 0;
 }
 .plugin-log-line small {
-  display: inline;
+  display: block;
   font-size: 0.8125rem;
 }
 .plugin-logs .badge {

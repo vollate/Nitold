@@ -33,7 +33,8 @@ func loadCookies(b []byte) (*cookieState, error) {
 			return nil, ErrInvalid
 		}
 	} else {
-		j.Seed = string(b)
+		// Browsers and manual imports sometimes include a trailing separator.
+		j.Seed = strings.TrimRight(string(b), "; \t")
 		if j.Seed != "" {
 			if _, e := http.ParseCookie(j.Seed); e != nil {
 				return nil, ErrInvalid
@@ -96,10 +97,17 @@ func (j *cookieState) update(u *url.URL, cookies []*http.Cookie) error {
 		if c.MaxAge > 0 {
 			expires = now.Add(time.Duration(min(c.MaxAge, 400*24*3600)) * time.Second)
 		}
+		// Repeated Set-Cookie on a redirect must not force a vault CAS
+		// (or invalidate a concurrent run) if the stored state didn't change.
+		matches := func(old storedCookie) bool { return old.Name == c.Name && old.Path == p }
+		keep := c.MaxAge >= 0 && (expires.IsZero() || expires.After(now))
+		if i := slices.IndexFunc(a, matches); i < 0 && !keep || i >= 0 && keep && a[i].Value == c.Value && a[i].Expires.Equal(expires) {
+			continue
+		}
 		a = slices.DeleteFunc(a, func(old storedCookie) bool {
-			return old.Name == c.Name && old.Path == p || !old.Expires.IsZero() && !old.Expires.After(now)
+			return matches(old) || !old.Expires.IsZero() && !old.Expires.After(now)
 		})
-		if c.MaxAge >= 0 && (expires.IsZero() || expires.After(now)) {
+		if keep {
 			a = append(a, storedCookie{c.Name, c.Value, p, expires})
 		}
 		j.dirty = true

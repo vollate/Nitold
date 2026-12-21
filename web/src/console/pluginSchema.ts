@@ -101,8 +101,7 @@ export function preferredLogin(configs: PluginConfigBase[], scope: string) {
   return (
     (
       configs.find((c) => c.enabled && (c.library_id ?? '') === scope) ??
-      configs.find((c) => c.enabled) ??
-      configs[0]
+      configs.find((c) => c.enabled)
     )?.id ?? ''
   )
 }

@@ -36,6 +36,14 @@ func TestZIPPageIdentity(t *testing.T) {
 		extra    []byte
 	}{
 		{`././....\./chapter//.01.JPE`, "..../chapter/.01.JPE", nil},
+		{`./Re:Welcome Sashachan\001.jpg`, "Re:Welcome Sashachan/001.jpg", nil},
+		{"Vol:1/12:30.jpg", "Vol:1/12:30.jpg", nil},
+		{"Re:Zero.jpg", "Re:Zero.jpg", nil},
+		{"Vol:1/01.JPG. ", "Vol:1/01.JPG. ", nil},
+		{"題名： 〜！？ ./第１話.../ 01 .jpg", "題名： 〜！？ ./第１話.../ 01 .jpg", nil},
+		{"Re:" + sjis, "Re:%95%5C/1.JPE", nil},
+		{gbk, "Re:中/2.jfif", unicodeExtra(gbk, "Re:中/2.jfif")},
+		{".../.01.jpg", ".../.01.jpg", nil},
 		{sjis, "%95%5C/1.JPE", nil}, {gbk, "%D6%D0/2.jfif", nil},
 		{sjis, "表/1.JPE", unicodeExtra(sjis, "表/1.JPE")}, {gbk, "中/2.jfif", unicodeExtra(gbk, "中/2.jfif")},
 		{"\xff.jpg", "%FF.jpg", nil}, {`dir\` + "\xff\\" + `p.jpg`, "dir/%FF%5Cp.jpg", nil},
@@ -97,6 +105,8 @@ func TestZIPRejectedKeys(t *testing.T) {
 		want  string
 	}{
 		{[]string{"/page.jpg", `\\host\page.jpg`, `C:\page.jpg`, `./C:page.jpg`, `dir\..\page.jpg`, "../page.jpg", "x\x00.jpg", "._x.jpg", ".DS_Store/1.jpg", "__MACOSX/x.jpg", ".git/1.jpg", ".//win.jpg"}, "invalid/hidden path=12"},
+		{[]string{`C:/page.jpg`, `C:page.jpg`, `././z:page.jpg`, `.\b:\page.jpg`, `\host\page.jpg`, `//host/page.jpg`, `x:/foo/01.jpg`}, "invalid/hidden path=7"},
+		{[]string{"CON.jpg", "PRN/01.jpg", "sub/aux .jpg", "nul:stream.jpg", "com1.jpg", "LPT².jpg", "conin$.jpg", "sub/CONOUT$.jpg"}, "invalid/hidden path=8"},
 		{[]string{"./a\\1.jpg", "a//1.jpg"}, "duplicate page"},
 		{[]string{"\xff.jpg", "%FF.jpg"}, "duplicate page"},
 		{[]string{"dir\xff\\..\\x.jpg"}, "invalid/hidden path=1"},
@@ -109,7 +119,7 @@ func TestZIPRejectedKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, tc := range []struct{ raw, alias string }{{"../bad.jpg", "valid.jpg"}, {"valid.jpg", "../bad.jpg"}} {
+	for _, tc := range []struct{ raw, alias string }{{"../bad.jpg", "valid.jpg"}, {"valid.jpg", "../bad.jpg"}, {"./C:bad.jpg", "Re:Zero.jpg"}, {"Re:Zero.jpg", "C:bad.jpg"}} {
 		dir, r := setup(t)
 		var b bytes.Buffer
 		z := zip.NewWriter(&b)
@@ -120,6 +130,27 @@ func TestZIPRejectedKeys(t *testing.T) {
 		_, err = (source.Opener{}).FastScan(t.Context(), r, "book.zip", media.FormatZIP)
 		if err == nil || !strings.Contains(err.Error(), "invalid/hidden path=1") {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestZIPInvalidPathDiagnostic(t *testing.T) {
+	dir, root := setup(t)
+	name := "private/prefix/.hidden/01\n\x00\xff" + strings.Repeat("長", 200) + "secret.jpg"
+	must(t, os.WriteFile(filepath.Join(dir, "book.zip"), zipFixture(t, "empty/", name, "../other.jpg", "note.txt"), 0400))
+	_, err := (source.Opener{}).FastScan(t.Context(), root, "book.zip", media.FormatZIP)
+	if err == nil {
+		t.Fatal("accepted invalid paths")
+	}
+	msg := err.Error()
+	for _, want := range []string{"invalid/hidden path=2", "non-regular example:", `unsupported file "note.txt"`, `invalid/hidden path example: "…/.hidden/01\n\x00\xff`} {
+		if !strings.Contains(msg, want) {
+			t.Fatal(msg)
+		}
+	}
+	for _, hidden := range []string{"private", "secret", "other.jpg", "\n", "\x00", strings.Repeat("長", 97)} {
+		if strings.Contains(msg, hidden) {
+			t.Fatal(msg)
 		}
 	}
 }

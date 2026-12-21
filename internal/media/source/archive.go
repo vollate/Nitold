@@ -131,9 +131,9 @@ func (o Opener) openArchive(ctx context.Context, src fileSource) (_ media.MediaS
 	if format == media.FormatPDF {
 		return openPDF(ctx, a, o.PopplerBinDir)
 	}
-	// Old scratch entries used only the byte digest, even if a suffix had
-	// selected a different decoder. Keep source identity and extraction recipe separate.
-	extractionKey := sha256.Sum256(append([]byte("extract/v3/"+string(format)+":"), a.key[:]...))
+	// Version the extraction recipe separately from the source digest. Older
+	// manifests omitted pages with title colons and may include device names.
+	extractionKey := sha256.Sum256(append([]byte("extract/v4/"+string(format)+":"), a.key[:]...))
 	a.entry, err = a.store.Get(ctx, extractionKey, func(w *scratch.Writer) error {
 		var err error
 		switch format {

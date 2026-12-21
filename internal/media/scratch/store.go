@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -234,9 +235,26 @@ func (w *Writer) Add(name string, size int64, r io.Reader) (err error) {
 	w.files = append(w.files, m)
 	return nil
 }
-// ValidMemberName is shared by fast indexing and scratch extraction.
+
+// Apply the same Windows restrictions on every host, including device names
+// with extensions, stream suffixes or spaces after the device name.
+var windowsDevice = regexp.MustCompile(`(?i)^(con|prn|aux|nul|conin\$|conout\$|clock\$|com[1-9¹²³]|lpt[1-9¹²³]) *([.:]|$)`)
+
+// ValidMemberName validates virtual keys only. filepath.IsLocal would reject
+// even title colons on Windows. Never use the key as an extraction path.
 func ValidMemberName(name string) bool {
-	return name != "." && len(name) <= 4096 && fs.ValidPath(name) && filepath.IsLocal(name) && !strings.ContainsAny(name, "\\:\x00")
+	if name == "." || len(name) > 4096 || !fs.ValidPath(name) || strings.ContainsAny(name, "\\\x00") {
+		return false
+	}
+	if len(name) >= 2 && name[1] == ':' && ('A' <= name[0] && name[0] <= 'Z' || 'a' <= name[0] && name[0] <= 'z') {
+		return false
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if windowsDevice.MatchString(part) {
+			return false
+		}
+	}
+	return true
 }
 
 type cancelReader struct {

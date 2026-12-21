@@ -15,7 +15,9 @@ import (
 	"nitold/internal/storage/pg"
 )
 
-func validKey(key string) bool { return filepath.IsLocal(key) && filepath.Clean(key) == key }
+func validKey(key string) bool {
+	return filepath.IsLocal(key) && filepath.ToSlash(filepath.Clean(key)) == key
+}
 func (s *Scanner) openLibrary(path string) (*os.Root, error) {
 	return openLibraryRoot(s.libraryRoot, path)
 }
@@ -69,8 +71,8 @@ func (s *Scanner) IngestPath(ctx context.Context, lib uuid.UUID, key string) err
 	if result != "unchanged" && s.AfterPublish != nil {
 		s.AfterPublish()
 	}
-	if result == "created" && s.OnArchivesCreated != nil {
-		s.OnArchivesCreated(ctx, lib, []uuid.UUID{id})
+	if result == "created" {
+		s.notifyCreated(ctx, lib, []uuid.UUID{id})
 	}
 	return nil
 }

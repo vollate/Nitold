@@ -17,6 +17,7 @@ import {
   isUnchangedRun,
   PatchPreview,
   PluginLogs,
+  RunFailure,
   UnchangedResult,
   useRunDecision,
 } from '../plugins/RunPlugin'
@@ -103,7 +104,7 @@ function RunCard({ run, name, enabled }: { run: PluginRun; name: string; enabled
       ) : (
         run.patch_diff && <PatchPreview diff={run.patch_diff} />
       )}
-      {run.error_code && <ErrorBox error={{ code: run.error_code }} />}
+      {run.status === 'failed' && <RunFailure run={run} />}
       <PluginLogs logs={run.logs} />
       {!unchanged && run.apply_status === 'preview' && (
         <div className="actions">
@@ -129,11 +130,12 @@ function RunCard({ run, name, enabled }: { run: PluginRun; name: string; enabled
 function RecentRuns({ configs, enabled }: { configs: PluginConfig[]; enabled: boolean }) {
   const { t } = useI18n(),
     details = useRef<HTMLDetailsElement>(null),
+    [open, setOpen] = useState(false),
     runs = useQuery({
       queryKey: ['plugin-runs'],
       queryFn: () => api.listPluginRuns({ limit: 30 }),
       refetchInterval: (q) =>
-        q.state.data?.items?.some((r) => r.status === 'running') ? 5000 : false,
+        open || q.state.data?.items?.some((r) => r.status === 'running') ? 5000 : false,
     })
   const pending = runs.data?.items.some(
     (r) => (r.apply_status === 'preview' && !isUnchangedRun(r)) || r.status === 'running',
@@ -142,7 +144,11 @@ function RecentRuns({ configs, enabled }: { configs: PluginConfig[]; enabled: bo
     if (pending && details.current) details.current.open = true
   }, [pending])
   return (
-    <details ref={details} className="panel plugin-runs-details">
+    <details
+      ref={details}
+      className="panel plugin-runs-details"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary>
         {t('plugin.recent')} {runs.data && <span className="badge">{runs.data.items.length}</span>}
       </summary>
@@ -306,7 +312,14 @@ function PluginRow({
             {level.toUpperCase()}
           </span>
           {own.some((c) => c.enabled && c.hook_events?.includes('archive.imported')) && (
-            <span className="badge">{t('plugin.autoBadge')}</span>
+            <span className="badge">
+              {t('plugin.autoBadge')}
+              {own.length > 1 &&
+                ` · ${own
+                  .filter((c) => c.enabled && c.hook_events?.includes('archive.imported'))
+                  .map(scopeName)
+                  .join(', ')}`}
+            </span>
           )}
           {builtin && (
             <span className="badge">
@@ -350,7 +363,7 @@ function PluginRow({
             </details>
           ) : (
             <PluginSettings
-              key={`${installed?.package_sha256}:${current?.id ?? 'new'}:${current?.row_version ?? ''}`}
+              key={`${installed?.package_sha256}:${current?.id ?? 'new'}:${current?.row_version ?? available.map((s) => s.id).join(',')}`}
               manifest={manifest}
               installed={installed}
               builtinName={builtin?.builtin_name}

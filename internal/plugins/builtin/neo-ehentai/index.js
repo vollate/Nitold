@@ -53,7 +53,7 @@ const failureKind = {
   network_error: 'network_error', network_timeout: 'timeout',
   authentication_required: 'auth_failed', access_denied: 'auth_failed',
   request_denied: 'permission_denied', bound_request_denied: 'permission_denied',
-  rate_limited: 'upstream_error', http_error: 'upstream_error', api_error: 'upstream_error', gallery_error: 'upstream_error',
+  rate_limited: 'upstream_error', upstream_error: 'upstream_error', http_error: 'upstream_error', api_error: 'upstream_error', gallery_error: 'upstream_error',
   invalid_search_response: 'parse_error', invalid_search_results: 'parse_error', invalid_json: 'parse_error',
   invalid_payload: 'parse_error', invalid_metadata: 'parse_error', identity_mismatch: 'parse_error',
 };
@@ -62,43 +62,99 @@ function fail(stage, code, fields = {}) {
   nitold.log.error('NeoEHentai lookup failed', { stage, event: 'error', code, ...fields });
   throw Object.assign(Error(`NeoEHentai ${stage}: ${code}`), { code: failureKind[code] || 'execution_failed' });
 }
+// Only emit known media types, never a response header, URL, or query verbatim.
+function responseFields(r) {
+  const type = (r.headers?.['content-type'] || '').split(';')[0].trim().toLowerCase();
+  const contentType = ['text/html', 'application/xhtml+xml', 'application/json', 'text/plain', 'image/jpeg', 'image/png', 'image/gif'].includes(type)
+    ? type : type.startsWith('image/') ? 'image' : type ? 'other' : 'missing';
+  return { httpStatus: r.status, contentType, bodyBytes: r.bodyBytes };
+}
+const withoutScripts = html => html.replace(/<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ');
+function checkBlock(stage, r, html, fields) {
+  const text = squashSpace(withoutScripts(html).replace(/<[^<>]*>|&nbsp;/gi, ' '));
+  if (r.status === 429 || /temporarily (?:been )?(?:banned|blocked)|(?:your )?ip (?:address )?(?:has )?(?:been )?(?:temporarily )?(?:banned|blocked)|\bexcessive\b|too (?:many (?:requests|pages)|fast)|\bflood(?:ing| control)?\b|rate limit(?:ed| exceeded)/i.test(text)) {
+    return fail(stage, 'rate_limited', { ...fields, reason: r.status === 429 ? 'http_429' : 'ban_notice' });
+  }
+  if (r.headers?.['cf-mitigated'] === 'challenge' || /just a moment|cloudflare|checking your browser|verify (?:that )?you are human|attention required|security challenge/i.test(text) || /cf[-_]chl[-_]|cf-challenge|challenge-form/i.test(html) ||
+      (!fields.pageKind && /\/cdn-cgi\/challenge-platform/i.test(html))) {
+    return fail(stage, 'upstream_error', { ...fields, reason: 'cloudflare_challenge' });
+  }
+  if (/sad panda/i.test(text)) return fail(stage, 'authentication_required', { ...fields, reason: 'sad_panda' });
+  if (/you (?:(?:need|have) to|must) (?:be logged in|log ?in|sign ?in)|please (?:log|sign) ?in|(?:login|authentication) (?:is )?(?:required|expired)|(?:session|cookies?) (?:has |have )?expired|(?:invalid|expired) cookies?|not logged in|^(?:log|sign) ?in$/i.test(text) ||
+      /<input\b[^>]*\btype\s*=\s*["']?password\b|<title>\s*(?:log|sign) ?in\b/i.test(html)) {
+    return fail(stage, 'authentication_required', { ...fields, reason: 'login_page' });
+  }
+  if (/access (?:is )?denied|you (?:do not|don't) have permission to (?:access|view)/i.test(text)) {
+    return fail(stage, 'access_denied', { ...fields, reason: 'access_denied' });
+  }
+}
 async function request(stage, url, options, fields = {}) {
   let r;
-  try { r = await nitold.http.fetch(String(url), { timeoutMs: 6500, ...options }); }
-  catch (e) {
+  try {
+    r = await nitold.http.fetch(String(url), {
+      timeoutMs: 6500, ...options,
+      headers: {
+        Accept: stage === 'gdata' ? 'application/json' : 'text/html, application/xhtml+xml',
+        'User-Agent': 'Nitold/1.0 (NeoEHentai)', ...options.headers,
+      },
+    });
+  } catch (e) {
     const code = e?.message === 'broker request timed out' ? 'network_timeout' :
       e?.message === 'broker authentication failed' ? 'authentication_required' :
       e?.message === 'broker denied request' ? (options.credentials === 'plugin-bound' ? 'bound_request_denied' : 'request_denied') : 'network_error';
-    return fail(stage, code, fields);
+    return fail(stage, code, { ...fields, reason: 'broker_error' });
   }
   if (!r.ok) {
-    const status = Number.isInteger(r.status) && r.status >= 100 && r.status <= 599 ? r.status : 0;
-    const code = status === 429 ? 'rate_limited' : status === 401 || status === 403 ? 'access_denied' : 'http_error';
-    return fail(stage, code, { ...fields, status });
+    const details = { ...fields, ...responseFields(r) };
+    const body = await r.text().catch(() => '');
+    checkBlock(stage, r, body, details);
+    return fail(stage, r.status === 401 || r.status === 403 ? 'access_denied' : 'http_error', { ...details, reason: 'http_status' });
   }
   return r;
 }
 
 // The SDK has no parent() or CSS :has(). Walk result anchors, not arbitrary links.
 // A visible title lives in .glink (on or inside the anchor), not in the cover link.
-function parseResults(html, base, host) {
-  const dom = nitold.html.parse(html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ''));
-  const rows = dom.select('.glink');
-  if (!rows.length) {
-    const empty = /^no (?:hits|results|matches|(?:unexpunged |matching )?galleries)(?: (?:were )?found)?[.!]?$/i;
-    if ([dom, ...dom.select('p'), ...dom.select('.itg')].some(n => empty.test(squashSpace(n.text())))) return [];
-    return null;
+function parseResults(dom, base, host, details) {
+  details.glinkCount = dom.select('.glink').length;
+  const text = details.glinkCount ? '' : squashSpace(dom.text(' '));
+  details.hasSearchForm = !!(dom.first('[name="f_search"]') || dom.first('#searchbox') || dom.first('.searchbox'));
+  details.hasSearchWarn = dom.select('.searchwarn').some(n => n.text().trim()) ||
+    /too many keywords|keyword.{0,100}?(?:too |is )short|(?:must|please) enter (?:at least )?one search term/i.test(text);
+  if (!details.glinkCount) {
+    if (details.hasSearchWarn) details.pageKind = 'search_warning';
+    else if (/\bno unfiltered results\b/i.test(text)) details.pageKind = 'unfiltered_empty';
+    else if (/\b(?:found 0 results?|no (?:hits|results|matches|(?:unexpunged |matching )?galleries)(?: (?:were )?found)?)\b/i.test(text)) details.pageKind = 'empty';
+    else {
+      details.reason = details.hasSearchForm ? 'no_glink_rows' : 'missing_search_form';
+      return null;
+    }
+    return [];
   }
   const results = new Map();
-  for (const a of dom.select('a[href]')) {
-    const name = a.attr('class')?.split(/\s+/).includes('glink') ? a.text() : a.first('.glink')?.text();
-    if (name == null) continue;
-    const id = galleryURL(a.attr('href'), base);
-    if (!id || id.host !== host) continue;
+  let wrongHost = false;
+  function add(a, name) {
+    if (name == null) return;
+    const href = a.attr('href');
+    const id = galleryURL(href, base);
+    if (!id || id.host !== host) {
+      if (parseURL(href, base)?.hostname !== host) wrongHost = true;
+      return;
+    }
     const key = `${id.gid}/${id.token}`;
     if (!results.has(key)) results.set(key, { ...id, name });
   }
-  return results.size ? [...results.values()] : null;
+  for (const a of dom.select('a[href]')) {
+    add(a, a.attr('class')?.split(/\s+/).includes('glink') ? a.text() : a.first('.glink')?.text());
+  }
+  if (!results.size) {
+    for (const a of dom.select('.glink > a[href]')) add(a, a.text());
+  }
+  if (!results.size) {
+    details.reason = wrongHost ? 'links_wrong_host' : 'invalid_gallery_links';
+    return null;
+  }
+  return [...results.values()];
 }
 
 // A series can share most of its words with the wrong chapter. Match entire
@@ -154,40 +210,48 @@ async function search(c, host, meta, labels, loginLinked) {
   // Keep [gid] in the actual query as in Perl, not in the optional title comparison.
   const matchTitle = gid ? title.replace(`[${gid}]`, ' ') : title;
   const selectTitle = c.strictMatch ? results => chooseTitle(results, matchTitle, tidy) : first;
+  let warned = false;
   async function lookup(stage, url, select, fields = {}, options = {}) {
+    fields = { host: new URL(url).hostname, ...fields };
     trace(stage, 'start', fields);
     if (String(url).length > 8192) return fail(stage, 'query_too_long', fields);
     const r = await request(stage, url, { credentials, ...options }, fields);
-    const type = r.headers['content-type'] || '';
+    const details = { ...fields, ...responseFields(r) };
+    const final = parseURL(r.url);
+    const expectedUpload = stage === 'cover_upload' && host === publicHost && uploadHost;
+    if (/\/(?:login|signin)(?:\.php|\/)?$/i.test(final?.pathname || '') ||
+        (host === privateHost && final?.hostname === publicHost)) {
+      return fail(stage, 'authentication_required', { ...details, reason: 'login_redirect' });
+    }
+    if (!final || final.protocol !== 'https:' || (final.hostname !== host && final.hostname !== expectedUpload)) {
+      return fail(stage, 'invalid_search_response', { ...details, reason: 'unexpected_destination' });
+    }
     let html;
     try { html = await r.text(); }
-    catch { return fail(stage, 'invalid_search_response', fields); }
-    if (/Your IP address has been(?: temporarily)? banned|excessive pageloads|You are opening (?:too many|pages too fast)/i.test(html)) return fail(stage, 'rate_limited', fields);
-    const expectedUpload = stage === 'cover_upload' && host === publicHost && uploadHost;
-    const final = parseURL(r.url);
-    if (/(?:^|\/)(?:login|signin)\.php$/i.test(final?.pathname || '') ||
-        (host === privateHost && (final?.hostname !== host || /^image\//i.test(type) || !html.trim()))) {
-      return fail(stage, 'authentication_required', fields);
+    catch { return fail(stage, 'invalid_search_response', { ...details, reason: 'read_error' }); }
+    if (host === privateHost && (details.contentType.startsWith('image') || !html.trim())) {
+      return fail(stage, 'authentication_required', { ...details, reason: 'sad_panda' });
     }
-    if (!final || final.protocol !== 'https:' || (final.hostname !== host && final.hostname !== expectedUpload) ||
-        !html.trim() || (type && !/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(type))) {
-      return fail(stage, 'invalid_search_response', fields);
+    if (!html.trim() || !['text/html', 'application/xhtml+xml', 'missing'].includes(details.contentType)) {
+      checkBlock(stage, r, html, details);
+      return fail(stage, 'invalid_search_response', { ...details, reason: html.trim() ? 'unexpected_content_type' : 'empty_body' });
     }
     const direct = galleryURL(r.url);
     let results;
     try {
+      const dom = nitold.html.parse(withoutScripts(html));
       if (direct) {
-        const dom = nitold.html.parse(html);
         const name = dom.first('#gn')?.text().trim() || dom.first('#gj')?.text().trim();
         if (name) results = [{ ...direct, name }];
-      } else results = parseResults(html, base, host);
-    } catch { return fail(stage, 'invalid_search_results', fields); }
-    if (!results?.length && /you (?:(?:need|have) to|must) (?:be logged in|log in)|please (?:log|sign) in|sad panda/i.test(html)) {
-      return fail(stage, 'authentication_required', fields);
-    }
-    if (!results) return fail(stage, 'invalid_search_results', fields);
-    const { hit, reason } = results.length ? select(results) : { reason: 'empty' };
-    trace(stage, hit ? 'hit' : 'miss', { ...fields, candidates: results.length, ...(hit ? {} : { reason }) });
+        else details.reason = 'missing_gallery_title';
+      } else results = parseResults(dom, base, host, details);
+    } catch { return fail(stage, 'invalid_search_results', { ...details, reason: 'parse_exception' }); }
+    // Don't interpret a real gallery title as a ban.
+    if (!results?.length) checkBlock(stage, r, html, details);
+    if (!results) return fail(stage, 'invalid_search_results', details);
+    const { hit, reason } = results.length ? select(results, details) : { reason: details.pageKind };
+    trace(stage, hit ? 'hit' : 'miss', { ...details, candidates: results.length, ...(hit ? {} : { reason }) });
+    if (stage === 'title' && details.hasSearchWarn) warned = true;
     return hit;
   }
   async function byGid() {
@@ -202,17 +266,39 @@ async function search(c, host, meta, labels, loginLinked) {
     if (language && !/^[\p{L}\p{N}][\p{L}\p{N} -]{0,63}$/u.test(language)) return fail('title', 'invalid_language_filter');
     const artist = artistTag(labels);
     const categories = Number(c.extraCategories);
-    for (const lang of language ? [language, ''] : ['']) {
-      if (language && !lang) trace('title', 'fallback', { reason: 'without_language' });
-      let url = `${base}?advsearch=1&f_sfu=on&f_sft=on&f_sfl=on&f_search=${escapeTerm(cleaned)}`;
+    // A standalone minus is an exclusion operator, not part of the title.
+    // Keep the original for matching, including chapter numbers and badges.
+    const full = squashSpace(cleaned.replace(/(^|\s)-+(?=\s|$)/g, ' '));
+    const terms = words(full).filter(w => w.length >= 2);
+    const descriptive = terms.filter(w => !/^\d+$/.test(w));
+    const short = (descriptive.length >= 2 ? descriptive : terms)
+      .slice(0, 4).map(w => [...w].slice(0, 64).join('')).join(' ');
+    const oversized = full.split(' ').length + Number(!!artist) + Number(!!language) > 10 || escapeTerm(full).length > 6000;
+    async function attempt(query, lang, simplified) {
+      let url = `${base}?advsearch=1&f_sfu=on&f_sft=on&f_sfl=on&f_search=${escapeTerm(query)}`;
       if (artist) url += `+${escapeTerm(`artist:${artist}`)}`;
       if (lang) url += `+${escapeTerm(`language:${lang}`)}`;
       if (c.includeExpunged) url += '&f_sh=on';
       if (Number.isInteger(categories) && categories > 0 && categories <= 1023) url += `&f_cats=${categories}`;
-      const hit = await lookup('title', url, selectTitle, {
-        languageFiltered: Boolean(lang), artistFiltered: Boolean(artist), expunged: Boolean(c.includeExpunged),
+      if (url.length > 8192) { trace('title', 'skip', { code: 'query_too_long' }); return; }
+      // A broader query must never auto-apply an unrelated first result.
+      const select = (results, details) => simplified || details.hasSearchWarn
+        ? chooseTitle(results, matchTitle, tidy) : selectTitle(results);
+      return lookup('title', url, select, {
+        languageFiltered: Boolean(lang), artistFiltered: Boolean(artist), expunged: Boolean(c.includeExpunged), simplified,
       });
+    }
+    if (oversized) trace('title', 'fallback', { reason: 'query_too_long' });
+    const query = oversized ? short : full;
+    if (!query) { trace('title', 'skip', { reason: 'missing_title' }); return; }
+    for (const lang of language ? [language, ''] : ['']) {
+      if (language && !lang) trace('title', 'fallback', { reason: 'without_language' });
+      const hit = await attempt(query, lang, oversized);
       if (hit) return hit;
+    }
+    if (!oversized && short && short !== full.toLowerCase() && (full !== cleaned || /[()]/.test(full) || terms.length > 6 || warned)) {
+      trace('title', 'fallback', { reason: 'alternate_query' });
+      return attempt(short, '', true);
     }
   }
   async function byCover() {
@@ -255,11 +341,11 @@ async function search(c, host, meta, labels, loginLinked) {
       { name: 'f_sfile', value: 'File Search' }, { name: 'fs_similar', value: 'on' }, { name: 'fs_covers', value: 'on' },
     ];
     if (c.includeExpunged) multipart.push({ name: 'fs_exp', value: 'on' });
-    return lookup('cover_upload', c.useExhentai ? `${base}upld/image_lookup.php` : `https://${uploadHost}/image_lookup.php`, select, {}, {
+    return lookup('cover_upload', c.useExhentai ? `${base}upld/image_lookup.php` : `https://${uploadHost}/image_lookup.php`, select, { expunged: Boolean(c.includeExpunged) }, {
       method: 'POST', multipart, credentials: c.useExhentai ? 'plugin-bound' : 'omit',
     });
   }
-  // Worst case: 2 cover lookups + 1 gid + 2 title + 1 gdata. Redirects
+  // Worst case: 2 cover lookups + 1 gid + 3 title + 1 gdata. Redirects
   // also consume the broker budget; there are no retries of failed requests.
   const useCover = c.useCoverSearch ?? c.searchByCoverFirst ?? false;
   const coverFirst = c.searchByCoverFirst !== false;
@@ -322,15 +408,23 @@ function metadata(g, c, path, hasSourceTag) {
 
 async function getMetadata(id) {
   const stage = 'gdata';
-  trace(stage, 'start');
+  trace(stage, 'start', { host: publicHost });
   const r = await request(stage, `https://${publicHost}/api.php`, {
     method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ method: 'gdata', gidlist: [[id.gid, id.token]], namespace: 1 }),
-  });
+  }, { host: publicHost });
   let data;
-  try { data = await r.json(); } catch { return fail(stage, 'invalid_json'); }
+  try { data = await r.json(); } catch {
+    const details = { host: publicHost, ...responseFields(r) };
+    checkBlock(stage, r, await r.text().catch(() => ''), details);
+    return fail(stage, 'invalid_json', details);
+  }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return fail(stage, 'invalid_payload');
-  if ('error' in data) return fail(stage, 'api_error');
+  if ('error' in data) {
+    const details = { host: publicHost, ...responseFields(r) };
+    if (typeof data.error === 'string') checkBlock(stage, r, data.error, details);
+    return fail(stage, 'api_error', details);
+  }
   const g = data.gmetadata?.[0];
   if (!Array.isArray(data.gmetadata) || data.gmetadata.length !== 1 || !g || typeof g !== 'object' || Array.isArray(g)) return fail(stage, 'invalid_metadata');
   if ('error' in g) return fail(stage, 'gallery_error');
