@@ -1,15 +1,13 @@
 import type { api } from '../api/client'
-import type { Search, Sort } from '../api/types'
-import { defaults, validLimit } from '../browser/display.ts'
+import type { Search } from '../api/types'
+import {
+  defaults,
+  validLimit,
+  validOrder,
+  validSort,
+  type CatalogOrder,
+} from '../browser/display.ts'
 import { catalogBack } from '../overview/pages.ts'
-
-export const catalogSorts: Sort[] = [
-  'last_read_at',
-  'updated_at',
-  'created_at',
-  'title',
-  'page_count',
-]
 
 export function conjunction(q: string, filters: string[]) {
   return filters.length ? [...(q.trim() ? ['(' + q + ')'] : []), ...filters].join(' AND ') : q
@@ -19,13 +17,20 @@ function paramsOf(search: string) {
   return new URLSearchParams(search.startsWith('/') ? search.slice(1) : search)
 }
 
-export function parseCatalogParams(search: string, defaultLimit = defaults.perPage) {
+export function parseCatalogParams(
+  search: string,
+  defaultLimit = defaults.perPage,
+  ordering: CatalogOrder = defaults,
+  allowCategoryOrder = true,
+) {
   const params = paramsOf(search)
+  const urlSort = params.get('sort'),
+    urlOrder = params.get('order')
   const q = params.get('q') ?? '',
     active = params.get('category') ?? '',
     library_id = params.get('library_id') || undefined,
-    sort = catalogSorts.find((s) => s === params.get('sort')) ?? 'updated_at',
-    order = params.get('order') === 'asc' ? 'asc' : 'desc',
+    sort = validSort(urlSort) ? urlSort : ordering.sort,
+    order = validOrder(urlOrder) ? urlOrder : ordering.order,
     newOnly = params.get('newonly') === '1',
     untagged = params.get('untaggedonly') === '1',
     favoritesOnly = params.get('favonly') === '1'
@@ -39,7 +44,12 @@ export function parseCatalogParams(search: string, defaultLimit = defaults.perPa
     ...(favoritesOnly ? ['favorite:true'] : []),
   ]
   const categoryOnly =
-    !!active && !q && !flags.length && !params.has('sort') && !params.has('order')
+    allowCategoryOrder &&
+    !!active &&
+    !q &&
+    !flags.length &&
+    !validSort(urlSort) &&
+    !validOrder(urlOrder)
   const searchParams: Search = {
     q: conjunction(q, [...flags, ...(active ? [`category:${JSON.stringify(active)}`] : [])]),
     library_id,
@@ -76,6 +86,9 @@ export type QueueItem = { id: string; title: string }
 export type CatalogQueue = {
   back: string
   items: QueueItem[]
+  // Snapshot the actual search order without changing the return URL. Custom
+  // category queues and older history entries have no ordering snapshot.
+  ordering?: CatalogOrder
   // Catalog window boundaries, independent of how many duplicate rows were skipped.
   offset: number
   nextOffset?: number
@@ -93,7 +106,7 @@ function count(v: unknown): v is number {
 }
 export function catalogQueue(raw: unknown): CatalogQueue | null {
   if (!record(raw)) return null
-  const { back, items, offset, nextOffset, limit, total } = raw
+  const { back, items, ordering, offset, nextOffset, limit, total } = raw
   if (
     back !== catalogBack(back) ||
     typeof back !== 'string' ||
@@ -120,6 +133,11 @@ export function catalogQueue(raw: unknown): CatalogQueue | null {
   return {
     back,
     items: rows,
+    ...(record(ordering) &&
+      validSort(ordering.sort) &&
+      validOrder(ordering.order) && {
+        ordering: { sort: ordering.sort, order: ordering.order },
+      }),
     offset,
     limit,
     total,
@@ -161,6 +179,7 @@ export type ArchiveLookup = Fetchers & {
   libraryId: string
   back: string
   queue: CatalogQueue | null
+  settings?: CatalogOrder & { perPage: number }
   signal?: AbortSignal
 }
 
@@ -189,11 +208,19 @@ async function resolveAdjacentArchive<T>(
   const row = ({ id, title }: QueueItem) => ({ id, title })
   if (!queue || !queue.items.some((item) => item.id === currentId)) {
     if (back === '/' && !libraryId) return null
-    const params = parseCatalogParams(scoped(back))
+    const params = parseCatalogParams(scoped(back), opts.settings?.perPage, opts.settings)
     const res = await fetchPage(params)
     const items = res.items.map(row)
     if (!items.some((item) => item.id === currentId)) return null
-    queue = { back, items, offset: params.offset, limit: params.limit, total: res.total }
+    queue = {
+      back,
+      items,
+      offset: params.offset,
+      limit: params.limit,
+      total: res.total,
+      ...(!params.categoryOnly &&
+        opts.settings && { ordering: { sort: params.sort, order: params.order } }),
+    }
     const adjacent = inQueue(queue, currentId)
     if (adjacent) return adjacent
   }
@@ -202,7 +229,9 @@ async function resolveAdjacentArchive<T>(
   const pageOffset = step < 0 ? Math.max(0, offset - limit) : nextOffset
   // Fetch with a temporary offset; back always points to the original catalog.
   const url = withCatalogOffset(scoped(queue.back), pageOffset, limit)
-  const res = await fetchPage(parseCatalogParams(url, limit))
+  const res = await fetchPage(
+    parseCatalogParams(url, limit, queue.ordering ?? opts.settings, !queue.ordering),
+  )
   const seen = new Set(queue.items.map((item) => item.id))
   const items = res.items.filter((item) => !seen.has(item.id)).map(row)
   if (!items.length) return null

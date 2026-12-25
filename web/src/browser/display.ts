@@ -1,5 +1,21 @@
-import type { Label } from '../api/types'
+import type { Label, Search, Sort } from '../api/types'
 import { normalizeTagColors, type TagColors } from './tagColors.ts'
+
+export const catalogSorts: Sort[] = [
+  'last_read_at',
+  'updated_at',
+  'created_at',
+  'title',
+  'page_count',
+  'random',
+]
+export type CatalogOrder = Pick<Search, 'sort' | 'order'>
+export function validSort(value: unknown): value is Sort {
+  return catalogSorts.some((sort) => sort === value)
+}
+export function validOrder(value: unknown): value is Search['order'] {
+  return value === 'asc' || value === 'desc'
+}
 
 export const defaultPriority = [
   'artist',
@@ -29,6 +45,8 @@ export const defaults = {
   hideTime: true,
   autoSaveMetadata: false,
   completedReopen: 'ask' as CompletedReopen,
+  sort: 'updated_at' as Sort,
+  order: 'desc' as Search['order'],
   perPage: 24,
   columns: 0,
 }
@@ -69,6 +87,8 @@ export function displaySettings(raw: unknown): DisplaySettings {
       v.completedReopen && completedReopenModes.includes(v.completedReopen)
         ? v.completedReopen
         : defaults.completedReopen,
+    sort: validSort(v.sort) ? v.sort : defaults.sort,
+    order: validOrder(v.order) ? v.order : defaults.order,
     perPage: validLimit(v.perPage) ? v.perPage : defaults.perPage,
     columns:
       typeof v.columns === 'number' &&

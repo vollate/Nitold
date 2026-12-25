@@ -60,6 +60,8 @@ type sortSpec struct{ column, sqlType string }
 var sorts = map[string]sortSpec{
 	"updated_at": {"a.updated_at", "timestamptz"}, "created_at": {"a.created_at", "timestamptz"},
 	"page_count": {"r.page_count", "integer"}, "title": {"a.title_sort", "text"}, "last_read_at": {"s.last_read_at", "timestamptz"},
+	// A stable shuffle per user: random() would reshuffle on every page and cursor seek.
+	"random": {"hashtextextended(a.id::text, (SELECT hashtext(qi.current_user_id()::text)))", "bigint"},
 }
 
 func (o Options) validate() error {

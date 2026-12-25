@@ -1,6 +1,13 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { api, ApiError } from '../api/client'
-import { defaults, displaySettings, type CompletedReopen, type DisplaySettings } from './display'
+import {
+  defaults,
+  displaySettings,
+  validOrder,
+  validSort,
+  type CompletedReopen,
+  type DisplaySettings,
+} from './display'
 import { normalizeTagColors, resolveTagColor, type TagColors } from './tagColors'
 
 export const TagColorsContext = createContext<TagColors>({})
@@ -61,16 +68,17 @@ async function persist(
   }
 }
 
-function cached(key: string): { settings: DisplaySettings; pending: Patch } {
+function cached(key: string): { settings: DisplaySettings; pending: Patch; hasOrder: boolean } {
   try {
     const v = JSON.parse(localStorage.getItem(key) || '{}')
     const settings = displaySettings(v.settings)
     const pending = Object.fromEntries(
       Object.entries(settings).filter(([k]) => v.pending?.includes(k)),
     )
-    return { settings, pending }
+    const hasOrder = validSort(v.settings?.sort) && validOrder(v.settings?.order)
+    return { settings, pending, hasOrder }
   } catch {
-    return { settings: displaySettings(null), pending: {} }
+    return { settings: displaySettings(null), pending: {}, hasOrder: false }
   }
 }
 
@@ -80,6 +88,11 @@ export function useBrowserPreferences(userId: string) {
   const key = `nitold.browser.${userId}`
   const [initial] = useState(() => cached(key))
   const [settings, setSettings] = useState(initial.settings)
+  // Don't fetch an incorrectly ordered first page while a cold cache hydrates.
+  // Pending edits already have a local snapshot and must not wait for a PUT.
+  const [catalogReady, setCatalogReady] = useState(
+    initial.hasOrder || Object.keys(initial.pending).length > 0,
+  )
   const [rowVersion, setRowVersion] = useState(0)
   const pending = useRef(initial.pending)
   const session = useRef<AbortController | null>(null)
@@ -135,6 +148,9 @@ export function useBrowserPreferences(userId: string) {
           }
         })
         .catch(() => {})
+        .finally(() => {
+          if (!ctl.signal.aborted) setCatalogReady(true)
+        })
     }
     window.addEventListener('online', reconnect)
     return () => {
@@ -151,6 +167,7 @@ export function useBrowserPreferences(userId: string) {
   return {
     settings,
     change,
+    catalogReady,
     rowVersion,
     pendingCompletedReopen: pending.current.completedReopen !== undefined,
   }

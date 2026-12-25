@@ -16,13 +16,8 @@ import { ArrowDown, ArrowUp, Help } from './ui/Icons'
 import CategoriesSidebar, { CreateCategory, useCategories } from './CategoriesSidebar'
 import LabelSearch from './LabelSearch'
 import { filterTerms, toggleFilter } from './filters'
-import type { DisplaySettings } from './browser/display'
-import {
-  catalogSorts,
-  conjunction,
-  fetchCatalogPage,
-  parseCatalogParams,
-} from './reader/nextArchive'
+import { catalogSorts, validSort, type CatalogOrder, type DisplaySettings } from './browser/display'
+import { conjunction, fetchCatalogPage, parseCatalogParams } from './reader/nextArchive'
 import { DisplayControls, DisplayPanel, Pager } from './browser/Controls'
 import {
   subscribeLocalProgress,
@@ -40,12 +35,14 @@ export default function Browser({
   userId,
   role,
   scrollPositions,
+  catalogReady,
   settings,
   change,
 }: {
   userId: string
   role: Role
   scrollPositions: Map<string, number>
+  catalogReady: boolean
   settings: DisplaySettings
   change: (p: Partial<DisplaySettings>) => void
 }) {
@@ -63,7 +60,6 @@ export default function Browser({
       (prev) => {
         const p = new URLSearchParams(prev)
         p.delete('offset')
-        if (k === 'sort' && !v) p.delete('order')
         if (v) p.set(k, v)
         else p.delete(k)
         return p
@@ -78,10 +74,35 @@ export default function Browser({
     const timer = setTimeout(() => setText(q), 240)
     return () => clearTimeout(timer)
   }, [q])
+  function changeOrder(next: CatalogOrder | null) {
+    const p = new URLSearchParams(params)
+    p.delete('offset')
+    if (next) {
+      p.set('sort', next.sort)
+      p.set('order', next.order)
+      change(next)
+    } else {
+      // Category order is local to this shelf, never a display preference.
+      p.delete('sort')
+      p.delete('order')
+    }
+    setParams(p)
+  }
   function selectCategory(id: string, createdLibrary?: string) {
     setParams((prev) => {
       const p = new URLSearchParams(prev)
       p.delete('offset')
+      if (
+        id &&
+        id !== active &&
+        !q &&
+        !flags.length &&
+        cats.data?.items.find((c) => c.id === id)?.kind !== 'dynamic'
+      ) {
+        // A sort chosen in the previous list isn't an override for a new shelf.
+        p.delete('sort')
+        p.delete('order')
+      }
       if (id) p.set('category', id)
       else p.delete('category')
       if (createdLibrary && p.get('library_id')) p.set('library_id', createdLibrary)
@@ -108,9 +129,12 @@ export default function Browser({
   const location = useLocation()
   const url = location.pathname + location.search
   const back = text === q && location.search ? url : '/?' + effective
-  const catalog = parseCatalogParams(back, settings.perPage)
+  const active = params.get('category') ?? ''
+  const cats = useCategories(params.get('library_id') || undefined, !!active)
+  const category = cats.data?.items.find((c) => c.id === active)
+  const allowCategoryOrder = category?.kind !== 'dynamic'
+  const catalog = parseCatalogParams(back, settings.perPage, settings, allowCategoryOrder)
   const {
-    active,
     library_id,
     sort,
     order,
@@ -125,6 +149,7 @@ export default function Browser({
   const filters = !!(q || flags.length || active)
   const books = useQuery({
     queryKey: ['archives', catalog.searchParams, categoryOnly],
+    enabled: catalogReady && (!categoryOnly || !cats.isPending),
     queryFn: ({ signal }) => fetchCatalogPage(catalog, catalogApi, signal),
   })
   const results = useRef<HTMLDivElement>(null)
@@ -144,16 +169,16 @@ export default function Browser({
     return () => window.removeEventListener('scroll', save)
   }, [url, ready, scrollPositions])
   function submitSearch() {
-    if (text === q) void books.refetch()
-    else setText(q)
+    if (text !== q) setText(q)
+    else if (books.isEnabled) void books.refetch()
   }
-  const cats = useCategories(library_id, !!active),
-    category = cats.data?.items.find((c) => c.id === active && c.can_edit && c.kind === 'static')
+  const editableCategory = category?.can_edit && category.kind === 'static' ? category : undefined
   const [jumpInput, setJumpInput] = useState('')
   const items = books.data?.items ?? [],
     count = books.data?.total ?? 0,
     queue = {
       back,
+      ...(!categoryOnly && { ordering: { sort, order } }),
       items: items.map(({ id, title }) => ({ id, title })),
       offset,
       limit,
@@ -338,7 +363,7 @@ export default function Browser({
               userId={userId}
               selected={selected}
               visibleIds={new Set(items.map((a) => a.id))}
-              category={category}
+              category={editableCategory}
               clear={clearSelection}
               exit={exitSelection}
               remove={(id) => {
@@ -357,10 +382,15 @@ export default function Browser({
               </span>
               <select
                 aria-label={t('browser.sortBy')}
+                disabled={!catalogReady}
                 value={categoryOnly ? '' : sort}
-                onChange={(e) => update('sort', e.target.value)}
+                onChange={(e) => {
+                  const value = e.target.value
+                  if (value === '') changeOrder(null)
+                  else if (validSort(value)) changeOrder({ sort: value, order })
+                }}
               >
-                {active && !text && !flags.length && (
+                {allowCategoryOrder && active && !text && !flags.length && (
                   <option value="">{t('browser.categoryOrder')}</option>
                 )}
                 {catalogSorts.map((v) => (
@@ -372,14 +402,14 @@ export default function Browser({
               <button
                 aria-label={t('browser.toggleOrder')}
                 title={t(order === 'desc' ? 'browser.descending' : 'browser.ascending')}
-                disabled={categoryOnly}
-                onClick={() => update('order', order === 'desc' ? 'asc' : 'desc')}
+                disabled={!catalogReady || categoryOnly}
+                onClick={() => changeOrder({ sort, order: order === 'desc' ? 'asc' : 'desc' })}
               >
                 {order === 'desc' ? <ArrowDown size={15} /> : <ArrowUp size={15} />}
               </button>
               <DisplayControls settings={settings} change={change}>
                 <button onClick={() => setSelecting(true)}>{t('gallery.multi')}</button>
-                {categoryOnly && category && (
+                {categoryOnly && editableCategory && (
                   <button onClick={() => setOrdering(true)}>{t('gallery.order')}</button>
                 )}
               </DisplayControls>
@@ -399,8 +429,12 @@ export default function Browser({
               }}
             />
           )}
-          {ordering && categoryOnly && category && (
-            <Reorder key={category.id} id={category.id} close={() => setOrdering(false)} />
+          {ordering && categoryOnly && editableCategory && (
+            <Reorder
+              key={editableCategory.id}
+              id={editableCategory.id}
+              close={() => setOrdering(false)}
+            />
           )}
           {tooMany && (
             <p className="notice warning" role="alert">

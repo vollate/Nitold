@@ -6,6 +6,8 @@ import { createMemoryRouter, MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createServer } from 'vite'
 import {
+  buildSpreadPlan,
+  detectWidePages,
   spread,
   nextSpreadPage,
   prevSpreadPage,
@@ -140,13 +142,60 @@ test('reader starts with both bars visible, fullscreen in the header and downloa
   })
 })
 
-function checkSpreads(total: number, double: boolean, cover: boolean, expected: number[][]) {
+test('wide detection uses a bounded p35 reference, not just landscape orientation', () => {
+  function check(widths: number[], expected: number[], height = 1000) {
+    const manifest = widths.map((width) => ({ width, height }))
+    assert.deepEqual([...detectWidePages(manifest.length, manifest)], expected, String(widths))
+  }
+  check([700, 700, 700, 1005, 1040, 1149, 1150, 1400], [7, 8])
+  check([850, 850, 850, 1180, 1232, 1233, 1650], [6, 7])
+  check([100, 100, 700, 1400], [4])
+  check([1000, 1000, 1000, 2000], [4], 950)
+  check([1200, 1200, 1200, 1249, 1250], [5])
+  check([700, 700, 1150, 1400], [3, 4])
+  check([700, 1400], [2])
+  check([700, 1180], [2])
+  check([1200, 1200], [])
+  check([2000, 2000], [1, 2])
+  check([1600, 1600, 1600], [1, 2, 3], 900)
+  check([400, 400, 400], [1, 2, 3], 300)
+  check([670, ...Array(9).fill(1350)], [2, 3, 4, 5, 6, 7, 8, 9, 10])
+})
+
+test('natural dimensions override the manifest, including missing pages and rotated originals', () => {
+  const unknown = Array(5).fill({ width: 0, height: 0 })
+  assert.deepEqual([...detectWidePages(5, [])], [])
+  assert.deepEqual([...detectWidePages(5, unknown)], [])
+  const measured = new Map([[4, { width: 1200, height: 1000 }]])
+  assert.deepEqual([...detectWidePages(5, unknown, measured)], [4])
+  measured.set(1, { width: 1000, height: 1000 })
+  assert.deepEqual([...detectWidePages(5, unknown, measured)], [4])
+  measured.set(5, { width: 1000, height: 1000 })
+  assert.deepEqual([...detectWidePages(5, unknown, measured)], [])
+  const portrait = { width: 700, height: 1000 },
+    landscape = { width: 1000, height: 700 }
+  const manifest = [portrait, landscape, { width: 0, height: 700 }, landscape]
+  measured.set(1, landscape)
+  measured.set(2, portrait)
+  measured.set(4, { width: 1000, height: 0 })
+  measured.set(5, landscape)
+  assert.deepEqual([...detectWidePages(5, manifest, measured)], [1, 4, 5])
+})
+
+function checkSpreads(
+  total: number,
+  double: boolean,
+  cover: boolean,
+  expected: number[][],
+  wide?: ReadonlySet<number>,
+) {
+  assert.deepEqual(buildSpreadPlan(total, double, cover, wide).spreads, expected)
   for (let page = 1; page <= total; page++) {
     // A direct jump to the back cover selects its last (solo) occurrence.
     const i = expected.findLastIndex((pages) => pages.includes(page))
-    assert.deepEqual(spread(page, total, double, cover), expected[i])
-    assert.equal(nextSpreadPage(page, total, double, cover), expected[i + 1]?.[0] ?? null)
-    assert.equal(prevSpreadPage(page, total, double, cover), expected[i - 1]?.[0] ?? null)
+    assert.deepEqual(spread(page, total, double, cover, wide), expected[i])
+    assert.equal(nextSpreadPage(page, total, double, cover, wide), expected[i + 1]?.[0] ?? null)
+    assert.equal(prevSpreadPage(page, total, double, cover, wide), expected[i - 1]?.[0] ?? null)
   }
 }
 
@@ -161,6 +210,28 @@ test('double spreads visit an odd back cover both paired and solo, symmetrically
     [[1], [2, 3], [4, 5], [6, 7], [7]],
   ]
   for (const [index, expected] of examples.entries()) checkSpreads(index + 1, true, true, expected)
+})
+
+test('wide pages isolate both slots and restart pairing, with only paired back covers repeated', () => {
+  const examples: [number, boolean, number[], number[][]][] = [
+    [1, true, [1], [[1]]],
+    [2, false, [2], [[1], [2]]],
+    [3, true, [2], [[1], [2], [3]]],
+    [5, true, [1], [[1], [2, 3], [4, 5], [5]]],
+    [5, false, [1], [[1], [2, 3], [4, 5]]],
+    [5, true, [3], [[1], [2], [3], [4, 5], [5]]],
+    [6, true, [4], [[1], [2, 3], [4], [5, 6], [6]]],
+    [6, false, [4], [[1, 2], [3], [4], [5, 6]]],
+    [7, true, [4, 5], [[1], [2, 3], [4], [5], [6, 7], [7]]],
+    [7, false, [4, 5], [[1, 2], [3], [4], [5], [6, 7]]],
+    [7, true, [6], [[1], [2, 3], [4, 5], [6], [7]]],
+    [7, true, [7], [[1], [2, 3], [4, 5], [6], [7]]],
+    [6, false, [5], [[1, 2], [3, 4], [5], [6]]],
+    [6, false, [6], [[1, 2], [3, 4], [5], [6]]],
+  ]
+  for (const [total, cover, wide, expected] of examples) {
+    checkSpreads(total, true, cover, expected, new Set(wide))
+  }
 })
 
 test('single pages and unoffset pairs partition the manifest without overlap', () => {

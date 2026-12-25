@@ -1,6 +1,6 @@
 # Nitold web
 
-Dark-first Chinese comic library, reader, and management console. React Router owns the browser URLs; TanStack Query loads server-filtered lists. The catalog's library, DSL, order, sort, and page live in the URL, so returning from the reader preserves a search. Admin queries are never used to populate catalog suggestions or the manager workspace.
+Dark-first Chinese comic library, reader, and management console. React Router owns the browser URLs; TanStack Query loads server-filtered lists. The catalog's library, DSL, ordering overrides and page live in the URL. Missing `sort` and `order` use the signed-in user's cached and synced `ui_settings.browser` preferences (initially `updated_at` descending). Only the sort controls save a new preference. The reader snapshots the list order for paging. Random order is a stable shuffle per user; reversing it traverses the same shuffle backwards. Admin queries are never used to populate catalog suggestions or the manager workspace.
 
 ## Develop and verify
 
@@ -51,7 +51,7 @@ Authenticated media (absolute paths):
 
 ## M2 additions
 
-- The catalog sidebar groups categories by visibility. Its default category view uses server ordering; combining a category with a search or sort uses the archive search DSL. Favorites, counts, and suggestions always come from scoped endpoints (not the admin label directory).
+- The catalog sidebar groups categories by visibility. Unfiltered static categories use their custom order unless explicitly sorted. Dynamic categories and categories combined with searches, filters or sorting use the archive search DSL. Favorites, counts, and suggestions always come from scoped endpoints (not the admin label directory).
 - In the reader, **Webtoon · 连续竖读** reserves manifest dimensions and observes individual images/slices inside the scrolling stage. Scrolling changes the logical page, not the tile number. **保存为阅读默认值** syncs mode, reading direction, fit and preset without overwriting unrelated preference keys. The drawer's personal note keeps the local draft on a version conflict.
 - In the console, **启动后台扫描** starts or reattaches to an active scan; **后台任务** reopens jobs after navigation. EventSource reconnects using the browser's Last-Event-ID; a scoped job snapshot supplies terminal state. Missing counters display as `—`, not fabricated zeros. The synchronous scan remains available for M1. LANraragi import is admin-only; changing the target or file invalidates the prior preview.
 

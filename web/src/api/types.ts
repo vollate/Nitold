@@ -349,7 +349,7 @@ export interface PageUpdate {
   page_offset?: number
   row_version: number
 }
-export type Sort = 'updated_at' | 'created_at' | 'title' | 'page_count' | 'last_read_at'
+export type Sort = 'updated_at' | 'created_at' | 'title' | 'page_count' | 'last_read_at' | 'random'
 export type Search = {
   library_id?: string
   q: string

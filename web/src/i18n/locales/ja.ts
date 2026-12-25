@@ -107,6 +107,7 @@ export const ja: Record<MessageKey, string> = {
   'browser.sort.created_at': '追加日時',
   'browser.sort.title': 'タイトル',
   'browser.sort.page_count': 'ページ数',
+  'browser.sort.random': 'ランダム',
   'browser.categoryOrder': 'カテゴリの既定順',
   'browser.toggleOrder': '並び順を切り替え',
   'browser.ascending': '昇順',

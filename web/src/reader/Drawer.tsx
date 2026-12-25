@@ -11,7 +11,6 @@ import { useI18n } from '../i18n'
 import { useRunPlugin } from '../plugins/RunPlugin'
 import { ErrorBox } from '../ui'
 import { X } from '../ui/Icons'
-import { parseCatalogParams } from './nextArchive'
 
 export default function Drawer({
   a,
@@ -89,11 +88,7 @@ export default function Drawer({
         {plugin.quickButton}
         {plugin.dialog}
         <ArchiveCategories archiveId={a.id} libraryId={a.library_id} />
-        <ArchiveEditor
-          a={a}
-          editor={editor}
-          searchLibraryId={parseCatalogParams(back).library_id ?? a.library_id}
-        />
+        <ArchiveEditor a={a} editor={editor} back={back} />
         {a.can_manage && (
           <div className="drawer-trash">
             <TrashButton archive={a} back={back} />

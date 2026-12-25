@@ -77,6 +77,30 @@ test('catalog URLs select category order or build the same filtered search as th
   })
 })
 
+test('catalog URL overrides each preference independently without forcing a shelf sort', () => {
+  const saved = { sort: 'page_count', order: 'asc' } as const
+  const parse = (s: string) => parseCatalogParams(s, 12, saved)
+  for (const url of [
+    '/',
+    '/?q=cat',
+    '?sort=bad&order=bad',
+    '?category=c&q=sky',
+    '?category=c&favonly=1',
+  ]) {
+    const catalog = parse(url)
+    assert.equal(catalog.categoryOnly, false)
+    assert.equal(catalog.searchParams.sort, 'page_count')
+    assert.equal(catalog.searchParams.order, 'asc')
+  }
+  assert.equal(parse('?category=c&sort=&order=bad').categoryOnly, true)
+  assert.equal(parse('?category=c&order=desc').categoryOnly, false)
+  assert.equal(parse('?category=c&order=desc').sort, 'page_count')
+  assert.equal(parse('?category=c&order=desc').order, 'desc')
+  assert.equal(parse('?sort=random').order, 'asc')
+  assert.equal(parse('?sort=title').sort, 'title')
+  assert.equal(parseCatalogParams('?category=dynamic', 12, saved, false).categoryOnly, false)
+})
+
 test('catalog queue rejects malformed history state', () => {
   assert.deepEqual(catalogQueue(queue), queue)
   assert.deepEqual(catalogQueue({ ...queue, back: '/' })?.items, [a, b])
@@ -179,6 +203,55 @@ test('direct entry uses one scoped default page; a stale queue falls back withou
   ])
   assert.equal(await resolveNextArchive({ ...fallback, queue, currentId: 'missing' }), null)
   assert.equal(calls.length, 2)
+})
+
+test('both boundaries use the actual list order, even after preferences change', async () => {
+  const ordering = { sort: 'random', order: 'asc' } as const
+  const settings = { sort: 'title', order: 'desc', perPage: 12 } as const
+  for (const back of ['/?', '/?category=dynamic', '/?q=sky']) {
+    const snapshot = { ...queue, back, ordering, items: [b], offset: 1, limit: 1, total: 3 }
+    const lookup = {
+      ...opts,
+      back,
+      settings,
+      queue: catalogQueue(snapshot),
+      fetchArchives: async (p: Search) => {
+        assert.equal(p.sort, 'random')
+        assert.equal(p.order, 'asc')
+        assert.equal(p.limit, 1)
+        return result(p.offset === 0 ? [a] : [c], 3)
+      },
+    }
+    assert.deepEqual((await resolvePrevArchive(lookup))?.prev, a)
+    const next = await resolveNextArchive(lookup)
+    assert.deepEqual(next?.next, c)
+    assert.deepEqual(next?.queue.ordering, ordering)
+    assert.equal(next?.back, back)
+    assert.equal(
+      catalogQueue({ ...snapshot, ordering: { sort: '', order: 'asc' } })?.ordering,
+      undefined,
+    )
+  }
+})
+
+test('direct reader links and old queues fall back to saved ordering', async () => {
+  const settings = { sort: 'created_at', order: 'asc', perPage: 2 } as const
+  const fetchArchives = async (p: Search) => {
+    assert.equal(p.sort, 'created_at')
+    assert.equal(p.order, 'asc')
+    assert.equal(p.limit, 2)
+    return result(p.offset ? [c] : [a, b], 3)
+  }
+  for (const history of [null, { ...queue, back: '/?' }]) {
+    const target = await resolveNextArchive({
+      ...opts,
+      back: '/',
+      settings,
+      queue: history,
+      fetchArchives,
+    })
+    assert.deepEqual(target?.next, c)
+  }
 })
 
 test('fallback at a page boundary only fetches one more page', async () => {

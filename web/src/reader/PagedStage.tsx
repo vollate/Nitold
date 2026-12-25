@@ -1,4 +1,11 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import {
+  useCallback,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react'
 import { media } from '../api/client'
 import { useI18n } from '../i18n'
 import { Refresh } from '../ui/Icons'
@@ -11,6 +18,7 @@ type CachedPage = {
   ready: Promise<void>
   decoded: boolean
   failed: boolean
+  onLoaded?: (img: HTMLImageElement) => void
 }
 
 function loadPage(url: string, priority: 'high' | 'low'): CachedPage {
@@ -48,6 +56,7 @@ function loadPage(url: string, priority: 'high' | 'low'): CachedPage {
     entry.decoded = ok
     entry.failed = !ok
     if (!ok) throw new Error(url)
+    entry.onLoaded?.(img)
   }
   // Lookahead failures may not have an active waiter yet.
   void entry.ready.catch(() => {})
@@ -58,7 +67,9 @@ export default function PagedStage({
   id,
   rid,
   pages,
+  total,
   manifest,
+  onMeasure,
   fit,
   preset,
   preload,
@@ -71,7 +82,9 @@ export default function PagedStage({
   id: string
   rid: string
   pages: number[]
+  total: number
   manifest: ArchiveDetail['pages']
+  onMeasure?: (page: number, width: number, height: number) => void
   fit: ReaderSettings['fit']
   preset: ReaderSettings['preset']
   preload: number
@@ -91,19 +104,21 @@ export default function PagedStage({
   const first = pages[0],
     last = pages[pages.length - 1]
   const cache = useRef(new Map<string, CachedPage>())
-  const swapSeq = useRef(0)
+  const [decodeVersion, recheck] = useReducer((n: number) => n + 1, 0)
   const pageURL = useCallback(
     (n: number) => media.page(id, rid, n, readerPreset(preset, manifest[n - 1])),
     [id, rid, preset, manifest],
   )
-  const target = useMemo(() => ({ pages, retry }), [pages, retry])
-  const [displayed, setDisplayed] = useState(target)
+  // Even the first pair may split after decoding (unknown dimensions or EXIF).
+  const [displayed, setDisplayed] = useState(() => ({
+    pages: pages.length === 2 ? [] : pages,
+    retry,
+  }))
   useLayoutEffect(() => {
     const entries = cache.current
     return () => entries.clear()
   }, [])
   useLayoutEffect(() => {
-    const seq = ++swapSeq.current
     const keep = new Set(displayed.pages.map(pageURL))
     function ensure(n: number, priority: 'high' | 'low') {
       const key = pageURL(n)
@@ -115,27 +130,58 @@ export default function PagedStage({
       } else if (priority === 'high' && !entry.decoded && !entry.failed) {
         entry.img.fetchPriority = 'high'
       }
+      if (onMeasure && !entry.onLoaded) {
+        entry.onLoaded = (img) => {
+          if (cache.current.get(key)?.img === img) onMeasure(n, img.naturalWidth, img.naturalHeight)
+        }
+        // Switching from single to double can reuse an already decoded page.
+        if (entry.decoded) entry.onLoaded(entry.img)
+      }
       return entry
     }
-    const active = target.pages.map((n) => ensure(n, 'high'))
-    for (const n of lookahead(first, last, manifest.length, preload)) {
+    const active = pages.map((n) => ensure(n, 'high'))
+    for (const n of lookahead(first, last, total, preload)) {
       if (!manifest[n - 1]?.original_only) ensure(n, 'low')
     }
     for (const key of cache.current.keys()) if (!keep.has(key)) cache.current.delete(key)
 
-    function commit() {
-      if (seq !== swapSeq.current) return
-      const failed = active.findIndex((entry) => entry.failed)
-      if (failed !== -1) setBroken(pageURL(target.pages[failed]))
-      else if (displayed !== target) setBroken('')
-      setDisplayed(target)
+    const failed = active.findIndex((entry) => entry.failed)
+    if (failed === -1 && !active.every((entry) => entry.decoded)) {
+      // Measurements and readiness may be batched by React. Recheck the latest
+      // plan in layout rather than committing a stale pair from this promise.
+      let cancelled = false
+      const ready = () => {
+        if (!cancelled) recheck()
+      }
+      void Promise.all(active.map((entry) => entry.ready)).then(ready, ready)
+      return () => {
+        cancelled = true
+      }
     }
-    if (active.every((entry) => entry.decoded) || active.some((entry) => entry.failed)) commit()
-    else void Promise.all(active.map((entry) => entry.ready)).then(commit, commit)
-    return () => {
-      swapSeq.current++
+    if (failed !== -1) setBroken(pageURL(pages[failed]))
+    // Lookahead measurements can rebuild the plan without changing this view.
+    // Preserve its scroll position and already mounted images in that case.
+    if (
+      displayed.pages[0] !== first ||
+      displayed.pages.at(-1) !== last ||
+      displayed.retry !== retry
+    ) {
+      if (failed === -1) setBroken('')
+      setDisplayed({ pages, retry })
     }
-  }, [target, displayed, first, last, manifest, pageURL, preload])
+  }, [
+    pages,
+    retry,
+    displayed,
+    first,
+    last,
+    total,
+    manifest,
+    pageURL,
+    preload,
+    onMeasure,
+    decodeVersion,
+  ])
   const alignPage = useCallback(() => {
     const s = stage.current
     if (s) s.scrollLeft = fit === 'original' && rtl ? s.scrollWidth - s.clientWidth : 0
@@ -215,7 +261,10 @@ export default function PagedStage({
                 decoding="sync"
                 src={url}
                 style={{ '--share': 100 / displayed.pages.length + '%' } as CSSProperties}
-                onLoad={fit === 'original' && rtl ? alignPage : undefined}
+                onLoad={({ currentTarget: img }) => {
+                  onMeasure?.(n, img.naturalWidth, img.naturalHeight)
+                  if (fit === 'original' && rtl) alignPage()
+                }}
                 onError={() => setBroken(url)}
               />
             )

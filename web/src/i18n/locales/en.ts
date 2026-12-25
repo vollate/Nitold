@@ -105,6 +105,7 @@ export const en = {
   'browser.sort.created_at': 'Date added',
   'browser.sort.title': 'Title',
   'browser.sort.page_count': 'Page count',
+  'browser.sort.random': 'Random',
   'browser.categoryOrder': 'Category order',
   'browser.toggleOrder': 'Reverse sort order',
   'browser.ascending': 'Ascending',

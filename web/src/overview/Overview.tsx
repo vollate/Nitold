@@ -47,7 +47,6 @@ function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: strin
     tab = a?.can_manage && params.get('tab') === 'edit' ? 'overview.edit' : 'overview.pages',
     readPath = '/read/' + encodeURIComponent(archiveId),
     readerState = { back, queue, from: '/archives/' + encodeURIComponent(archiveId) },
-    catalogLibrary = new URLSearchParams(back.slice(1)).get('library_id'),
     update = (next: ArchiveDetail) => client.setQueryData(key, next)
   const editor = useMetadataEditor(a, update)
   function setTab(section: (typeof sections)[number]) {
@@ -157,7 +156,7 @@ function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: strin
                             className="pill tag tag-link"
                             style={tagStyle(l)}
                             key={l.id}
-                            to={tagSearchHref(l, catalogLibrary || a.library_id)}
+                            to={tagSearchHref(l, a.library_id, back)}
                             title={t('browser.filter', { label: l.normalized_key })}
                           >
                             {l.name}
@@ -186,11 +185,7 @@ function ArchiveOverview({ archiveId, userId, role }: Props & { archiveId: strin
               </nav>
             )}
             {tab === 'overview.edit' ? (
-              <ArchiveEditor
-                a={a}
-                searchLibraryId={catalogLibrary || a.library_id}
-                editor={editor}
-              />
+              <ArchiveEditor a={a} back={back} editor={editor} />
             ) : (
               <PageGrid
                 a={a}

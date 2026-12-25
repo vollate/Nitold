@@ -42,6 +42,27 @@ test('reserved and non-token namespaces use the existing literal search syntax',
   assert.equal(labelTerm(label('read:a*b?')), '*"read:a*b?"')
 })
 
+test('tag links preserve just the catalog library and valid, explicit ordering overrides', () => {
+  const tag = label('artist:sky')
+  assert.equal(
+    tagSearchHref(
+      tag,
+      'lib',
+      '/?q=old&library_id=other&category=c&newonly=1&limit=2&offset=2&sort=title&order=asc',
+    ),
+    '/?q=artist%3Asky&library_id=other&sort=title&order=asc',
+  )
+  assert.equal(
+    tagSearchHref(tag, 'lib', '/?sort=random&order=bad'),
+    '/?q=artist%3Asky&library_id=lib&sort=random',
+  )
+  assert.equal(
+    tagSearchHref(tag, 'lib', '/?category=c&sort=&order=desc'),
+    '/?q=artist%3Asky&library_id=lib&order=desc',
+  )
+  assert.equal(tagSearchHref(tag, 'lib', '/?category=c'), '/?q=artist%3Asky&library_id=lib')
+})
+
 test('tag URLs encode one query and only the optional library filter', () => {
   assert.equal(tagSearchHref(label(':untag')), '/?q=untag')
   assert.equal(tagSearchHref(label('artist:a b'), ''), '/?q=artist%3A%22a+b%22')

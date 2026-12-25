@@ -784,6 +784,13 @@ test('catalog restores cached pages on return but scrolls to results on explicit
   assert.deepEqual(offsets, [0, 24])
 })
 
+function readerImage(route, width, height) {
+  return route.fulfill({
+    contentType: 'image/svg+xml',
+    body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%"/></svg>`,
+  })
+}
+
 async function setupReaderCatalog(t, readerSettings, pageCounts = [5, 5, 5], plugins = []) {
   const { origin, page } = await setup(t, layoutViewports[0], 'en', plugins)
   const books = ['a', 'b', 'c'].map((id, i) => ({
@@ -798,16 +805,14 @@ async function setupReaderCatalog(t, readerSettings, pageCounts = [5, 5, 5], plu
     labels: [],
     pages: Array.from({ length: pageCounts[i] }, (_, n) => ({
       page_no: n + 1,
-      width: 200,
-      height: 100,
+      width: 100,
+      height: 200,
     })),
   }))
   const offsets = [],
     events = []
   let prefs = { ...emptyPrefs, reader_settings: readerSettings }
-  await page.route('**/media/v1/**', (r) =>
-    r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' }),
-  )
+  await page.route('**/media/v1/**', (r) => readerImage(r, 100, 200))
   await page.route('**/api/v1/**', (r) => {
     const req = r.request(),
       url = new URL(req.url()),
@@ -850,6 +855,238 @@ async function setupReaderCatalog(t, readerSettings, pageCounts = [5, 5, 5], plu
   await page.route('**/reader-settings', archiveSettingsFixture())
   return { origin, page, offsets, events, books }
 }
+
+async function savedBrowserSettings(page) {
+  await page.waitForFunction(
+    () => JSON.parse(localStorage.getItem('nitold.browser.u'))?.pending.length === 0,
+  )
+  const prefs = await page.evaluate(async () => (await fetch('/api/v1/me/preferences')).json())
+  return prefs.ui_settings.browser
+}
+
+async function checkCatalogOrder(page, sort, order) {
+  const select = page.getByLabel('Sort by')
+  await page.locator('article[data-id]').first().waitFor()
+  assert.equal(await select.inputValue(), sort)
+  const reverse = page.getByRole('button', { name: 'Reverse sort order' })
+  assert.equal(await reverse.isDisabled(), !sort)
+  assert.equal(await reverse.getAttribute('title'), order === 'asc' ? 'Ascending' : 'Descending')
+}
+
+test('catalog order survives searches, filters, all tag links, settings, home and deep links', async (t) => {
+  const { page, origin, books } = await setupReaderCatalog(t, {})
+  await page.setViewportSize(layoutViewports[1])
+  const artist = {
+    id: 1,
+    namespace: 'artist',
+    name: 'Sky',
+    normalized_key: 'artist:sky',
+    archive_count: 3,
+  }
+  books[0].labels = [
+    artist,
+    { id: 2, namespace: 'group', name: 'Moon', normalized_key: 'group:moon' },
+  ]
+  await page.route('**/api/v1/labels?*', (r) => r.fulfill({ json: { items: [artist] } }))
+  await page.route('**/api/v1/libraries', (r) =>
+    r.fulfill({ json: { items: [{ id: 'lib', name: 'Shelf', archive_count: 3 }] } }),
+  )
+  const input = page.locator('#search')
+  const first = page.locator('article[data-id="a"]')
+  const check = () => checkCatalogOrder(page, 'created_at', 'asc')
+  async function search(action, query, library = null) {
+    const request = page.waitForRequest((r) => {
+      const { pathname, searchParams } = new URL(r.url())
+      return (
+        pathname === '/api/v1/archives' &&
+        searchParams.get('q') === query &&
+        searchParams.get('library_id') === library
+      )
+    })
+    await action()
+    const params = new URL((await request).url()).searchParams
+    assert.equal(params.get('sort'), 'created_at')
+    assert.equal(params.get('order'), 'asc')
+    await check()
+  }
+  await page.goto(origin + '/')
+  await page.getByLabel('Sort by').selectOption('created_at')
+  await page.getByRole('button', { name: 'Reverse sort order' }).click()
+  const saved = await savedBrowserSettings(page)
+  assert.equal(saved.sort, 'created_at')
+  assert.equal(saved.order, 'asc')
+  await search(async () => {
+    await input.fill('Work')
+    await input.press('Enter')
+  }, 'Work')
+  await input.fill('artist:sk')
+  await search(() => page.getByRole('option', { name: 'artist:sky 3' }).click(), 'artist:sky ')
+  await search(() => first.getByTitle('group:moon').click(), 'artist:sky group:moon')
+  let q = '(artist:sky group:moon)'
+  for (const [name, flag] of [
+    ['New Only', 'new:true'],
+    ['Untagged Only', 'untag'],
+    ['Favorites only', 'favorite:true'],
+  ]) {
+    q += ' AND ' + flag
+    await search(() => page.getByLabel(name).check(), q)
+  }
+  await search(() => page.getByLabel('Select library').selectOption('lib'), q, 'lib')
+  await search(() => page.getByRole('button', { name: 'Clear', exact: true }).click(), null, 'lib')
+  await first.locator('.book-title').click()
+  await search(
+    () => page.locator('.overview-hero .tag-link').getByText('Sky', { exact: true }).click(),
+    'artist:sky',
+    'lib',
+  )
+  await first.locator('a.cover').click()
+  await page.getByRole('button', { name: 'Work details (I)' }).click()
+  await search(
+    () => page.locator('.drawer .tag-link').filter({ hasText: 'group:moon' }).click(),
+    'group:moon',
+    'lib',
+  )
+  await openSettings(page, 'Settings')
+  await page.locator('.settings-shell > a').click()
+  await check()
+  await page.locator('a.brand').click()
+  await page.waitForURL(origin + '/')
+  await check()
+  await page.reload()
+  await check()
+  // A fresh tab can use the per-user cache even if preferences are offline.
+  const tab = await page.context().newPage()
+  tab.setDefaultTimeout(5000)
+  await tab.route('**/media/v1/**', (r) => readerImage(r, 100, 200))
+  await tab.route('**/api/v1/**', (route) => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/me/preferences')) return route.abort()
+    if (pathname.endsWith('/auth/me')) return route.fulfill({ json: { id: 'u', role: 'user' } })
+    if (pathname.endsWith('/archives'))
+      return route.fulfill({ json: { items: books, total: books.length } })
+    return route.fulfill({ json: { items: [] } })
+  })
+  await tab.goto(origin + '/')
+  await checkCatalogOrder(tab, 'created_at', 'asc')
+  await tab.close()
+  const writes = []
+  page.on('request', (r) => {
+    if (r.method() === 'PUT' && r.url().endsWith('/me/preferences')) writes.push(r.postDataJSON())
+  })
+  await page.goto(origin + '/?sort=title&order=desc')
+  await checkCatalogOrder(page, 'title', 'desc')
+  await first.locator('.book-title').click()
+  await page.locator('.overview-hero .tag-link').first().click()
+  await checkCatalogOrder(page, 'title', 'desc')
+  await first.locator('a.cover').click()
+  await page.getByRole('button', { name: 'Work details (I)' }).click()
+  await page.locator('.drawer .tag-link').last().click()
+  await checkCatalogOrder(page, 'title', 'desc')
+  await page.locator('a.brand').click()
+  await check()
+  assert.deepEqual(await savedBrowserSettings(page), saved)
+  assert.deepEqual(writes, [])
+})
+
+test('static category order is local; searches, filters and dynamic categories use saved order', async (t) => {
+  const { origin, page, books } = await setupReaderCatalog(t, {})
+  await page.setViewportSize(layoutViewports[1])
+  books[0].labels = [{ id: 1, namespace: 'artist', name: 'Sky', normalized_key: 'artist:sky' }]
+  const categories = ['static', 'dynamic'].map((kind) => ({
+    id: kind,
+    name: kind,
+    library_id: 'lib',
+    kind,
+    enabled: true,
+    visibility: 'personal',
+    archive_count: 3,
+  }))
+  await page.route('**/api/v1/categories', (r) => r.fulfill({ json: { items: categories } }))
+  await page.route('**/categories/static/archives?*', (r) =>
+    r.fulfill({ json: { items: [...books].reverse(), total: 3 } }),
+  )
+  await page.goto(origin + '/')
+  const sort = page.getByLabel('Sort by')
+  const clear = page.getByRole('button', { name: 'Clear search query' })
+  await sort.selectOption('random')
+  await page.getByRole('button', { name: 'Reverse sort order' }).click()
+  assert.equal((await savedBrowserSettings(page)).sort, 'random')
+  await page.locator('.category-name').getByText('static', { exact: true }).click()
+  await checkCatalogOrder(page, '', 'asc')
+  assert.equal(await page.locator('article').first().getAttribute('data-id'), 'c')
+  const input = page.locator('#search')
+  await input.fill('Work')
+  await input.press('Enter')
+  await checkCatalogOrder(page, 'random', 'asc')
+  await clear.click()
+  await checkCatalogOrder(page, '', 'asc')
+  const tagSearch = page.waitForRequest(
+    (r) => new URL(r.url()).searchParams.get('q') === '(artist:sky) AND category:"static"',
+  )
+  await page.locator('article').getByTitle('artist:sky').click()
+  const params = new URL((await tagSearch).url()).searchParams
+  assert.equal(params.get('sort'), 'random')
+  assert.equal(params.get('order'), 'asc')
+  await checkCatalogOrder(page, 'random', 'asc')
+  await clear.click()
+  await page.getByLabel('Favorites only').check()
+  await checkCatalogOrder(page, 'random', 'asc')
+  await page.getByLabel('Favorites only').uncheck()
+  await sort.selectOption('page_count')
+  await sort.selectOption('')
+  await checkCatalogOrder(page, '', 'asc')
+  const saved = await savedBrowserSettings(page)
+  assert.equal(saved.sort, 'page_count')
+  assert.equal(saved.order, 'asc')
+  await page.getByRole('button', { name: 'All works' }).click()
+  await checkCatalogOrder(page, 'page_count', 'asc')
+  await page.locator('.category-name').getByText('dynamic', { exact: true }).click()
+  await checkCatalogOrder(page, 'page_count', 'asc')
+  assert.equal(await sort.locator('option[value=""]').count(), 0)
+})
+
+test('reader follows the saved catalog order across pages without URL overrides', async (t) => {
+  const { origin, page, books } = await setupReaderCatalog(t, {}, [5, 7, 3])
+  const requests = []
+  await page.route('**/api/v1/archives?*', (r) => {
+    const { sort, order, limit, offset } = Object.fromEntries(
+      new URL(r.request().url()).searchParams,
+    )
+    requests.push([sort, order, Number(offset)])
+    const rows =
+      sort === 'page_count'
+        ? [...books].sort((a, b) => (a.page_count - b.page_count) * (order === 'asc' ? 1 : -1))
+        : books
+    return r.fulfill({ json: { total: rows.length, items: rows.slice(+offset, +offset + +limit) } })
+  })
+  await page.goto(origin + '/')
+  await page.getByLabel('Sort by').selectOption('page_count')
+  await page.getByRole('button', { name: 'Reverse sort order' }).click()
+  await savedBrowserSettings(page)
+  // Force cloud hydration, then re-enter the same list with only a page size.
+  await page.evaluate(() => localStorage.removeItem('nitold.browser.u'))
+  requests.length = 0
+  await page.reload()
+  await checkCatalogOrder(page, 'page_count', 'asc')
+  assert.deepEqual(requests, [['page_count', 'asc', 0]])
+  const ids = await page.locator('article').evaluateAll((rows) => rows.map((r) => r.dataset.id))
+  assert.deepEqual(ids, ['c', 'a', 'b'])
+  requests.length = 0
+  await page.goto(origin + '/?limit=1')
+  await page.locator('article[data-id="c"] a.cover').click()
+  const nav = page.locator('.reader-nav')
+  await nav.getByRole('button', { name: 'Next work: Work a' }).click()
+  await nav.getByRole('button', { name: 'Next work: Work b' }).waitFor()
+  assert.deepEqual(
+    requests,
+    [0, 1, 2].map((offset) => ['page_count', 'asc', offset]),
+  )
+  await nav.getByRole('button', { name: 'Previous work: Work c' }).click()
+  await page.waitForURL(origin + '/read/c')
+  await page.locator('.reader-head > a').click()
+  await page.waitForURL(origin + '/?limit=1')
+  await checkCatalogOrder(page, 'page_count', 'asc')
+})
 
 for (const reader of [false, true]) {
   test(`${reader ? 'Reader drawer' : 'Overview'} confirms moving a gallery to the recycle bin and returns to the catalog`, async (t) => {
@@ -1403,6 +1640,164 @@ test('reader hides unsupported native fullscreen and consumes settings dismissal
   }
 })
 
+async function checkReaderSpread(page, total, pages) {
+  const position = pages.length === 1 ? 'only-child' : 'first-child'
+  await page.locator(`.sheets img:${position}[alt="Page ${pages[0]}"]`).waitFor()
+  const images = page.locator('.sheets img')
+  assert.deepEqual(
+    await images.evaluateAll((els) => els.map((e) => e.alt)),
+    pages.map((n) => `Page ${n}`),
+  )
+  assert.equal(await page.locator('.page-readout').innerText(), `${pages.join('–')} / ${total}`)
+  assert.equal(await page.getByRole('slider').inputValue(), String(pages[0]))
+  if (pages.length === 1) {
+    const rect = await images.boundingBox()
+    assert.ok(Math.abs(rect.x + rect.width / 2 - page.viewportSize().width / 2) < 1)
+  }
+}
+
+test('double paging isolates a wide sheet at all scales and turns one spread in either direction', async (t) => {
+  const { origin, page, books } = await setupReaderCatalog(t, { mode: 'double' }, [6])
+  Object.assign(books[0].pages[3], { width: 1080, height: 720 })
+  await page.route('**/pages/4?*', (r) => readerImage(r, 1080, 720))
+  await page.setViewportSize(layoutViewports[1])
+  await page.goto(`${origin}/read/a`)
+  const check = (...pages) => checkReaderSpread(page, 6, pages)
+  await check(1)
+  await page.locator('.zone.left').click()
+  await check(2, 3)
+  await page.locator('.stage').dispatchEvent('wheel', { deltaY: 90 })
+  await check(4)
+  await assertFitHeight(page, 1)
+  for (const fit of ['height', 'width', 'original']) {
+    if (fit !== 'height') {
+      await settingsButton(page).click()
+      await page.getByLabel('Page scaling').selectOption(fit)
+      await page.keyboard.press('Escape')
+    }
+    await check(4)
+    const sheet = page.locator(`.fit-${fit} .sheets img`)
+    const { share, width, available, overflow, natural } = await sheet.evaluate((img) => {
+      const stage = img.closest('.stage')
+      return {
+        share: getComputedStyle(img).getPropertyValue('--share'),
+        width: img.getBoundingClientRect().width,
+        available: stage.clientWidth,
+        overflow: stage.scrollWidth - stage.clientWidth,
+        natural: img.naturalWidth,
+      }
+    })
+    assert.equal(share, '100%')
+    assert.equal(natural, 1080)
+    assert.ok(width > available / 2)
+    assert.equal(overflow, 0)
+    if (fit === 'width') assert.equal(width, available)
+    if (fit === 'original') assert.equal(width, natural)
+  }
+  await page.getByRole('slider').focus()
+  for (const pages of [[5, 6], [6]]) {
+    await page.keyboard.press('ArrowLeft')
+    await check(...pages)
+  }
+  for (const pages of [[5, 6], [4], [2, 3], [1]]) {
+    await page.keyboard.press('ArrowRight')
+    await check(...pages)
+  }
+})
+
+test('all-landscape works without a cover offset are not finished on the penultimate page', async (t) => {
+  const { origin, page, books } = await setupReaderCatalog(
+    t,
+    { mode: 'double', cover_offset: false },
+    [4],
+  )
+  const book = books[0]
+  book.current_page = 3
+  book.openStatus = 'read'
+  for (const p of book.pages) Object.assign(p, { width: 1600, height: 900 })
+  await page.route('**/pages/*', (r) => readerImage(r, 1600, 900))
+  await page.goto(`${origin}/read/a`)
+  await checkReaderSpread(page, 4, [3])
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  await page.keyboard.press('ArrowLeft')
+  await checkReaderSpread(page, 4, [4])
+  for (const n of [3, 2, 1]) {
+    await page.keyboard.press('ArrowRight')
+    await checkReaderSpread(page, 4, [n])
+  }
+})
+
+test('unprobed double pages split before the initial or subsequent pair is mounted', async (t) => {
+  const { origin, page, books } = await setupReaderCatalog(
+    t,
+    { mode: 'double', preload_pages: 0 },
+    [9],
+  )
+  for (const p of books[0].pages) p.width = p.height = 0
+  for (const n of [4, 7]) await page.route(`**/pages/${n}?*`, (r) => readerImage(r, 1400, 1000))
+  await page.addInitScript(() => {
+    window.pairedWide = false
+    new MutationObserver(() => {
+      if (document.querySelector('.sheets img:is([alt="Page 4"],[alt="Page 7"]):not(:only-child)'))
+        window.pairedWide = true
+    }).observe(document, { subtree: true, childList: true })
+  })
+  await page.goto(`${origin}/read/a?page=4`)
+  await checkReaderSpread(page, 9, [4])
+  for (const pages of [[5, 6], [7], [8, 9]]) {
+    await page.keyboard.press('ArrowLeft')
+    await checkReaderSpread(page, 9, pages)
+  }
+  for (const pages of [[7], [5, 6], [4], [2, 3]]) {
+    await page.keyboard.press('ArrowRight')
+    await checkReaderSpread(page, 9, pages)
+  }
+  assert.equal(await page.evaluate(() => window.pairedWide), false)
+})
+
+test('lookahead uses EXIF display dimensions and discards them when switching presets', async (t) => {
+  const { origin, page } = await setupReaderCatalog(t, { mode: 'double' }, [5])
+  const jpeg = Buffer.from(
+    await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 100
+      canvas.height = 200
+      return canvas.toDataURL('image/jpeg').split(',')[1]
+    }),
+    'base64',
+  )
+  // APP1: little-endian TIFF with a single Orientation=6 (rotate 90°) tag.
+  const exif = Buffer.from(
+    'ffe1002245786966000049492a0008000000010012010300010000000600000000000000',
+    'hex',
+  )
+  const rotated = Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)])
+  await page.route('**/pages/3?*', (route) =>
+    route.fulfill({
+      contentType: 'image/jpeg',
+      body:
+        new URL(route.request().url()).searchParams.get('preset') === 'original' ? rotated : jpeg,
+    }),
+  )
+  const preloaded = page.waitForResponse('**/pages/3?*')
+  await page.goto(`${origin}/read/a`)
+  await preloaded
+  await checkReaderSpread(page, 5, [1])
+  await page.keyboard.press('ArrowLeft')
+  await checkReaderSpread(page, 5, [2])
+  await page.keyboard.press('ArrowLeft')
+  await checkReaderSpread(page, 5, [3])
+  assert.equal(await page.locator('.sheets img').evaluate((img) => img.naturalWidth), 200)
+  await settingsButton(page).click()
+  await page.getByLabel('Image preset').selectOption('desktop')
+  await page.keyboard.press('Escape')
+  await page.locator('.sheets img[alt="Page 3"]:nth-child(2)').waitFor()
+  assert.equal(await page.locator('.page-readout').innerText(), '2–3 / 5')
+  assert.equal(await page.getByRole('slider').inputValue(), '3')
+  await page.keyboard.press('ArrowLeft')
+  await checkReaderSpread(page, 5, [4, 5])
+})
+
 test('double paging walks overlapping back covers symmetrically before switching works', async (t) => {
   const { origin, page } = await setupReaderCatalog(t, { mode: 'double' }, [6, 5, 1])
   for (const [id, expected] of [
@@ -1411,20 +1806,7 @@ test('double paging walks overlapping back covers symmetrically before switching
   ]) {
     await page.goto(`${origin}/read/${id}`)
     const total = expected.at(-1)[0]
-    async function check(pages) {
-      await page.locator(`.sheets img:first-child[alt="Page ${pages[0]}"]`).waitFor()
-      const images = page.locator('.sheets img')
-      assert.deepEqual(
-        await images.evaluateAll((els) => els.map((e) => e.alt)),
-        pages.map((n) => `Page ${n}`),
-      )
-      assert.equal(await page.locator('.page-readout').innerText(), `${pages.join('–')} / ${total}`)
-      assert.equal(await page.getByRole('slider').inputValue(), String(pages[0]))
-      if (pages.length === 1) {
-        const rect = await images.boundingBox()
-        assert.ok(Math.abs(rect.x + rect.width / 2 - page.viewportSize().width / 2) < 1)
-      }
-    }
+    const check = (pages) => checkReaderSpread(page, total, pages)
     await check(expected[0])
     for (const pages of expected.slice(1)) {
       await page.keyboard.press('ArrowLeft')
@@ -1463,6 +1845,41 @@ test('double paging walks overlapping back covers symmetrically before switching
   assert.equal(new URL(page.url()).pathname, '/read/b')
   await page.locator('.zone.left').click()
   await page.getByRole('heading', { name: 'Work c' }).waitFor()
+})
+
+test('double-page arrow keys turn one spread per press after scrubbing or focusing the slider', async (t) => {
+  const { origin, page } = await setupReaderCatalog(t, { mode: 'double' }, [6])
+  await page.goto(`${origin}/read/a`)
+  const slider = page.locator('.reader-nav input[type=range]')
+  const readout = page.locator('.page-readout')
+  async function expectSpread(label, value) {
+    assert.equal(await readout.innerText(), `${label} / 6`)
+    assert.equal(await slider.inputValue(), String(value))
+  }
+  await expectSpread('1', 1)
+
+  // Clicking the progress slider must release focus so single arrow presses advance spreads.
+  const box = await slider.boundingBox()
+  await page.mouse.click(box.x + box.width * 0.7, box.y + box.height / 2)
+  assert.equal(await slider.evaluate((el) => document.activeElement === el), false)
+  await page.keyboard.press('Home')
+  await expectSpread('1', 1)
+  await page.keyboard.press('ArrowLeft')
+  await expectSpread('2–3', 2)
+  await page.keyboard.press('ArrowLeft')
+  await expectSpread('4–5', 4)
+
+  // Even when the slider itself has keyboard focus (e.g. via Tab), arrows step by full spread.
+  await slider.focus()
+  assert.equal(await slider.evaluate((el) => document.activeElement === el), true)
+  await page.keyboard.press('ArrowRight')
+  await expectSpread('2–3', 2)
+  await page.keyboard.press('ArrowLeft')
+  await expectSpread('4–5', 4)
+  await page.keyboard.press('ArrowUp')
+  await expectSpread('6', 6)
+  await page.keyboard.press('ArrowDown')
+  await expectSpread('4–5', 4)
 })
 
 test('finished work prompt respects explicit jumps, durable choices and reading position', async (t) => {
@@ -5351,6 +5768,7 @@ test('catalog cards, display preferences and deep-linked search/category paginat
   const order = page.getByRole('button', { name: 'Reverse sort order' })
   await order.click()
   await page.waitForURL((url) => url.searchParams.get('order') === 'asc')
+  await savedBrowserSettings(page)
   await page.goto(origin + '/?category=c&offset=384')
   await pager.locator('[aria-current="page"]').filter({ hasText: '2' }).waitFor()
   assert.equal(new URL(page.url()).searchParams.get('offset'), '48')
@@ -5362,6 +5780,8 @@ test('catalog cards, display preferences and deep-linked search/category paginat
     hideTime: true,
     autoSaveMetadata: false,
     completedReopen: 'ask',
+    sort: 'updated_at',
+    order: 'asc',
     perPage: 48,
     columns: 8,
   })

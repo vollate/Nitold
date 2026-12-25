@@ -43,7 +43,14 @@ import {
   subscribeLocalProgress,
   updateLocalPage,
 } from './localProgress'
-import { nextSpreadPage, prevSpreadPage, spread } from './pages'
+import {
+  buildSpreadPlan,
+  detectWidePages,
+  nextSpreadAt,
+  prevSpreadAt,
+  spreadAt,
+  type PageSize,
+} from './pages'
 import PagedStage from './PagedStage'
 import {
   catalogQueue,
@@ -380,6 +387,33 @@ export function Viewport({
   const { mode, fit, preset, cover_offset: offset } = settings
   const double = mode === 'double',
     total = a.page_count
+  const id = a.id,
+    rid = initial.open.revision_id
+  // Scope natural dimensions to the same source as PagedStage's image cache.
+  // A desktop rendition can have a different orientation from its original.
+  const source = JSON.stringify([id, rid, preset])
+  const [sizes, setSizes] = useState(() => ({ source, map: new Map<number, PageSize>() }))
+  if (sizes.source !== source) setSizes({ source, map: new Map() })
+  const measure = useCallback(
+    (n: number, width: number, height: number) => {
+      if (width <= 0 || height <= 0) return
+      setSizes((current) => {
+        if (current.source !== source) return current
+        const previous = current.map.get(n) ?? a.pages[n - 1]
+        if (previous?.width === width && previous.height === height) return current
+        return { source, map: new Map(current.map).set(n, { width, height }) }
+      })
+    },
+    [source, a.pages],
+  )
+  const wide = useMemo(
+    () => (double ? detectWidePages(total, a.pages, sizes.map) : undefined),
+    [double, total, a.pages, sizes.map],
+  )
+  const plan = useMemo(
+    () => buildSpreadPlan(total, double, offset, wide),
+    [total, double, offset, wide],
+  )
   const { completedReopen, pending, rowVersion } = useCompletedReopen()
   const savedPage = initial.open.current_page || 1
   const [reopen] = useState(() => {
@@ -388,7 +422,7 @@ export function Viewport({
       total > 1 &&
       savedPage > 1 &&
       initial.open.read_status !== 'unread' &&
-      nextSpreadPage(savedPage, total, double, offset) === null
+      nextSpreadAt(plan, savedPage) === null
     if (!finishedAtEnd) return null
     // A direct link can resolve before the browser preferences finish hydrating.
     // A pending choice may have been acknowledged while /open was in flight.
@@ -457,8 +491,6 @@ export function Viewport({
   const strip = useRef<StripHandle>(null)
   const mounted = useRef(true),
     nav = useNavigate()
-  const id = a.id,
-    rid = initial.open.revision_id
   const [writer] = useState(() => {
     if (local)
       return {
@@ -553,9 +585,9 @@ export function Viewport({
       flush()
     }
   }, [writer])
-  const pages = useMemo(() => spread(page, total, double, offset), [page, total, double, offset]),
-    nextPage = nextSpreadPage(page, total, double, offset),
-    prevPage = prevSpreadPage(page, total, double, offset),
+  const pages = spreadAt(plan, page),
+    nextPage = nextSpreadAt(plan, page),
+    prevPage = prevSpreadAt(plan, page),
     first = pages[0],
     last = pages[pages.length - 1],
     pageRange = scrubPage ?? (first === last ? first : `${first}–${last}`)
@@ -564,6 +596,7 @@ export function Viewport({
     libraryId: a.library_id,
     back,
     queue: catalogQueue(loc.state?.queue),
+    settings: displaySettings(initial.prefs?.ui_settings?.browser),
     fetchArchives: api.archives,
     fetchCategoryArchives: api.listCategoryArchives,
   }))
@@ -774,6 +807,8 @@ export function Viewport({
     setScrubbing(false)
     turn(scrubPage ?? Number(e.currentTarget.value))
     setScrubPage(null)
+    // Release pointer focus so arrow keys and shortcuts keep controlling spreads.
+    e.currentTarget.blur()
   }
   async function mark() {
     setBusy(true)
@@ -907,11 +942,13 @@ export function Viewport({
           />
         ) : (
           <PagedStage
-            key={JSON.stringify([id, rid, preset])}
+            key={source}
             id={id}
             rid={rid}
             pages={pages}
+            total={total}
             manifest={a.pages}
+            onMeasure={double ? measure : undefined}
             rtl={rtl}
             settingsOpen={settingsOpen}
             fit={fit}
@@ -972,6 +1009,18 @@ export function Viewport({
               e.currentTarget.setPointerCapture(e.pointerId)
             }}
             onChange={(e) => (scrubbing ? setScrubPage(+e.target.value) : turn(+e.target.value))}
+            onKeyDown={(e) => {
+              if (!double || busy || scrubbing || e.ctrlKey || e.metaKey || e.altKey) return
+              let forward: boolean | null = null
+              if (e.key === 'ArrowLeft') forward = navRtl
+              else if (e.key === 'ArrowRight') forward = !navRtl
+              else if (e.key === 'ArrowUp') forward = true
+              else if (e.key === 'ArrowDown') forward = false
+              if (forward === null) return
+              e.preventDefault()
+              const target = forward ? nextPage : prevPage
+              if (target !== null) turn(target)
+            }}
             onPointerUp={commitScrub}
             onPointerCancel={commitScrub}
             onLostPointerCapture={commitScrub}

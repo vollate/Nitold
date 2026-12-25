@@ -18,6 +18,18 @@ func TestCompileRejectsInvalidOptions(t *testing.T) {
 		}
 	}
 }
+func TestRandomOrderSupportsStablePaging(t *testing.T) {
+	key := "-1234567890123"
+	for order, dir := range map[string]string{"asc": "ASC", "desc": "DESC"} {
+		o := Options{Sort: "random", Order: order}
+		after := &cursor{LastID: uuid.New(), LastSortVal: &key}
+		sql, _, err := query(authz.UserPolicy{}, o, nil, after, nil)
+		if err != nil || !strings.Contains(sql, "hashtextextended(a.id::text") || !strings.Contains(sql, "::text::bigint") || !strings.Contains(sql, "ORDER BY sort_key "+dir+" NULLS LAST,id "+dir) {
+			t.Fatalf("random %s: %v, %s", order, err, sql)
+		}
+	}
+}
+
 func TestBindLiteralAndEmptyScope(t *testing.T) {
 	q := `title:"hello%_"`
 	sql, args, err := compile(authz.UserPolicy{}, Options{Q: q})

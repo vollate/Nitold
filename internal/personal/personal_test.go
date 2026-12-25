@@ -58,8 +58,10 @@ func TestPersonalValidation(t *testing.T) {
 			t.Fatal(raw, err)
 		}
 	}
-	if !validObject(json.RawMessage(`{"pages":[1,2]}`)) {
-		t.Fatal("object rejected")
+	for _, raw := range []string{`{"pages":[1,2]}`, `{"browser":{"perPage":24}}`, `{"browser":{"sort":"random","order":"asc"}}`} {
+		if !validObject(json.RawMessage(raw)) {
+			t.Fatalf("object rejected: %s", raw)
+		}
 	}
 	_, err := s.UpdateArchiveReaderSettings(ctx, id, nil, id, json.RawMessage(`{}`), -1)
 	if err != ErrInvalidInput {

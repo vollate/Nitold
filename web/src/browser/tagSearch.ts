@@ -1,4 +1,5 @@
 import type { Label } from '../api/types'
+import { validOrder, validSort } from './display.ts'
 
 // Older cached responses can contain the internal Gate association.
 export function isUserLabel(l: Label) {
@@ -19,8 +20,16 @@ export function labelTerm(l: Label) {
   return ns + ':' + (/[\s(),"\\$]/.test(name) ? quote(name) : name)
 }
 
-export function tagSearchHref(label: Label, libraryId?: string): string {
+export function tagSearchHref(label: Label, fallbackLibrary?: string, back = '/'): string {
+  // Keep explicit overrides, not the old query, category, filters or pagination.
+  // Absent fields continue to follow the signed-in user's display preferences.
+  const source = new URLSearchParams(back.slice(1))
+  const libraryId = source.get('library_id') || fallbackLibrary
+  const sort = source.get('sort'),
+    order = source.get('order')
   const params = new URLSearchParams({ q: labelTerm(label) })
   if (libraryId) params.set('library_id', libraryId)
+  if (validSort(sort)) params.set('sort', sort)
+  if (validOrder(order)) params.set('order', order)
   return '/?' + params
 }

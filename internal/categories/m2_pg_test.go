@@ -115,7 +115,7 @@ func TestM2Postgres(t *testing.T) {
 	_, err = ps.OpenArchive(ctx, reader, rp, a)
 	ok(err)
 	ok(ps.SetReadStatus(ctx, reader, rp, b, "read"))
-	for _, sort := range []string{"title", "page_count", "created_at", "updated_at", "last_read_at"} {
+	for _, sort := range []string{"title", "page_count", "created_at", "updated_at", "last_read_at", "random"} {
 		for _, order := range []string{"asc", "desc"} {
 			o := search.Options{LibraryID: &lib, Sort: sort, Order: order}
 			all, e := ss.Search(ctx, reader, rp, o)

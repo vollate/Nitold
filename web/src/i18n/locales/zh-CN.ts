@@ -103,6 +103,7 @@ export const zhCN: Record<MessageKey, string> = {
   'browser.sort.created_at': '入库时间',
   'browser.sort.title': '标题',
   'browser.sort.page_count': '页数',
+  'browser.sort.random': '随机',
   'browser.categoryOrder': '分类默认顺序',
   'browser.toggleOrder': '切换排序方向',
   'browser.ascending': '升序',

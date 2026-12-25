@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { isUserLabel } from '../src/browser/tagSearch.ts'
 import {
   cardLabels,
+  catalogSorts,
   defaults,
   displaySettings,
   jumpPage,
@@ -59,6 +60,21 @@ test('reopening finished works defaults to asking and only accepts exact modes',
     assert.equal(displaySettings({ completedReopen }).completedReopen, completedReopen)
   for (const completedReopen of [undefined, null, false, 1, {}, ['stay'], 'Restart', 'stay ', ''])
     assert.equal(displaySettings({ completedReopen }).completedReopen, 'ask')
+})
+
+test('catalog sorting round-trips in display settings and rejects invalid fields independently', () => {
+  for (const sort of catalogSorts) {
+    for (const order of ['asc', 'desc']) {
+      const saved = JSON.parse(JSON.stringify({ sort, order }))
+      assert.deepEqual(displaySettings(saved), { ...defaults, sort, order })
+    }
+  }
+  assert.ok(catalogSorts.includes('random'))
+  for (const invalid of [undefined, null, '', 'unknown', 1, ['title'], ['asc'], {}]) {
+    assert.equal(displaySettings({ sort: invalid, order: 'asc' }).sort, 'updated_at')
+    assert.equal(displaySettings({ sort: 'title', order: invalid }).order, 'desc')
+  }
+  assert.deepEqual(displaySettings({ sort: '', order: 'asc' }), { ...defaults, order: 'asc' })
 })
 
 test('display settings normalize both local and remote values', () => {

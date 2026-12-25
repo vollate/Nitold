@@ -27,11 +27,11 @@ export function SourceLink({ value }: { value: ArchiveDetail['source_url'] }) {
 export default function ArchiveEditor({
   a,
   editor,
-  searchLibraryId,
+  back,
 }: {
   a: ArchiveDetail
   editor: MetadataEditor
-  searchLibraryId?: string
+  back: string
 }) {
   const { t } = useI18n()
   const tagStyle = useTagStyle()
@@ -137,7 +137,7 @@ export default function ArchiveEditor({
               <span key={l.id} className="pill tag" style={tagStyle(l)}>
                 <Link
                   className="tag-link"
-                  to={tagSearchHref(l, searchLibraryId || a.library_id)}
+                  to={tagSearchHref(l, a.library_id, back)}
                   title={t('browser.filter', { label: l.normalized_key })}
                 >
                   {l.normalized_key}
