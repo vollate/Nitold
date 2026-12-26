@@ -1,5 +1,14 @@
 # Nitold
 
+## Frontend Design
+
+- For user-facing design, implementation and review in `web/`, use [nitold-ui-design](.agents/skills/nitold-ui-design/SKILL.md). See [PRODUCT.md](PRODUCT.md) for user tasks and [DESIGN.md](DESIGN.md) for the existing visual system.
+- Before changing layout or behavior, identify the primary task in each affected state. Decide what stays visible, what opens on demand and what appears only with a selection, permission, error or running job.
+- Maximize useful information density and minimize visual noise. Group by alignment and spacing. Keep the main path, required inputs, active filters, errors and recovery discoverable. Never invent content or features to fill space.
+- Use [Impeccable](.agents/skills/impeccable/SKILL.md) for focused design work as needed. From the repository root, pass the affected file to `context --target` (use `web/src/main.tsx` for app-wide work). Automatic design hooks are intentionally off.
+- All repository rules below take precedence over conflicting design guidance, including Impeccable suggestions.
+- For UI changes, check rendered desktop and mobile states against the previous behavior. Verify the main task, keyboard and touch access, and how much useful content fits. For review-only requests, report findings without editing the UI.
+
 ## UI Button & Action Bar Rules
 
 Use exactly four variants:

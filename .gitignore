@@ -38,3 +38,12 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Impeccable runtime data and local overrides. Keep shared design files tracked.
+**/.impeccable/config.local.json
+**/.impeccable/hook.*.json
+**/.impeccable/*.png
+**/.impeccable/review/
+**/.impeccable/questions/
+**/.impeccable/live/*
+!**/.impeccable/live/config.json

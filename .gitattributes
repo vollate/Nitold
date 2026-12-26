@@ -1,0 +1,4 @@
+# Keep the upstream skill separate from Nitold's own design guidance in reviews.
+.agents/skills/impeccable/** linguist-vendored
+.codex/agents/impeccable_*.toml linguist-vendored
+.agents/skills/impeccable/scripts/impeccable.cmd text eol=crlf

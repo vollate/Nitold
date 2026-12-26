@@ -1,0 +1,279 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-26T06:55:25Z",
+  "title": "Nitold Design System",
+  "extensions": {
+    "colorMeta": {
+      "background": {
+        "role": "background",
+        "displayName": "Background",
+        "tonalRamp": [
+          "#18181b",
+          "#27272a",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#e4e4e7",
+          "#f4f4f5"
+        ]
+      },
+      "foreground": {
+        "role": "foreground",
+        "displayName": "Foreground",
+        "tonalRamp": [
+          "#18181b",
+          "#27272a",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#e4e4e7",
+          "#f4f4f5"
+        ]
+      },
+      "card": {
+        "role": "card",
+        "displayName": "Card",
+        "tonalRamp": [
+          "#18181b",
+          "#27272a",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#e4e4e7",
+          "#f4f4f5"
+        ]
+      },
+      "primary": {
+        "role": "primary",
+        "displayName": "Primary",
+        "tonalRamp": [
+          "#18181b",
+          "#27272a",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#e4e4e7",
+          "#f4f4f5"
+        ]
+      },
+      "primary-foreground": {
+        "role": "primary-foreground",
+        "displayName": "Primary Foreground",
+        "tonalRamp": [
+          "#18181b",
+          "#27272a",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#e4e4e7",
+          "#f4f4f5"
+        ]
+      },
+      "muted-foreground": {
+        "role": "muted-foreground",
+        "displayName": "Muted Foreground",
+        "tonalRamp": [
+          "#18181b",
+          "#27272a",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#e4e4e7",
+          "#f4f4f5"
+        ]
+      },
+      "accent": {
+        "role": "accent",
+        "displayName": "Accent",
+        "tonalRamp": [
+          "#18181b",
+          "#27272a",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#e4e4e7",
+          "#f4f4f5"
+        ]
+      },
+      "destructive": {
+        "role": "destructive",
+        "displayName": "Destructive",
+        "tonalRamp": [
+          "#450a0a",
+          "#7f1d1d",
+          "#991b1b",
+          "#b91c1c",
+          "#dc2626",
+          "#ef4444",
+          "#fca5a5",
+          "#fee2e2"
+        ]
+      },
+      "border": {
+        "role": "border",
+        "displayName": "Border",
+        "tonalRamp": [
+          "#18181b",
+          "#27272a",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#e4e4e7",
+          "#f4f4f5"
+        ]
+      },
+      "stage": {
+        "role": "stage",
+        "displayName": "Stage",
+        "tonalRamp": [
+          "#18181b",
+          "#27272a",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#e4e4e7",
+          "#f4f4f5"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "body": {
+        "displayName": "Body",
+        "purpose": "Body text and form controls"
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "Base page heading"
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow",
+        "value": "0 1px 2px #0000000a, 0 1px 1px #00000006",
+        "purpose": "Panels and books"
+      },
+      {
+        "name": "floating-shadow",
+        "value": "0 12px 36px #0000001a, 0 2px 8px #0000000d",
+        "purpose": "Floating controls"
+      },
+      {
+        "name": "shadow-dark",
+        "value": "0 1px 3px #0004",
+        "purpose": "Panels and books"
+      },
+      {
+        "name": "floating-shadow-dark",
+        "value": "0 12px 36px #0009, 0 2px 8px #0005",
+        "purpose": "Floating controls"
+      }
+    ],
+    "motion": [
+      {
+        "name": "button",
+        "value": "background 0.15s, border-color 0.15s",
+        "purpose": "Button feedback unless reduced motion is enabled"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "stacked-layout",
+        "value": "800px"
+      },
+      {
+        "name": "two-column-auto-grid",
+        "value": "650px"
+      },
+      {
+        "name": "stacked-overview",
+        "value": "600px"
+      },
+      {
+        "name": "view-icons-container",
+        "value": "65rem"
+      },
+      {
+        "name": "batch-menu-container",
+        "value": "44rem"
+      },
+      {
+        "name": "view-row-container",
+        "value": "42rem"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "One main action in a form.",
+      "html": "<button class=\"ds-button-primary\" type=\"button\">Save</button>",
+      "css": ".ds-button-primary {\n  box-sizing: border-box; min-height: 36px; max-width: 100%; padding: 0.45rem 0.75rem;\n  font: 14px/1.5 Inter, system-ui, 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;\n  background: var(--card, #fff); color: var(--foreground, #09090b);\n  border: 1px solid var(--border, #e4e4e7); border-radius: var(--radius, 0.5rem);\n  font-weight: 500; line-height: 1.25; cursor: pointer; transition: background 0.15s, border-color 0.15s; background: var(--primary, #18181b); color: var(--primary-foreground, #fafafa); border-color: transparent;\n}\n.ds-button-primary:hover:not(:disabled), .ds-button-primary:active:not(:disabled) { background: color-mix(in srgb, var(--primary, #18181b) 88%, var(--background, #fafafa)); }\n.ds-button-primary:focus-visible { outline: 2px solid var(--ring, #18181b); outline-offset: 2px; box-shadow: 0 0 0 2px var(--background, #fafafa); }\n.ds-button-primary:disabled { opacity: 0.48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) { .ds-button-primary { transition: none; } }"
+    },
+    {
+      "name": "Secondary",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Bordered toolbar action.",
+      "html": "<button class=\"ds-button-secondary\" type=\"button\">Download</button>",
+      "css": ".ds-button-secondary {\n  box-sizing: border-box; min-height: 36px; max-width: 100%; padding: 0.45rem 0.75rem;\n  font: 14px/1.5 Inter, system-ui, 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;\n  background: var(--card, #fff); color: var(--foreground, #09090b);\n  border: 1px solid var(--border, #e4e4e7); border-radius: var(--radius, 0.5rem);\n  font-weight: 500; line-height: 1.25; cursor: pointer; transition: background 0.15s, border-color 0.15s;\n}\n.ds-button-secondary:hover:not(:disabled), .ds-button-secondary:active:not(:disabled) { background-color: var(--accent, #f4f4f5); color: var(--accent-foreground, #18181b); }\n.ds-button-secondary:focus-visible { outline: 2px solid var(--ring, #18181b); outline-offset: 2px; box-shadow: 0 0 0 2px var(--background, #fafafa); }\n.ds-button-secondary:disabled { opacity: 0.48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) { .ds-button-secondary { transition: none; } }"
+    },
+    {
+      "name": "Destructive",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Bordered confirmation or toolbar action.",
+      "html": "<button class=\"ds-button-danger\" type=\"button\">Delete</button>",
+      "css": ".ds-button-danger {\n  box-sizing: border-box; min-height: 36px; max-width: 100%; padding: 0.45rem 0.75rem;\n  font: 14px/1.5 Inter, system-ui, 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;\n  background: var(--card, #fff); color: var(--foreground, #09090b);\n  border: 1px solid var(--border, #e4e4e7); border-radius: var(--radius, 0.5rem);\n  font-weight: 500; line-height: 1.25; cursor: pointer; transition: background 0.15s, border-color 0.15s; color: var(--destructive, #dc2626);\n}\n.ds-button-danger:hover:not(:disabled), .ds-button-danger:active:not(:disabled) { color: var(--error, #991b1b); border-color: var(--destructive, #dc2626); background-color: var(--error-bg, #fef2f2); }\n.ds-button-danger:focus-visible { outline: 2px solid var(--ring, #18181b); outline-offset: 2px; box-shadow: 0 0 0 2px var(--background, #fafafa); }\n.ds-button-danger:disabled { opacity: 0.48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) { .ds-button-danger { transition: none; } }"
+    },
+    {
+      "name": "Ghost",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Dialog dismissal.",
+      "html": "<button class=\"ds-button-ghost\" type=\"button\">Cancel</button>",
+      "css": ".ds-button-ghost {\n  box-sizing: border-box; min-height: 36px; max-width: 100%; padding: 0.45rem 0.75rem;\n  font: 14px/1.5 Inter, system-ui, 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;\n  background: var(--card, #fff); color: var(--foreground, #09090b);\n  border: 1px solid var(--border, #e4e4e7); border-radius: var(--radius, 0.5rem);\n  font-weight: 500; line-height: 1.25; cursor: pointer; transition: background 0.15s, border-color 0.15s; background: transparent; border-color: transparent;\n}\n.ds-button-ghost:hover:not(:disabled), .ds-button-ghost:active:not(:disabled) { background-color: var(--accent, #f4f4f5); color: var(--accent-foreground, #18181b); }\n.ds-button-ghost:focus-visible { outline: 2px solid var(--ring, #18181b); outline-offset: 2px; box-shadow: 0 0 0 2px var(--background, #fafafa); }\n.ds-button-ghost:disabled { opacity: 0.48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) { .ds-button-ghost { transition: none; } }"
+    },
+    {
+      "name": "Text input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Text entry with the shared keyboard focus ring.",
+      "html": "<input class=\"ds-input\" aria-label=\"Search works\" value=\"Search works\">",
+      "css": ".ds-input {\n  box-sizing: border-box; min-height: 36px; max-width: 100%; padding: 0.45rem 0.75rem;\n  font: 14px/1.5 Inter, system-ui, 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;\n  background: var(--card, #fff); color: var(--foreground, #09090b);\n  border: 1px solid var(--border, #e4e4e7); border-radius: var(--radius, 0.5rem);\n  width: 100%; border-color: var(--input, #e4e4e7);\n}\n.ds-input:hover:not(:disabled), .ds-input:active:not(:disabled) { border-color: var(--input, #e4e4e7); }\n.ds-input:focus-visible { outline: 2px solid var(--ring, #18181b); outline-offset: 2px; box-shadow: 0 0 0 2px var(--background, #fafafa); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Content first, controls in context",
+    "overview": "Give covers, titles and reading position the strongest presence. Let people compare works in a stable grid or list. When they enter a task such as multi-select, use the space already occupied by the controls that task replaces.",
+    "keyCharacteristics": [
+      "Quiet neutral surfaces and a clear reading order.",
+      "Compact rows with stable dimensions across states.",
+      "Secondary detail within reach of the item it explains."
+    ],
+    "rules": [],
+    "dos": [
+      "Do compare the same populated view at 390×844 and 1280×900 before and after a layout change.",
+      "Do keep the active scope, selection and consequences clear when controls collapse."
+    ],
+    "donts": [
+      "Don't remove required borders, focus indicators or status text to make a row look quieter.",
+      "Don't trade readable results for oversized headings, nested panels or repeated explanations."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "92ae58b734e7136e7ce3086a6e8f4e1478c6f442282b7b326c50ce0a35bf8796"
+  }
+}

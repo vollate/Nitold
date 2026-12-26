@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nitold UI Design"
+  short_description: "Plan and review Nitold UI hierarchy and density"
+  default_prompt: "Use $nitold-ui-design to review the catalog toolbar for progressive disclosure and useful density."
