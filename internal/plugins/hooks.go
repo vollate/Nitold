@@ -15,16 +15,16 @@ type importBatch struct {
 	group   string
 }
 
-// TriggerImported queues work after publication. enqueueBatch rechecks both
-// configuration scope and the run-as user's current archive permissions.
+// TriggerImported queues work after publication. enqueueBatch rechecks the
+// global hook and the run-as user's current archive permissions.
 func (s *Service) TriggerImported(ctx context.Context, libraryID uuid.UUID, archiveIDs []uuid.UUID) error {
 	if !s.settings.PluginsEnabled || len(archiveIDs) == 0 {
 		return nil
 	}
 	rows, err := s.pool.Query(ctx, `select c.id,c.run_as_user_id from qi.plugin_configs c
  join qi.js_plugins j on j.id=c.plugin_id
- where c.enabled and 'archive.imported'=any(c.hook_events) and (c.library_id is null or c.library_id=$1)
- and c.run_as_user_id is not null and not (j.manifest->'types' ? 'login') order by j.manifest->'capabilities' ? 'http',j.plugin_key,c.id`, libraryID)
+ where c.library_id is null and c.enabled and 'archive.imported'=any(c.hook_events)
+ and c.run_as_user_id is not null and not (j.manifest->'types' ? 'login') order by j.manifest->'capabilities' ? 'http',j.plugin_key,c.id`)
 	if err != nil {
 		return err
 	}

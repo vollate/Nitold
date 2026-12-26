@@ -104,8 +104,13 @@ func TestPlugins(t *testing.T) {
 		}
 	}
 	pkg := h.post("admin/plugins", 201, obj{"dev_dir_name": "title-tagger"}, boss)
-	cfgID := h.post("admin/plugin-configs", 201, obj{"plugin_id": pkg["id"], "library_id": lib, "name": "Offline", "enabled": true, "grants": pkg["manifest"].(obj)["capabilities"]}, boss)["id"].(string)
+	h.post("admin/plugin-configs", 400, obj{"plugin_id": pkg["id"], "library_id": lib, "name": "Offline"}, boss)
+	created := h.post("admin/plugin-configs", 201, obj{"plugin_id": pkg["id"], "enabled": true, "grants": pkg["manifest"].(obj)["capabilities"]}, boss)
+	assertFields(t, created, obj{"name": "Title Tagger", "library_id": nil})
+	cfgID := created["id"].(string)
 	configPath := "admin/plugin-configs/" + cfgID
+	h.post("admin/plugin-configs", 409, obj{"plugin_id": pkg["id"], "library_id": nil, "name": "Duplicate"}, boss)
+	h.mutate("PATCH", configPath, 400, obj{"row_version": 1, "library_id": lib}, boss)
 	h.mutate("PUT", configPath+"/secrets/token", 204, obj{"value": "unique-private-value"}, boss)
 	secrets := h.get(configPath+"/secrets", boss)["items"].([]any)
 	b, e := json.Marshal(secrets)
@@ -120,8 +125,8 @@ func TestPlugins(t *testing.T) {
 		t.Fatal("unexpected runnable configs", configs)
 	}
 	item := configs["items"].([]any)[0].(obj)
-	assertFields(t, item, obj{"id": cfgID, "plugin_id": pkg["id"], "plugin_key": pkg["plugin_key"], "library_id": lib, "name": "Offline", "enabled": true, "version": pkg["version"], "description": "", "input_schema": nil})
-	if len(item) != 10 || len(item["types"].([]any)) != 2 {
+	assertFields(t, item, obj{"id": cfgID, "plugin_id": pkg["id"], "plugin_key": pkg["plugin_key"], "library_id": nil, "name": "Title Tagger", "enabled": true, "version": pkg["version"], "description": "", "input_schema": nil, "builtin_differs": false})
+	if len(item) != 11 || len(item["types"].([]any)) != 2 {
 		t.Fatal("unexpected runnable config fields", item)
 	}
 	h.call("GET", "/api/v1/plugins/configs?library_id="+lib, 403, nil, reader, "")
@@ -159,10 +164,15 @@ func TestPlugins(t *testing.T) {
 		t.Fatal("missing audit event")
 	}
 	h.post(runPath+"/apply", 409, nil, mgr)
+	// The first application removed the tagger's input pattern. Restore it
+	// so the following decisions exercise actual previews, not no-op runs.
+	h.mutate("PATCH", "archives/"+id, 200, obj{"title": name}, mgr)
 	stale := h.post("plugins/runs", 201, input, mgr)
+	assertFields(t, stale, obj{"apply_status": "preview"})
 	h.mutate("PATCH", "archives/"+id, 200, obj{"description": "concurrent edit"}, mgr)
 	h.post("plugins/runs/"+stale["id"].(string)+"/apply", 409, nil, mgr)
 	h.post("plugins/runs/"+stale["id"].(string)+"/reject", 200, nil, mgr)
+	h.mutate("PATCH", "archives/"+other, 200, obj{"title": "[Group (Artist)] Other [English]"}, mgr)
 	job := h.post("plugins/batch", 202, obj{"config_id": cfgID, "archive_ids": []string{id, other}, "dry_run": false}, mgr)["job"].(obj)
 	h.stream(job["id"].(string), mgr, "")
 	assertFields(t, h.get("jobs/"+job["id"].(string), mgr), obj{"status": "succeeded", "kind": "plugin.batch"})
@@ -174,21 +184,24 @@ func TestPlugins(t *testing.T) {
 	// A manager without a library grant must not see or act on another scope's runs.
 	h.post("admin/users", 201, obj{"name": "Outside", "login": "outside", "role": "manager", "password": "secret"}, boss)
 	outside := h.login("outside")
+	h.call("GET", "/api/v1/plugins/configs", 403, nil, outside, "")
 	h.call("GET", "/api/v1/plugins/configs?library_id="+lib, 403, nil, outside, "")
 	h.post("plugins/runs", 404, input, outside)
 	h.post(runPath+"/apply", 404, nil, outside)
 	if len(h.get("plugins/runs?archive_id="+id, outside)["items"].([]any)) != 0 {
 		t.Fatal("run leaked outside scope")
 	}
+	h.mutate("PATCH", "archives/"+id, 200, obj{"title": name}, mgr)
 	preview := h.post("plugins/runs", 201, input, mgr)
+	assertFields(t, preview, obj{"apply_status": "preview"})
 	h.mutate("DELETE", configPath+"/secrets/token", 204, nil, boss)
 	h.post("plugins/runs/"+preview["id"].(string)+"/apply", 409, nil, mgr)
 	revoked := h.get(configPath+"/secrets", boss)["items"].([]any)[0].(obj)
 	if revoked["revoked_at"] == nil || revoked["row_version"] != 2. {
 		t.Fatal(revoked)
 	}
-	changed := h.mutate("PATCH", configPath, 200, obj{"row_version": 1, "grants": obj{}}, boss)
-	assertFields(t, changed, obj{"row_version": 2., "grant_version": 2., "credential_version": 3.})
+	changed := h.mutate("PATCH", configPath, 200, obj{"row_version": 1, "grants": obj{}, "name": "Old client"}, boss)
+	assertFields(t, changed, obj{"row_version": 2., "grant_version": 2., "credential_version": 3., "name": "Title Tagger"})
 	h.mutate("PATCH", configPath, 409, obj{"row_version": 1, "enabled": false}, boss)
 	// Exercise package upload, binary RPC results, basename projection and bounded job logs.
 	manifest := pkg["manifest"].(obj)
@@ -210,7 +223,8 @@ func TestPlugins(t *testing.T) {
 	// Only the manual input schema is public. One-shot data reaches the runner
 	// without granting the caller a way to override the stored configuration.
 	date := h.post("admin/plugins", 201, obj{"builtin_name": "date-added"}, boss)
-	dateCfg := h.post("admin/plugin-configs", 201, obj{"plugin_id": date["id"], "library_id": lib, "enabled": true, "name": "Date", "config": obj{"namespace": "timestamp"}}, boss)
+	dateCfg := h.post("admin/plugin-configs", 201, obj{"plugin_id": date["id"], "enabled": true, "name": "Date", "config": obj{"namespace": "timestamp"}}, boss)
+	assertFields(t, dateCfg, obj{"name": "Date Added", "library_id": nil})
 	manual := obj{"archive_id": id, "config_id": dateCfg["id"], "dry_run": true}
 	for _, bad := range []obj{{"namespace": "date_added"}, {"timestamp": true}} {
 		manual["input"] = bad
@@ -225,7 +239,7 @@ func TestPlugins(t *testing.T) {
 		item := raw.(obj)
 		if item["id"] == dateCfg["id"] {
 			props := item["input_schema"].(obj)["properties"].(obj)
-			if len(item) != 10 || len(props) != 1 || props["timestamp"] == nil {
+			if len(item) != 11 || len(props) != 1 || props["timestamp"] == nil {
 				t.Fatal("unexpected manual configuration fields", item)
 			}
 			return

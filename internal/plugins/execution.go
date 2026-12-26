@@ -78,7 +78,7 @@ func (s *Service) snapshot(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, 
  coalesce((select object_key from qi.archive_locations x where x.archive_id=a.id and x.revision_id=r.id and x.available order by x.is_primary desc,x.id limit 1),a.title),
  (select coalesce(jsonb_agg(jsonb_build_object('namespace',n.name,'value',l.name) order by l.normalized_key),'[]') from qi.archive_labels al join qi.labels l on l.id=al.label_id join qi.namespaces n on n.id=l.namespace_id where al.archive_id=a.id),
  c.enabled and (not $3::boolean or ('archive.imported'=any(c.hook_events) and c.run_as_user_id=$4)),c.login_config_id,c.plugin_id,c.row_version,c.grant_version,c.credential_version,c.config,c.grants,j.manifest,j.entry_source,encode(j.package_sha256,'hex')
- from qi.archives a `+readmodel.RevisionJoin+` join qi.plugin_configs c on c.id=$2 and (c.library_id is null or c.library_id=a.library_id) join qi.js_plugins j on j.id=c.plugin_id where a.id=$1 and `+f.SQL+` for share of c,j`, append([]any{in.ArchiveID, in.ConfigID, in.imported, p.UserID}, f.Args...)...).Scan(&v.ID, &v.library, &v.Revision, &v.metadataVersion, &v.labelsVersion, &v.Title, &v.Description, &v.SourceURL, &v.cover, &v.Pages, &v.Format, &v.DisplayName, &v.Labels, &enabled, &v.loginConfigID, &v.plugin, &v.configVersion, &v.grantVersion, &v.credentialVersion, &v.config, &v.grants, &v.raw, &v.source, &packageKey)
+ from qi.archives a `+readmodel.RevisionJoin+` join qi.plugin_configs c on c.id=$2 and c.library_id is null join qi.js_plugins j on j.id=c.plugin_id where a.id=$1 and `+f.SQL+` for share of c,j`, append([]any{in.ArchiveID, in.ConfigID, in.imported, p.UserID}, f.Args...)...).Scan(&v.ID, &v.library, &v.Revision, &v.metadataVersion, &v.labelsVersion, &v.Title, &v.Description, &v.SourceURL, &v.cover, &v.Pages, &v.Format, &v.DisplayName, &v.Labels, &enabled, &v.loginConfigID, &v.plugin, &v.configVersion, &v.grantVersion, &v.credentialVersion, &v.config, &v.grants, &v.raw, &v.source, &packageKey)
 	if e == nil && !enabled {
 		return v, errConfigUnavailable
 	}
@@ -97,8 +97,8 @@ func (s *Service) snapshot(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy, 
 		return v, errDenied
 	}
 	if e == nil && v.loginConfigID != nil {
-		e = tx.QueryRow(ctx, `select lc.row_version,lc.credential_version,lj.manifest,lc.grants from qi.plugin_configs lc join qi.js_plugins lj on lj.id=lc.plugin_id join qi.plugin_configs c on c.id=$2
- where lc.id=$1 and lc.enabled and lc.login_config_id is null and lj.manifest->'types' ? 'login' and ($3='' or lj.plugin_key=$3) and (lc.library_id is null or lc.library_id=c.library_id) for share of lc,lj`, v.loginConfigID, in.ConfigID, v.manifest.LoginFrom).Scan(&v.loginConfigVersion, &v.loginCredentialVersion, &v.loginManifest, &v.loginGrants)
+		e = tx.QueryRow(ctx, `select lc.row_version,lc.credential_version,lj.manifest,lc.grants from qi.plugin_configs lc join qi.js_plugins lj on lj.id=lc.plugin_id
+ where lc.id=$1 and lc.enabled and lc.login_config_id is null and lj.manifest->'types' ? 'login' and ($2='' or lj.plugin_key=$2) and lc.library_id is null for share of lc,lj`, v.loginConfigID, v.manifest.LoginFrom).Scan(&v.loginConfigVersion, &v.loginCredentialVersion, &v.loginManifest, &v.loginGrants)
 		if errors.Is(e, pgx.ErrNoRows) {
 			e = errLoginUnavailable
 		}
@@ -112,14 +112,14 @@ func (v *snapshot) authorize(ctx context.Context, tx pgx.Tx, p *authz.UserPolicy
 	f := authz.BuildArchiveSQL(*p, nil, true, 8)
 	var ok bool
 	if v.loginConfigID != nil {
-		if e := tx.QueryRow(ctx, `select true from qi.plugin_configs lc where id=$1 and enabled and row_version=$2 and credential_version=$3 for share of lc`, v.loginConfigID, v.loginConfigVersion, v.loginCredentialVersion).Scan(&ok); e != nil {
+		if e := tx.QueryRow(ctx, `select true from qi.plugin_configs lc where id=$1 and library_id is null and enabled and row_version=$2 and credential_version=$3 for share of lc`, v.loginConfigID, v.loginConfigVersion, v.loginCredentialVersion).Scan(&ok); e != nil {
 			if errors.Is(e, pgx.ErrNoRows) {
 				return errDenied
 			}
 			return e
 		}
 	}
-	return tx.QueryRow(ctx, `select true from qi.archives a join qi.plugin_configs c on c.id=$2 join qi.jobs j on j.id=$6 where a.id=$1 and c.enabled and c.row_version=$3 and c.credential_version=$4 and a.active_revision_id=$5 and j.status='running' and j.lease_token=$7 and not j.cancel_requested and j.lease_until>clock_timestamp() and `+f.SQL+` for share of c for no key update of j`, append([]any{v.ID, configID, v.configVersion, v.credentialVersion, v.Revision, v.job, v.leaseToken}, f.Args...)...).Scan(&ok)
+	return tx.QueryRow(ctx, `select true from qi.archives a join qi.plugin_configs c on c.id=$2 join qi.jobs j on j.id=$6 where a.id=$1 and c.library_id is null and c.enabled and c.row_version=$3 and c.credential_version=$4 and a.active_revision_id=$5 and j.status='running' and j.lease_token=$7 and not j.cancel_requested and j.lease_until>clock_timestamp() and `+f.SQL+` for share of c for no key update of j`, append([]any{v.ID, configID, v.configVersion, v.credentialVersion, v.Revision, v.job, v.leaseToken}, f.Args...)...).Scan(&ok)
 }
 
 // Check manual input against the validated manifest without rewriting the plugin payload.
@@ -422,7 +422,7 @@ func (s *Service) RunLogin(ctx context.Context, actor, configID uuid.UUID, input
 	}
 	var v snapshot
 	e := s.admin(ctx, actor, func(tx pgx.Tx) error {
-		if e := tx.QueryRow(ctx, `select c.row_version,c.credential_version,c.config,c.grants,j.manifest,j.entry_source from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id where c.id=$1 and c.login_config_id is null for share of c,j`, configID).Scan(&v.configVersion, &v.credentialVersion, &v.config, &v.grants, &v.raw, &v.source); e != nil {
+		if e := tx.QueryRow(ctx, `select c.row_version,c.credential_version,c.config,c.grants,j.manifest,j.entry_source from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id where c.id=$1 and c.library_id is null and c.login_config_id is null for share of c,j`, configID).Scan(&v.configVersion, &v.credentialVersion, &v.config, &v.grants, &v.raw, &v.source); e != nil {
 			return e
 		}
 		var e error
@@ -446,7 +446,7 @@ func (s *Service) RunLogin(ctx context.Context, actor, configID uuid.UUID, input
 	authorized := func(ctx context.Context, fn func(pgx.Tx) error) error {
 		return s.admin(ctx, actor, func(tx pgx.Tx) error {
 			var ok bool
-			e := tx.QueryRow(ctx, `select true from qi.plugin_configs where id=$1 and row_version=$2 and credential_version=$3 for share`, configID, v.configVersion, v.credentialVersion).Scan(&ok)
+			e := tx.QueryRow(ctx, `select true from qi.plugin_configs where id=$1 and library_id is null and row_version=$2 and credential_version=$3 for share`, configID, v.configVersion, v.credentialVersion).Scan(&ok)
 			if errors.Is(e, pgx.ErrNoRows) {
 				return ErrConflict
 			}

@@ -156,20 +156,14 @@ export interface PluginConfig extends PluginConfigBase {
   created_by: string | null
   updated_at: string
 }
-export type ConfigCreate = Pick<PluginConfig, 'plugin_id' | 'name'> &
+export type ConfigCreate = Pick<PluginConfig, 'plugin_id'> &
   Partial<
     Pick<
       PluginConfig,
-      | 'enabled'
-      | 'library_id'
-      | 'login_config_id'
-      | 'config'
-      | 'grants'
-      | 'hook_events'
-      | 'run_as_user_id'
+      'enabled' | 'login_config_id' | 'config' | 'grants' | 'hook_events' | 'run_as_user_id'
     >
   >
-export type ConfigUpdate = Partial<Omit<ConfigCreate, 'plugin_id' | 'library_id'>> & {
+export type ConfigUpdate = Omit<ConfigCreate, 'plugin_id'> & {
   row_version: number
 }
 export interface PluginSecretMeta {

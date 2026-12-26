@@ -45,10 +45,7 @@ export function pluginChoices(
   lastId: string | null,
 ) {
   const eligible = (data?.items ?? []).filter(
-    (c) =>
-      c.enabled &&
-      !c.types?.includes('login') &&
-      (!c.library_id || targets.every((a) => a.library_id === c.library_id)),
+    (c) => c.enabled && !c.types?.includes('login') && c.library_id == null,
   )
   const last = eligible.find((c) => c.id === lastId)
   const runtime = data?.runtime

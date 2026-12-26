@@ -30,7 +30,7 @@ export function takeSecrets(form: HTMLFormElement, properties: Record<string, un
   return values
 }
 
-function SecretStatus({ id, meta }: { id: string; meta: PluginSecretMeta }) {
+export function SecretStatus({ id, meta }: { id: string; meta: PluginSecretMeta }) {
   const { t, locale } = useI18n(),
     client = useQueryClient()
   const { confirm, dialog } = useConfirmation()
@@ -154,7 +154,7 @@ function ExtraSecret({ id, name, meta }: { id: string; name: string; meta?: Plug
       </label>
       <div className="actions">
         <button disabled={busy}>
-          {t(meta && !meta.revoked_at ? 'plugin.rotate' : 'common.save')}
+          {t(meta && !meta.revoked_at ? 'plugin.rotate' : 'plugin.saveSecret')}
         </button>
         {meta && <SecretStatus id={id} meta={meta} />}
       </div>

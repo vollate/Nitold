@@ -39,7 +39,7 @@ nitold-plugin-runner (network_mode: none, read_only, cap_drop: ALL, 512 MiB, 128
 | 表 | 职责 |
 |---|---|
 | `js_plugins` | 不可变插件版本包（`plugin_key`, `version`, `entry_source`, `manifest`, `package_sha256`） |
-| `plugin_configs` | 全局（`library_id IS NULL`）或库级配置（`enabled`, `config`, `grants`, `hook_events`, `run_as_user_id`, `row_version`/`grant_version`/`credential_version`） |
+| `plugin_configs` | 每个已安装版本至多一份全局配置（`library_id IS NULL`），旧书库配置只留作历史记录。配置字段包括 `enabled`, `config`, `grants`, `hook_events`, `run_as_user_id`, `row_version`/`grant_version`/`credential_version` |
 | `plugin_secrets` | AES-256-GCM Envelope 加密存储站点 API Key / Cookie Jar（独立 DEK + 部署 KEK，JS 永远拿不到明文） |
 | `plugin_runs` | 逻辑执行与预览/应用记录（`status`, `dry_run`, `apply_status`, `patch_diff`, `idempotency_key`, `apply_idempotency_key`, 版本快照与审计关联） |
 

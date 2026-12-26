@@ -71,20 +71,21 @@ func testOriginalCoverHash(t *testing.T, libraryPath string) {
 	}`, sha1.Sum(cover.Bytes()))
 	installed, err := s.Install(ctx, admin, pkg.Manifest, script)
 	must(err)
-	for _, thumbOnly := range []bool{false, true} {
-		grant := "coverSha1"
-		var scope *uuid.UUID
-		if thumbOnly {
-			scope = &lib
-			grant = "coverThumb"
-			s.Renderer = render.PureGo{}
-		}
-		cfg, err := s.CreateConfig(ctx, admin, ConfigInput{PluginID: docID(t, installed), LibraryID: scope, Name: grant, Enabled: true,
-			Config: Document(fmt.Sprintf(`{"thumbOnly":%t}`, thumbOnly)), Grants: Document(fmt.Sprintf(`{"archive.read":["%s"]}`, grant))})
-		must(err)
-		out, err := s.RunArchive(ctx, admin, RunInput{ConfigID: docID(t, cfg), ArchiveID: archive})
+	cfg, err := s.CreateConfig(ctx, admin, ConfigInput{PluginID: docID(t, installed), Enabled: true,
+		Grants: Document(`{"archive.read":["coverSha1"]}`)})
+	must(err)
+	id := docID(t, cfg)
+	run := func(grant string) {
+		t.Helper()
+		out, err := s.RunArchive(ctx, admin, RunInput{ConfigID: id, ArchiveID: archive})
 		if err != nil || !strings.Contains(string(out), "succeeded") {
 			t.Fatalf("%s: %v", grant, err)
 		}
 	}
+	run("coverSha1")
+	s.Renderer = render.PureGo{}
+	_, err = s.UpdateConfig(ctx, admin, id, ConfigUpdate{RowVersion: 1,
+		Config: Document(`{"thumbOnly":true}`), Grants: Document(`{"archive.read":["coverThumb"]}`)})
+	must(err)
+	run("coverThumb")
 }

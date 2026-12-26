@@ -181,7 +181,7 @@ func (s *Service) install(ctx context.Context, tx pgx.Tx, actor uuid.UUID, raw D
  when $8 and grants<>$7::jsonb then grants
  when $6 and grants not in ('{}'::jsonb,$7::jsonb) then grants else $4::jsonb->'capabilities' end,
  hook_events=case when $5 then '{}'::text[] else hook_events end,
- grant_version=grant_version+case when $2 then 0 else 1 end where plugin_id=$1`, id, sameManifest, escalates, raw, slices.Contains(m.Types, "login"), oldLevel == newLevel, priorRaw, mode == seedBuiltin)
+ grant_version=grant_version+case when $2 then 0 else 1 end where plugin_id=$1 and library_id is null`, id, sameManifest, escalates, raw, slices.Contains(m.Types, "login"), oldLevel == newLevel, priorRaw, mode == seedBuiltin)
 	return
 }
 func (s *Service) Install(ctx context.Context, actor uuid.UUID, raw Document, src string) (out Document, e error) {
@@ -337,6 +337,8 @@ func (s *Service) ListPlugins(ctx context.Context, actor uuid.UUID) (any, error)
 	return map[string]any{"items": items, "dev_items": dev, "builtin_items": builtinItems, "runtime": map[string]any{"enabled": s.settings.PluginsEnabled, "mode": mode, "dev_dir_configured": s.settings.PluginsDevDir != "", "deno_available": s.runner.Available(ctx)}}, nil
 }
 
+// Older clients send name and library_id. Names now come from the plugin,
+// and an explicit library must never be silently widened to all libraries.
 type ConfigInput struct {
 	PluginID      uuid.UUID  `json:"plugin_id"`
 	LoginConfigID *uuid.UUID `json:"login_config_id"`
@@ -349,14 +351,15 @@ type ConfigInput struct {
 	RunAs         *uuid.UUID `json:"run_as_user_id"`
 }
 type ConfigUpdate struct {
-	RowVersion    int64    `json:"row_version"`
-	LoginConfigID Document `json:"login_config_id"`
-	Name          *string  `json:"name"`
-	Enabled       *bool    `json:"enabled"`
-	Config        Document `json:"config"`
-	Grants        Document `json:"grants"`
-	HookEvents    []string `json:"hook_events"`
-	RunAs         Document `json:"run_as_user_id"`
+	RowVersion    int64      `json:"row_version"`
+	LoginConfigID Document   `json:"login_config_id"`
+	LibraryID     *uuid.UUID `json:"library_id"`
+	Name          *string    `json:"name"`
+	Enabled       *bool      `json:"enabled"`
+	Config        Document   `json:"config"`
+	Grants        Document   `json:"grants"`
+	HookEvents    []string   `json:"hook_events"`
+	RunAs         Document   `json:"run_as_user_id"`
 }
 
 func checkGrants(raw Document) error {
@@ -369,14 +372,16 @@ func checkGrants(raw Document) error {
 func (s *Service) ListConfigs(ctx context.Context, actor uuid.UUID) (out []Document, e error) {
 	e = s.admin(ctx, actor, func(tx pgx.Tx) error {
 		var e error
-		out, e = getList(ctx, tx, `select to_jsonb(c) from qi.plugin_configs c order by name,id`)
+		out, e = getList(ctx, tx, `select to_jsonb(c) || jsonb_build_object('name',j.display_name)
+ from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id
+ where c.library_id is null order by j.display_name,c.id`)
 		return e
 	})
 	return
 }
 
 // Lock both packages and the credential configuration until the binding is committed.
-func validateLoginConfig(ctx context.Context, tx pgx.Tx, pluginID uuid.UUID, libraryID, loginID *uuid.UUID) error {
+func validateLoginConfig(ctx context.Context, tx pgx.Tx, pluginID uuid.UUID, loginID *uuid.UUID) error {
 	if loginID == nil {
 		return nil
 	}
@@ -384,7 +389,7 @@ func validateLoginConfig(ctx context.Context, tx pgx.Tx, pluginID uuid.UUID, lib
 	e := tx.QueryRow(ctx, `select true from qi.js_plugins j join qi.plugin_configs lc on lc.id=$2 join qi.js_plugins lj on lj.id=lc.plugin_id
  where j.id=$1 and not (j.manifest->'types' ? 'login') and lj.manifest->'types' ? 'login'
  and (coalesce(j.manifest->>'loginFrom','')='' or j.manifest->>'loginFrom'=lj.plugin_key)
- and (lc.library_id is null or lc.library_id=$3) for share of j,lc,lj`, pluginID, loginID, libraryID).Scan(&ok)
+ and lc.library_id is null for share of j,lc,lj`, pluginID, loginID).Scan(&ok)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return ErrInvalid
 	}
@@ -406,6 +411,9 @@ func emptyObject(raw Document) bool {
 }
 func (s *Service) CreateConfig(ctx context.Context, actor uuid.UUID, in ConfigInput) (out Document, e error) {
 	e = s.admin(ctx, actor, func(tx pgx.Tx) error {
+		if in.LibraryID != nil {
+			return ErrInvalid
+		}
 		m, caps, e := configManifest(ctx, tx, in.PluginID)
 		if e != nil {
 			return e
@@ -427,26 +435,30 @@ func (s *Service) CreateConfig(ctx context.Context, actor uuid.UUID, in ConfigIn
 		if e := checkGrants(in.Grants); e != nil {
 			return e
 		}
-		if e := validateLoginConfig(ctx, tx, in.PluginID, in.LibraryID, in.LoginConfigID); e != nil {
+		if e := validateLoginConfig(ctx, tx, in.PluginID, in.LoginConfigID); e != nil {
 			return e
 		}
-		return tx.QueryRow(ctx, `insert into qi.plugin_configs as c(plugin_id,library_id,name,enabled,config,grants,hook_events,run_as_user_id,created_by,login_config_id) values($1,$2,$3,$4,$5,$6,coalesce($7::text[],'{}'),$8,$9,$10) returning to_jsonb(c)`, in.PluginID, in.LibraryID, in.Name, in.Enabled, in.Config, in.Grants, in.HookEvents, in.RunAs, actor, in.LoginConfigID).Scan(&out)
+		return tx.QueryRow(ctx, `insert into qi.plugin_configs as c(plugin_id,name,enabled,config,grants,hook_events,run_as_user_id,created_by,login_config_id)
+ values($1,$2,$3,$4,$5,coalesce($6::text[],'{}'),$7,$8,$9) returning to_jsonb(c)`, in.PluginID, m.Name, in.Enabled, in.Config, in.Grants, in.HookEvents, in.RunAs, actor, in.LoginConfigID).Scan(&out)
 	})
 	return
 }
 func (s *Service) UpdateConfig(ctx context.Context, actor, id uuid.UUID, in ConfigUpdate) (out Document, e error) {
 	e = s.admin(ctx, actor, func(tx pgx.Tx) error {
+		if in.LibraryID != nil {
+			return ErrInvalid
+		}
 		if in.Grants != nil {
 			if e := checkGrants(in.Grants); e != nil {
 				return e
 			}
 		}
 		var plugin uuid.UUID
-		var lib, login *uuid.UUID
+		var login *uuid.UUID
 		var grants Document
 		var hooks []string
 		var runAs *uuid.UUID
-		e := tx.QueryRow(ctx, `select plugin_id,library_id,login_config_id,grants,hook_events,run_as_user_id from qi.plugin_configs where id=$1 and row_version=$2 for update`, id, in.RowVersion).Scan(&plugin, &lib, &login, &grants, &hooks, &runAs)
+		e := tx.QueryRow(ctx, `select plugin_id,login_config_id,grants,hook_events,run_as_user_id from qi.plugin_configs where id=$1 and row_version=$2 and library_id is null for update`, id, in.RowVersion).Scan(&plugin, &login, &grants, &hooks, &runAs)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrConflict
 		}
@@ -494,10 +506,10 @@ func (s *Service) UpdateConfig(ctx context.Context, actor, id uuid.UUID, in Conf
 		if login != nil && *login == id {
 			return ErrInvalid
 		}
-		if e = validateLoginConfig(ctx, tx, plugin, lib, login); e != nil {
+		if e = validateLoginConfig(ctx, tx, plugin, login); e != nil {
 			return e
 		}
-		e = tx.QueryRow(ctx, `update qi.plugin_configs c set login_config_id=$9,name=coalesce($3,name),enabled=coalesce($4,enabled),config=coalesce($5,config),grants=coalesce($6,grants),grant_version=grant_version+case when grants<>coalesce($6,grants) then 1 else 0 end,hook_events=coalesce($7,hook_events),run_as_user_id=$8,row_version=row_version+1,updated_at=now() where id=$1 and row_version=$2 returning to_jsonb(c)`, id, in.RowVersion, in.Name, in.Enabled, in.Config, in.Grants, in.HookEvents, runAs, login).Scan(&out)
+		e = tx.QueryRow(ctx, `update qi.plugin_configs c set login_config_id=$9,name=$3,enabled=coalesce($4,enabled),config=coalesce($5,config),grants=coalesce($6,grants),grant_version=grant_version+case when grants<>coalesce($6,grants) then 1 else 0 end,hook_events=coalesce($7,hook_events),run_as_user_id=$8,row_version=row_version+1,updated_at=now() where id=$1 and row_version=$2 and library_id is null returning to_jsonb(c)`, id, in.RowVersion, m.Name, in.Enabled, in.Config, in.Grants, in.HookEvents, runAs, login).Scan(&out)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrConflict
 		}
@@ -508,11 +520,15 @@ func (s *Service) UpdateConfig(ctx context.Context, actor, id uuid.UUID, in Conf
 func (s *Service) DeleteConfig(ctx context.Context, actor, id uuid.UUID) error {
 	return s.admin(ctx, actor, func(tx pgx.Tx) error {
 		var ok bool
-		return tx.QueryRow(ctx, `delete from qi.plugin_configs where id=$1 returning true`, id).Scan(&ok)
+		return tx.QueryRow(ctx, `delete from qi.plugin_configs where id=$1 and library_id is null returning true`, id).Scan(&ok)
 	})
 }
 func (s *Service) ListSecrets(ctx context.Context, actor, id uuid.UUID) (out []SecretMeta, e error) {
 	e = s.admin(ctx, actor, func(tx pgx.Tx) error {
+		var ok bool
+		if e := tx.QueryRow(ctx, `select true from qi.plugin_configs where id=$1 and library_id is null for share`, id).Scan(&ok); e != nil {
+			return e
+		}
 		var e error
 		out, e = s.vault.ListSecretMeta(ctx, tx, id)
 		return e
@@ -522,7 +538,7 @@ func (s *Service) ListSecrets(ctx context.Context, actor, id uuid.UUID) (out []S
 func (s *Service) rotate(ctx context.Context, actor, id uuid.UUID, name string, value *string) error {
 	return s.admin(ctx, actor, func(tx pgx.Tx) error {
 		var ok bool
-		if e := tx.QueryRow(ctx, `update qi.plugin_configs set credential_version=credential_version+1,updated_at=now() where id=$1 returning true`, id).Scan(&ok); e != nil {
+		if e := tx.QueryRow(ctx, `update qi.plugin_configs set credential_version=credential_version+1,updated_at=now() where id=$1 and library_id is null returning true`, id).Scan(&ok); e != nil {
 			return e
 		}
 		if value != nil {
@@ -544,14 +560,19 @@ func (s *Service) policy(ctx context.Context, actor uuid.UUID) (*authz.UserPolic
 	}
 	return p, e
 }
-func managed(p *authz.UserPolicy) []uuid.UUID {
-	ids := []uuid.UUID{}
+func canListRunnable(p *authz.UserPolicy, lib *uuid.UUID) bool {
+	if lib != nil {
+		return p.HasLibraryManage(*lib)
+	}
+	if p.Role == authz.RoleAdmin {
+		return true
+	}
 	for id := range p.Libraries {
 		if p.HasLibraryManage(id) {
-			ids = append(ids, id)
+			return true
 		}
 	}
-	return ids
+	return false
 }
 
 // For installations not upgraded by seeding, supply manual input metadata to
@@ -620,9 +641,7 @@ func (s *Service) ListRunnableConfigs(ctx context.Context, actor uuid.UUID, lib 
 	if e != nil {
 		return out, e
 	}
-	ids := managed(p)
-	admin := p.Role == authz.RoleAdmin
-	if lib != nil && !p.HasLibraryManage(*lib) || !admin && len(ids) == 0 {
+	if !canListRunnable(p, lib) {
 		return out, auth.ErrForbidden
 	}
 	out.Runtime.Enabled = s.settings.PluginsEnabled
@@ -641,19 +660,19 @@ func (s *Service) ListRunnableConfigs(ctx context.Context, actor uuid.UUID, lib 
 	out.Runtime.Available = s.runner.Available(ctx)
 	e = pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
 		out.Items, e = getList(ctx, tx, `select jsonb_build_object(
- 'id',c.id,'plugin_id',c.plugin_id,'plugin_key',j.plugin_key,'library_id',c.library_id,'name',c.name,'enabled',c.enabled,
+ 'id',c.id,'plugin_id',c.plugin_id,'plugin_key',j.plugin_key,'library_id',c.library_id,'name',j.display_name,'enabled',c.enabled,
  'version',j.version,'types',j.manifest->'types','description',coalesce(j.manifest->>'description',''),
- 'builtin_differs',coalesce(($5::jsonb->>(j.plugin_key||'@'||j.version)) <> encode(j.package_sha256,'hex'),false),
- 'input_schema',coalesce(j.manifest->'inputSchema',$4::jsonb->encode(j.package_sha256,'hex')))
+ 'builtin_differs',coalesce(($2::jsonb->>(j.plugin_key||'@'||j.version)) <> encode(j.package_sha256,'hex'),false),
+ 'input_schema',coalesce(j.manifest->'inputSchema',$1::jsonb->encode(j.package_sha256,'hex')))
  from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id
  where not (j.manifest->'types' ? 'login') and c.enabled
- and (c.library_id is null or (($1 or c.library_id=any($2)) and ($3::uuid is null or c.library_id=$3)))
+ and c.library_id is null
  and (c.login_config_id is null or exists (
    select from qi.plugin_configs lc join qi.js_plugins lj on lj.id=lc.plugin_id
    where lc.id=c.login_config_id and lc.enabled and lc.login_config_id is null and lj.manifest->'types' ? 'login'
    and (coalesce(j.manifest->>'loginFrom','')='' or j.manifest->>'loginFrom'=lj.plugin_key)
-   and (lc.library_id is null or lc.library_id=c.library_id)))
- order by c.name,c.id`, admin, ids, lib, legacy, hashes)
+   and lc.library_id is null))
+ order by j.display_name,c.id`, legacy, hashes)
 		return e
 	})
 	return

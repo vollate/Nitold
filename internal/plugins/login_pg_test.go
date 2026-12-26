@@ -54,8 +54,8 @@ func TestLoginConfigLifecycle(t *testing.T) {
 	if e = s.pool.QueryRow(ctx, `insert into qi.libraries(name) values('local') returning id`).Scan(&lib); e != nil {
 		t.Fatal(e)
 	}
-	create := func(plugin uuid.UUID, scope, link *uuid.UUID) (Document, error) {
-		return s.CreateConfig(ctx, admin, ConfigInput{PluginID: plugin, LibraryID: scope, LoginConfigID: link, Name: "config", Enabled: true})
+	create := func(plugin uuid.UUID, link *uuid.UUID) (Document, error) {
+		return s.CreateConfig(ctx, admin, ConfigInput{PluginID: plugin, LoginConfigID: link, Enabled: true})
 	}
 	must := func(d Document, e error) uuid.UUID {
 		t.Helper()
@@ -64,11 +64,41 @@ func TestLoginConfigLifecycle(t *testing.T) {
 		}
 		return docID(t, d)
 	}
-	global := must(create(login, nil, nil))
-	local := must(create(login, &lib, nil))
+	for _, plugin := range []uuid.UUID{login, neo} {
+		if _, e := s.CreateConfig(ctx, admin, ConfigInput{PluginID: plugin, LibraryID: &lib, Name: "legacy"}); !errors.Is(e, ErrInvalid) {
+			t.Fatalf("library-scoped config accepted for %v: %v", plugin, e)
+		}
+	}
+	global := must(create(login, nil))
+	var local uuid.UUID
+	if e = s.pool.QueryRow(ctx, `insert into qi.plugin_configs(plugin_id,library_id,name) values($1,$2,'retired') returning id`, login, lib).Scan(&local); e != nil {
+		t.Fatal(e)
+	}
+	listed, e := s.ListConfigs(ctx, admin)
+	if e != nil || len(listed) != 1 || docID(t, listed[0]) != global {
+		t.Fatal("expected only the global login", e)
+	}
+	// Saved URLs to a retired configuration must not enable editing,
+	// credential changes, testing, or cascading deletion of the old account.
+	on := true
+	if _, e := s.UpdateConfig(ctx, admin, local, ConfigUpdate{RowVersion: 1, Enabled: &on}); !errors.Is(e, ErrConflict) {
+		t.Fatal("updated retired login", e)
+	}
+	if _, e := s.RunLogin(ctx, admin, local, nil); !errors.Is(e, pgx.ErrNoRows) {
+		t.Fatal("tested retired login", e)
+	}
+	if _, e := s.ListSecrets(ctx, admin, local); !errors.Is(e, pgx.ErrNoRows) {
+		t.Fatal("listed credentials of retired login", e)
+	}
+	if e := s.PutSecret(ctx, admin, local, "mock", "replacement"); !errors.Is(e, pgx.ErrNoRows) {
+		t.Fatal("changed retired login", e)
+	}
+	if e := s.DeleteConfig(ctx, admin, local); !errors.Is(e, pgx.ErrNoRows) {
+		t.Fatal("deleted retired login", e)
+	}
 	missing := uuid.New()
 	for _, id := range []*uuid.UUID{&local, &missing} {
-		if _, e := create(neo, nil, id); !errors.Is(e, ErrInvalid) {
+		if _, e := create(neo, id); !errors.Is(e, ErrInvalid) {
 			t.Fatal("invalid scope or id", e)
 		}
 	}
@@ -79,13 +109,12 @@ func TestLoginConfigLifecycle(t *testing.T) {
 	otherManifest := otherPkg.Parsed
 	otherManifest.ID = "example.other-login"
 	raw, _ := json.Marshal(otherManifest)
-	other := must(create(must(s.Install(ctx, admin, raw, otherPkg.Source)), nil, nil))
-	if _, e := create(neo, nil, &other); !errors.Is(e, ErrInvalid) {
+	other := must(create(must(s.Install(ctx, admin, raw, otherPkg.Source)), nil))
+	if _, e := create(neo, &other); !errors.Is(e, ErrInvalid) {
 		t.Fatal("ignored loginFrom", e)
 	}
-	consumer := must(create(neo, nil, &global))
-	must(create(neo, &lib, &local))
-	if _, e := create(date, nil, &consumer); !errors.Is(e, ErrInvalid) {
+	consumer := must(create(neo, &global))
+	if _, e := create(date, &consumer); !errors.Is(e, ErrInvalid) {
 		t.Fatal("non-login provider", e)
 	}
 	asJSON := func(id uuid.UUID) Document { b, _ := json.Marshal(id); return b }
@@ -104,12 +133,13 @@ func TestLoginConfigLifecycle(t *testing.T) {
 	}
 	s.runner.Bin = filepath.Join(t.TempDir(), "missing-deno")
 	rows, e := s.ListRunnableConfigs(ctx, admin, nil)
-	if e != nil || !rows.Runtime.Enabled || rows.Runtime.Available || len(rows.Items) != 2 {
+	if e != nil || !rows.Runtime.Enabled || rows.Runtime.Available || len(rows.Items) != 1 {
 		t.Fatal(rows, e)
 	}
 	for _, doc := range rows.Items {
 		var item map[string]Document
-		if json.Unmarshal(doc, &item) != nil || len(item) != 11 || string(item["builtin_differs"]) != "false" || string(item["plugin_key"]) != `"org.nitold.neo-ehentai"` {
+		if json.Unmarshal(doc, &item) != nil || len(item) != 11 || string(item["builtin_differs"]) != "false" ||
+			string(item["plugin_key"]) != `"org.nitold.neo-ehentai"` || string(item["name"]) != `"NeoEHentai"` || string(item["library_id"]) != "null" {
 			t.Fatal(string(doc))
 		}
 		for _, key := range []string{"id", "plugin_id", "plugin_key", "library_id", "name", "enabled", "version", "types", "description", "input_schema"} {

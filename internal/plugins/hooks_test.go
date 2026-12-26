@@ -93,8 +93,8 @@ func TestImportedConfigs(t *testing.T) {
 	must(err)
 	date, login := docID(t, pkgs[0]), docID(t, pkgs[1])
 	hooks := []string{"archive.imported"}
-	lib, other := uuid.New(), uuid.New()
-	_, err = s.pool.Exec(ctx, `insert into qi.libraries(id,name) values($1,'main'),($2,'other')`, lib, other)
+	lib := uuid.New()
+	_, err = s.pool.Exec(ctx, `insert into qi.libraries(id,name) values($1,'main')`, lib)
 	must(err)
 	if _, err = s.CreateConfig(ctx, actor, ConfigInput{PluginID: login, Name: "bad login", HookEvents: hooks}); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
@@ -104,23 +104,18 @@ func TestImportedConfigs(t *testing.T) {
 	if _, err = s.UpdateConfig(ctx, actor, docID(t, lc), ConfigUpdate{RowVersion: 1, HookEvents: hooks}); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
 	}
-	create := func(scope *uuid.UUID, enabled bool, grants Document, events []string) uuid.UUID {
-		t.Helper()
-		raw, err := s.CreateConfig(ctx, actor, ConfigInput{PluginID: date, LibraryID: scope, Name: "import", Enabled: enabled, Grants: grants, HookEvents: events})
-		must(err)
-		id := docID(t, raw)
-		var ok bool
-		must(s.pool.QueryRow(ctx, `select grants=j.manifest->'capabilities' and (cardinality(hook_events)=0 or run_as_user_id=$2) from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id where c.id=$1`, id, actor).Scan(&ok))
-		if !ok {
-			t.Fatal(string(raw))
-		}
-		return id
-	}
-	global := create(nil, true, nil, hooks)
-	local := create(&lib, true, Document(`{ }`), nil)
-	create(&other, true, nil, hooks)
-	_, err = s.UpdateConfig(ctx, actor, local, ConfigUpdate{RowVersion: 1, HookEvents: hooks})
+	raw, err := s.CreateConfig(ctx, actor, ConfigInput{PluginID: date, Enabled: true, Grants: Document(`{ }`), HookEvents: hooks})
 	must(err)
+	global := docID(t, raw)
+	var ok bool
+	must(s.pool.QueryRow(ctx, `select c.grants=j.manifest->'capabilities' and c.run_as_user_id=$2 and c.library_id is null
+ from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id where c.id=$1`, global, actor).Scan(&ok))
+	if !ok {
+		t.Fatal(string(raw))
+	}
+	var retired uuid.UUID
+	must(s.pool.QueryRow(ctx, `insert into qi.plugin_configs(plugin_id,library_id,name,hook_events,run_as_user_id)
+ values($1,$2,'retired',$3,$4) returning id`, date, lib, hooks, actor).Scan(&retired))
 	// Import a full chunk plus one. One duplicate must not create another run.
 	_, err = s.pool.Exec(ctx, `insert into qi.archives(library_id,title,title_sort) select $1,'A','a' from generate_series(1,201)`, lib)
 	must(err)
@@ -132,44 +127,52 @@ func TestImportedConfigs(t *testing.T) {
 	must(err)
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	must(err)
+	if _, err := s.RunArchive(ctx, actor, RunInput{ConfigID: retired, ArchiveID: ids[0]}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("retired configuration allowed a manual run", err)
+	}
+	if _, err := s.EnqueueBatch(ctx, actor, BatchInput{ConfigID: retired, ArchiveIDs: ids[:1]}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("retired configuration allowed a batch", err)
+	}
 	ids = append(ids, ids[0])
-	run := func(expected map[uuid.UUID]int) {
+	run := func(want int) {
 		t.Helper()
 		must(s.TriggerImported(ctx, lib, ids))
 		rows, err := s.pool.Query(ctx, `delete from qi.jobs where kind='plugin.batch' returning payload,requested_by`)
 		must(err)
 		var in BatchInput
 		var runAs uuid.UUID
+		seen := make(map[uuid.UUID]bool)
 		chunks := 0
 		_, err = pgx.ForEachRow(rows, []any{&in, &runAs}, func() error {
 			chunks++
-			if in.DryRun == nil || *in.DryRun || runAs != actor || len(in.ArchiveIDs) > 200 {
+			if in.ConfigID != global || in.DryRun == nil || *in.DryRun || runAs != actor || len(in.ArchiveIDs) > 200 {
 				t.Error(in, runAs)
 			}
-			expected[in.ConfigID] -= len(in.ArchiveIDs)
+			for _, id := range in.ArchiveIDs {
+				if seen[id] {
+					t.Errorf("duplicate automatic run for %s", id)
+				}
+				seen[id] = true
+			}
 			return nil
 		})
 		must(err)
-		for _, n := range expected {
-			if n != 0 {
-				t.Fatal(expected)
-			}
-		}
-		if chunks != 2*len(expected) {
-			t.Fatal("wrong chunk count", chunks)
+		if len(seen) != want || chunks != (want+199)/200 {
+			t.Fatalf("got %d archives in %d chunks, want %d archives", len(seen), chunks, want)
 		}
 	}
-	run(map[uuid.UUID]int{global: 201, local: 201})
+	run(201)
 	off := false
 	_, err = s.UpdateConfig(ctx, actor, global, ConfigUpdate{RowVersion: 1, Enabled: &off})
 	must(err)
-	run(map[uuid.UUID]int{local: 201})
-	doc, err := s.UpdateConfig(ctx, actor, local, ConfigUpdate{RowVersion: 2, HookEvents: []string{}, RunAs: json.RawMessage(`null`)})
+	run(0)
+	on := true
+	doc, err := s.UpdateConfig(ctx, actor, global, ConfigUpdate{RowVersion: 2, Enabled: &on, HookEvents: []string{}, RunAs: json.RawMessage(`null`)})
 	must(err)
 	var cfg ConfigInput
 	must(json.Unmarshal(doc, &cfg))
 	if cfg.RunAs != nil || len(cfg.HookEvents) != 0 {
 		t.Fatal(cfg)
 	}
-	run(map[uuid.UUID]int{})
+	run(0)
 }

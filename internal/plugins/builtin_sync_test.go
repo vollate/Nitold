@@ -59,8 +59,10 @@ func TestStartupRefreshesManagedBuiltin(t *testing.T) {
 	must(s.pool.QueryRow(ctx, `insert into qi.libraries(name) values('local') returning id`).Scan(&lib))
 	full, err := s.CreateConfig(ctx, admin, ConfigInput{PluginID: plugin, Name: "full", Enabled: true, HookEvents: []string{"archive.imported"}, LoginConfigID: &login, Config: Document(`{"languageFilter":"chinese"}`)})
 	must(err)
-	limited, err := s.CreateConfig(ctx, admin, ConfigInput{PluginID: plugin, Name: "limited", LibraryID: &lib, Grants: Document(`{"archive.read":["meta"]}`)})
-	must(err)
+	// Retired library configurations must stay untouched even on an explicit sync.
+	var limited uuid.UUID
+	must(s.pool.QueryRow(ctx, `insert into qi.plugin_configs(plugin_id, library_id, name, grants)
+ values ($1, $2, 'limited', '{"archive.read":["meta"]}') returning id`, plugin, lib).Scan(&limited))
 	for i := range 3 {
 		if i == 2 {
 			_, err := s.SyncBuiltins(ctx, admin)
@@ -76,9 +78,9 @@ func TestStartupRefreshesManagedBuiltin(t *testing.T) {
 		if !ok {
 			t.Fatal("startup did not refresh exactly once in place or lost the login/config")
 		}
-		must(s.pool.QueryRow(ctx, `select not enabled and grants='{"archive.read":["meta"]}'::jsonb and row_version=2 from qi.plugin_configs where id=$1`, docID(t, limited)).Scan(&ok))
+		must(s.pool.QueryRow(ctx, `select not enabled and grants='{"archive.read":["meta"]}'::jsonb and row_version=1 from qi.plugin_configs where id=$1`, limited).Scan(&ok))
 		if !ok {
-			t.Fatal("startup enabled a disabled config or broadened a custom grant")
+			t.Fatal("startup changed a retired configuration")
 		}
 	}
 	// Replay a source-only update under the same manifest. No grant epoch
@@ -93,8 +95,8 @@ func TestStartupRefreshesManagedBuiltin(t *testing.T) {
 	var retained bool
 	must(s.pool.QueryRow(ctx, `select j.entry_source=$2 and c.config=$3 and c.enabled and c.grants=j.manifest->'capabilities'
  and c.login_config_id=$4 and c.hook_events=ARRAY['archive.imported'] and c.run_as_user_id=$5 and c.grant_version=2 and c.row_version=3
- and exists(select from qi.plugin_configs where id=$6 and plugin_id=j.id and grants='{"archive.read":["meta"]}' and not enabled and row_version=3)
- from qi.js_plugins j join qi.plugin_configs c on c.plugin_id=j.id where j.id=$1 and c.id=$7`, plugin, b.Source, Document(`{"languageFilter":"chinese"}`), login, admin, docID(t, limited), docID(t, full)).Scan(&retained))
+ and exists(select from qi.plugin_configs where id=$6 and plugin_id=j.id and grants='{"archive.read":["meta"]}' and not enabled and row_version=1)
+ from qi.js_plugins j join qi.plugin_configs c on c.plugin_id=j.id where j.id=$1 and c.id=$7`, plugin, b.Source, Document(`{"languageFilter":"chinese"}`), login, admin, limited, docID(t, full)).Scan(&retained))
 	if !retained {
 		t.Fatal("source-only update lost existing config or changed grants")
 	}

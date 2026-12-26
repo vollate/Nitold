@@ -56,18 +56,18 @@ func (s *Service) enqueueBatch(ctx context.Context, actor uuid.UUID, in BatchInp
 	}
 	e = pg.WithUserTx(ctx, s.pool, actor, func(tx pgx.Tx) error {
 		payload := batchPayload{BatchInput: in}
-		var lib, scope *uuid.UUID
+		var lib *uuid.UUID
 		if imported != nil {
 			lib = &imported.library
 			payload.ImportGroup = imported.group
 		}
 		var key string
 		var http bool
-		if e := tx.QueryRow(ctx, `select c.library_id,j.plugin_key,j.manifest->'capabilities' ? 'http'
+		if e := tx.QueryRow(ctx, `select j.plugin_key,j.manifest->'capabilities' ? 'http'
  from qi.plugin_configs c join qi.js_plugins j on j.id=c.plugin_id
- where c.id=$1 and c.enabled and not (j.manifest->'types' ? 'login')
- and ($2::uuid is null or ('archive.imported'=any(c.hook_events) and c.run_as_user_id=$3 and (c.library_id is null or c.library_id=$2)))
- for share of c,j`, in.ConfigID, lib, actor).Scan(&scope, &key, &http); e != nil {
+ where c.id=$1 and c.library_id is null and c.enabled and not (j.manifest->'types' ? 'login')
+ and (not $2::boolean or ('archive.imported'=any(c.hook_events) and c.run_as_user_id=$3))
+ for share of c,j`, in.ConfigID, imported != nil, actor).Scan(&key, &http); e != nil {
 			return e
 		}
 		if imported != nil {
@@ -93,7 +93,7 @@ func (s *Service) enqueueBatch(ctx context.Context, actor uuid.UUID, in BatchInp
 			}
 			lib = &libs[0]
 			for _, l := range libs {
-				if !p.HasLibraryManage(l) || scope != nil && l != *scope {
+				if !p.HasLibraryManage(l) {
 					return auth.ErrForbidden
 				}
 				if l != libs[0] {

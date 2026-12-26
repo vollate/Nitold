@@ -251,7 +251,7 @@ test('overview preserves the catalog query and shares paged thumbnails and cover
         items: [
           {
             id: 'tagger',
-            library_id: 'lib',
+            library_id: null,
             name: 'Tagger',
             enabled: true,
             input_schema: {
@@ -947,7 +947,7 @@ test('catalog order survives searches, filters, all tag links, settings, home an
     'lib',
   )
   await openSettings(page, 'Settings')
-  await page.locator('.settings-shell > a').click()
+  await page.getByRole('link', { name: 'Back to library' }).click()
   await check()
   await page.locator('a.brand').click()
   await page.waitForURL(origin + '/')
@@ -1237,7 +1237,7 @@ test('plugin dialogs share the last choice; quick runs apply inline, retry with 
       name: 'Neo-EHentai',
       enabled: true,
       plugin_key: 'neo.key',
-      library_id: 'lib',
+      library_id: null,
       input_schema: schema,
     },
     {
@@ -2481,7 +2481,7 @@ test('overview and reader show memberships inline and a reader script refreshes 
           name: id,
           types: [id],
           enabled: true,
-          library_id: 'lib',
+          library_id: null,
           input_schema:
             id === 'script' ? { type: 'object', properties: { topic: { type: 'string' } } } : null,
         })),
@@ -2708,8 +2708,6 @@ test('built-in packages, structured cookies, login checks and linked metadata co
         return json({ csrf_token: 'token' })
       case 'GET /me/preferences':
         return json(emptyPrefs)
-      case 'GET /admin/libraries':
-        return json({ items: [{ id: 'lib', name: 'Library A' }] })
       case 'GET /admin/plugins':
         return json({
           items: installed,
@@ -2737,9 +2735,15 @@ test('built-in packages, structured cookies, login checks and linked metadata co
       case 'GET /admin/plugin-configs':
         return json({ items: configs })
       case 'POST /admin/plugin-configs': {
+        const data = req.postDataJSON()
+        assert.ok(!('name' in data || 'library_id' in data))
+        assert.ok(!configs.some((c) => c.plugin_id === data.plugin_id))
+        const pkg = installed.find((p) => p.id === data.plugin_id)
         const config = {
           login_config_id: null,
-          ...req.postDataJSON(),
+          ...data,
+          name: pkg.manifest.name,
+          library_id: null,
           id: 'config-' + configs.length,
           row_version: 1,
         }
@@ -2747,9 +2751,13 @@ test('built-in packages, structured cookies, login checks and linked metadata co
         return json(config, 201)
       }
       case 'PATCH /admin/plugin-configs/config-0':
-      case 'PATCH /admin/plugin-configs/config-1': {
+      case 'PATCH /admin/plugin-configs/config-1':
+      case 'PATCH /admin/plugin-configs/config-2': {
         const c = configs.find((c) => key.endsWith('/' + c.id))
-        Object.assign(c, req.postDataJSON(), { row_version: c.row_version + 1 })
+        const data = req.postDataJSON()
+        assert.ok(!('name' in data || 'library_id' in data || 'plugin_id' in data))
+        assert.equal(data.row_version, c.row_version)
+        Object.assign(c, data, { row_version: c.row_version + 1 })
         // Simulate reopening a disabled configuration with a custom grant.
         if (c.id === 'config-1' && !c.enabled) c.grants = { 'archive.read': ['meta'] }
         return json(c)
@@ -2771,6 +2779,7 @@ test('built-in packages, structured cookies, login checks and linked metadata co
         revoked = true
         return r.fulfill({ status: 204 })
       case 'PUT /admin/plugin-configs/config-0/secrets/eh_cookie':
+        revoked = false
         cookies.push(req.postDataJSON())
         return r.fulfill({ status: 204 })
       case 'POST /admin/plugin-configs/config-0/test-login':
@@ -2786,14 +2795,13 @@ test('built-in packages, structured cookies, login checks and linked metadata co
     }
   })
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
-  await page.goto(origin + '/admin')
-  await button('Plugins').click()
+  await page.goto(origin + '/settings?tab=plugins')
   const rows = page.locator('details.plugin-row'),
     titles = rows.locator('summary.plugin-row-summary strong')
   await titles.first().waitFor()
   const names = ['EHentai Login', 'Date Added', 'NeoEHentai']
   assert.deepEqual(await titles.allTextContents(), names)
-  await page.locator('.plugin-runs-details > summary .badge').filter({ hasText: /^0$/ }).waitFor()
+  await page.locator('.plugin-run-stats small').filter({ hasText: /^0$/ }).waitFor()
   assert.equal(await page.locator('.plugin-row[open], .plugin-runs-details[open]').count(), 0)
   assert.equal(await page.getByText('Built-in Default Plugins').count(), 0)
   const row = (name) =>
@@ -2802,18 +2810,17 @@ test('built-in packages, structured cookies, login checks and linked metadata co
     neo = row('NeoEHentai'),
     date = row('Date Added')
   const summary = (r) => r.locator('summary.plugin-row-summary')
-  for (const [r, title, badge] of [
-    [login, 'Read-only', 'R'],
-    [neo, 'Read & Write', 'RW'],
-    [date, 'Read & Write', 'RW'],
-  ]) {
-    const access = summary(r).getByTitle(title, { exact: true })
-    assert.equal(await access.textContent(), badge)
-    assert.equal(await access.getAttribute('aria-label'), title)
-  }
+  const advanced = (r) =>
+    r.locator('.plugin-subpanel > summary > span').filter({ hasText: /^Advanced$/ })
+  assert.equal(await rows.locator('summary.plugin-row-summary .badge').count(), 0)
   const differs = summary(login).getByText('Built-in differs')
   assert.equal(await differs.count(), 0)
-  await summary(login).click()
+  await summary(login).press('Enter')
+  await login.getByLabel('Enabled').waitFor()
+  assert.equal(await login.locator('.plugin-subpanel[open]').count(), 0)
+  assert.equal(await login.getByLabel('Verify ExHentai').isVisible(), false)
+  await advanced(login).click()
+  await login.getByText('Declared access: R (Read-only)').waitFor()
   const description = login.locator('.plugin-description')
   assert.equal(await description.textContent(), builtins[0].manifest.description)
   assert.ok(
@@ -2828,10 +2835,9 @@ test('built-in packages, structured cookies, login checks and linked metadata co
     }),
   )
   assert.equal(await login.getByLabel('Auto-run on new galleries').count(), 0)
-  const advanced = (r) => r.locator('.plugin-subpanel > summary').filter({ hasText: /^Advanced$/ })
-  assert.equal(await login.locator('.plugin-subpanel[open]').count(), 0)
   assert.ok(await login.getByLabel('Enabled').isChecked())
-  assert.ok(await login.getByLabel('Verify Exhentai').isChecked())
+  assert.ok(await login.getByLabel('Verify ExHentai').isChecked())
+  await advanced(login).click()
   const member = login.getByLabel('ipb_member_id', { exact: true }),
     hash = login.getByLabel('ipb_pass_hash', { exact: true })
   for (const field of [
@@ -2847,18 +2853,88 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   await member.fill('42')
   await hash.fill('fixture')
   const oldHash = await hash.elementHandle()
-  await button('Save', login).click()
-  await login.getByText('Saved · v1').waitFor()
+  const secretUrl = '**/admin/plugin-configs/config-0/secrets'
+  const failNextCookie = () =>
+    page.route(
+      secretUrl + '/eh_cookie',
+      (r) => r.fulfill({ status: 503, json: { code: 'unavailable' } }),
+      { times: 1 },
+    )
+  const partialError = login.locator('.plugin-save-error:focus').getByText(/Re-enter them to retry/)
+  // The editor remounts while the new configuration is still loading secret metadata.
+  await page.route(
+    secretUrl,
+    async (r) => {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      await r.fallback()
+    },
+    { times: 1 },
+  )
+  await failNextCookie()
+  await Promise.all([page.waitForResponse(secretUrl), button('Save', login).click()])
+  await member.waitFor()
+  await partialError.waitFor()
   assert.equal(await oldHash.evaluate((el) => el.value), '')
+  assert.equal(await member.inputValue(), '')
+  assert.equal(await hash.inputValue(), '')
+  assert.equal(configs[0].row_version, 1)
+  assert.equal(cookies.length, 0)
+  await member.fill('42')
+  await hash.fill('fixture')
+  await button('Save', login).click()
+  const replaceCredentials = button('Replace credentials', login)
+  const testLogin = button('Test Login', login)
+  await login.getByText('Credentials saved').waitFor()
+  assert.equal(await member.count(), 0)
+  assert.equal(await button('Save', login).count(), 0)
+  assert.equal(await assertBordered(replaceCredentials), await assertBordered(testLogin))
+  assert.equal(configs.length, 1)
+  assert.equal(configs[0].row_version, 2)
+  assert.equal(writes.length, 1)
   assert.deepEqual(configs[0].grants, builtins[0].manifest.capabilities)
   assert.deepEqual(configs[0].config, { verifyExhentai: true })
   assert.equal(configs[0].enabled, true)
   assert.equal(configs[0].name, 'EHentai Login')
   assert.equal(configs[0].library_id, null)
   assert.deepEqual(cookies, [{ value: 'ipb_member_id=42; ipb_pass_hash=fixture' }])
-  await button('Test Login', login).click()
+  // A successful PATCH followed by a failed PUT must keep the replacement form open.
+  async function failReplacement(version) {
+    await replaceCredentials.click()
+    await member.fill('99')
+    await hash.fill('failed-replacement')
+    const previous = await hash.elementHandle()
+    await failNextCookie()
+    await button('Save', login).click()
+    await previous.waitForElementState('hidden')
+    await partialError.waitFor()
+    assert.equal(configs[0].row_version, version)
+    assert.deepEqual(cookies, [{ value: 'ipb_member_id=42; ipb_pass_hash=fixture' }])
+    assert.equal(await replaceCredentials.count(), 0)
+    assert.equal(await testLogin.count(), 0)
+    assert.equal(await member.inputValue(), '')
+    assert.equal(await hash.inputValue(), '')
+  }
+  await failReplacement(3)
+  await button('Cancel', login).click()
+  await testLogin.waitFor()
+  assert.equal(await login.locator('.plugin-save-error').count(), 0)
+  await testLogin.click()
   await login.getByRole('status').filter({ hasText: 'Login verified. Cookie accepted' }).waitFor()
   assert.equal(await login.locator('.plugin-logs').count(), 0)
+  await replaceCredentials.click()
+  assert.equal(await testLogin.count(), 0)
+  await member.fill('99')
+  await hash.fill('discarded')
+  await button('Cancel', login).click()
+  await testLogin.waitFor()
+  assert.equal(await login.getByText('Unsaved changes').count(), 0)
+  assert.equal(await login.locator('input[type="password"]').count(), 0)
+  assert.equal(await button('Save', login).count(), 0)
+  assert.equal(configs[0].row_version, 3)
+  assert.equal(cookies.length, 1)
+  await replaceCredentials.click()
+  assert.equal(await member.inputValue(), '')
+  assert.equal(await hash.inputValue(), '')
   await member.fill('42')
   await hash.fill('bad;field')
   await button('Save', login).click()
@@ -2866,21 +2942,23 @@ test('built-in packages, structured cookies, login checks and linked metadata co
     .getByRole('alert')
     .getByText(/semicolons/)
     .waitFor()
-  assert.equal(configs[0].row_version, 1)
+  assert.equal(configs[0].row_version, 3)
   assert.equal(await hash.inputValue(), '')
-  await login.getByLabel('Verify Exhentai').uncheck()
+  assert.equal(await member.inputValue(), '')
+  await advanced(login).click()
+  await login.getByText('Saved · v1').waitFor()
+  await login.getByLabel('Verify ExHentai').uncheck()
   await button('Save', login).click()
-  await login.locator('fieldset:not(:disabled)').getByText('Saved · v1').waitFor()
+  await replaceCredentials.waitFor()
   assert.equal(configs[0].config.verifyExhentai, false)
   assert.equal(cookies.length, 1)
-  assert.equal(await member.inputValue(), '')
-  assert.equal(await hash.inputValue(), '')
   await checkPluginLayout(page)
+  await failReplacement(5)
   await login.getByLabel('Raw cookie string').check()
   const raw = login.locator('input').and(login.getByLabel('eh_cookie', { exact: true }))
   await raw.fill('ipb_member_id=43; ipb_pass_hash=raw')
   await button('Save', login).click()
-  await login.getByText('Saved · v2').waitFor()
+  await replaceCredentials.waitFor()
   assert.deepEqual(cookies, [
     { value: 'ipb_member_id=42; ipb_pass_hash=fixture' },
     { value: 'ipb_member_id=43; ipb_pass_hash=raw' },
@@ -2891,6 +2969,8 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   await button('Test Login', login).click()
   await login.getByRole('alert').waitFor()
   assert.deepEqual(tests, [{}, {}, {}])
+  await advanced(login).click()
+  await login.getByText('Saved · v2').waitFor()
   const revoke = button('Revoke', login)
   const prompt = page.getByRole('dialog', { name: 'Revoke' })
   await revoke.click()
@@ -2901,12 +2981,26 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   await revoke.click()
   await button('Confirm', prompt).click()
   await login.getByText(/Revoked /).waitFor()
-  assert.equal(configs[0].row_version, 3, 'confirmation buttons must not submit the configuration')
+  assert.equal(configs[0].row_version, 6, 'confirmation buttons must not submit the configuration')
+  await member.fill('42')
+  await hash.fill('fixture')
+  await button('Save', login).click()
+  await replaceCredentials.waitFor()
+  assert.equal(revoked, false)
   await differs.waitFor()
   await login.getByText(/Back up local changes/).waitFor()
   await advanced(login).click()
+  const sync = page.getByRole('dialog', { name: 'Sync plugins?' })
   await button('Re-sync', login).click()
+  await sync.getByText(/EHentai Login/).waitFor()
+  await button('Cancel', sync).click()
+  assert.equal(writes.length, 1)
+  await button('Re-sync', login).click()
+  await button('Confirm', sync).click()
   await differs.waitFor({ state: 'detached' })
+  await button('Sync built-ins').click()
+  await sync.getByText(/EHentai Login/).waitFor()
+  assert.equal(writes.length, 2)
   await Promise.all([
     page.waitForResponse(
       (r) =>
@@ -2914,7 +3008,7 @@ test('built-in packages, structured cookies, login checks and linked metadata co
         r.request().method() === 'POST' &&
         r.request().postDataJSON().sync_builtins,
     ),
-    button('Sync built-ins').click(),
+    button('Confirm', sync).click(),
   ])
   await page.locator('button:enabled').and(button('Sync built-ins')).waitFor()
   assert.deepEqual(writes, [
@@ -2925,18 +3019,31 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   assert.deepEqual(await titles.allTextContents(), names)
   await summary(login).click()
   await summary(neo).click()
-  assert.ok(await neo.getByLabel('Overwrite Title').isChecked())
-  await neo.getByLabel('Use Exhentai').check()
-  await neo.getByLabel('Use Japanese Title').check()
+  const link = neo.getByLabel('Use EHentai Login')
+  assert.equal(await link.isChecked(), false)
+  await link.check()
+  assert.equal(await neo.locator('.plugin-options[open]').count(), 0)
+  const options = (name) =>
+    neo.locator('.plugin-options > summary').getByText(name, { exact: true })
+  await options('Search and matching').click()
+  await neo.getByLabel('Use ExHentai').check()
   await neo.getByLabel('Language Filter').fill('chinese')
-  await neo.getByText('Linked login: EHentai Login').waitFor()
-  const link = neo.getByLabel('Login configuration')
-  assert.equal(await link.isVisible(), false)
-  assert.ok(await neo.getByLabel('Use Cover Search').isVisible())
+  await options('Title and tags').click()
+  assert.ok(await neo.getByLabel('Overwrite Title').isChecked())
+  await neo.getByLabel('Use Japanese Title').check()
+  await options('Cover search').click()
+  const cover = neo.getByLabel('Use Cover Search')
+  const upload = neo.getByLabel('Allow Cover Upload')
+  assert.equal(await upload.isVisible(), false)
+  await cover.check()
+  await upload.check()
+  await cover.uncheck()
+  assert.ok(await upload.isDisabled())
+  await neo.getByText('Off · Preferences retained').waitFor()
   await checkPluginLayout(page)
   const autoRun = (r) => r.getByLabel('Auto-run on new galleries')
   assert.equal(await autoRun(neo).isChecked(), false)
-  assert.equal(await neo.getByLabel('Scope').inputValue(), '')
+  assert.equal(await neo.getByLabel('Scope').count(), 0)
   await neo.getByLabel('Enabled', { exact: true }).uncheck()
   await autoRun(neo).check()
   assert.ok(await neo.getByLabel('Enabled', { exact: true }).isChecked())
@@ -2954,6 +3061,7 @@ test('built-in packages, structured cookies, login checks and linked metadata co
       ]),
     ),
     useExhentai: true,
+    allowCoverUpload: true,
     useJapaneseTitle: true,
     languageFilter: 'chinese',
   })
@@ -2969,11 +3077,12 @@ test('built-in packages, structured cookies, login checks and linked metadata co
     0,
   )
   assert.equal(await neo.getByText('Grant all declared permissions').count(), 0)
-  assert.equal(await link.inputValue(), configs[0].id)
-  await link.selectOption('')
+  await neo.getByText('Declared access: RW (Read & Write)').waitFor()
+  assert.ok(await link.isChecked())
+  await link.uncheck()
   await neo.getByLabel('Enabled', { exact: true }).uncheck()
-  await button('Save', neo.getByRole('form', { name: 'Configuration', exact: true })).click()
-  await neo.locator('fieldset:not(:disabled) button.primary').waitFor()
+  await button('Save', neo).click()
+  await summary(neo).getByText('Disabled').waitFor()
   assert.equal(configs[1].login_config_id, null)
   assert.deepEqual(configs[1].hook_events, [])
   assert.equal(await summary(neo).getByText('Auto', { exact: true }).count(), 0)
@@ -3009,24 +3118,33 @@ test('built-in packages, structured cookies, login checks and linked metadata co
   await summary(date).getByText('Auto', { exact: true }).waitFor()
   assert.deepEqual(configs[2].hook_events, ['archive.imported'])
   await summary(date).click()
-  await button('Library override', date).click()
-  assert.equal(await date.getByLabel('Scope').inputValue(), 'lib')
   await advanced(date).click()
+  assert.equal(await button('Library override', date).count(), 0)
+  assert.equal(await date.getByLabel('Scope').count(), 0)
+  assert.equal(await date.getByLabel('Name', { exact: true }).count(), 0)
   await date.getByText('Declared access: RW (Read & Write)').waitFor()
   assert.equal(await date.locator('.plugin-capabilities input').count(), 0)
   await date.getByLabel('Raw JSON').check()
   const json = date.getByLabel('Configuration JSON')
+  await json.fill('{')
+  await advanced(date).click()
+  await button('Save', date).click()
+  await json.waitFor()
+  assert.equal(await json.getAttribute('aria-invalid'), 'true')
+  assert.ok(await json.evaluate((el) => el === document.activeElement))
+  assert.equal(configs[2].row_version, 1)
   await json.fill('{"namespace":"date_added","overwrite":false,"custom":0}')
   await date.getByLabel('Raw JSON').uncheck()
   await date.getByLabel('Overwrite').check()
   await button('Save', date).click()
-  await summary(date).getByText('Enabled · 2').waitFor()
-  await summary(date).getByText('Auto · Global').waitFor()
-  await date.getByRole('button', { name: 'Library A', pressed: true }).waitFor()
-  assert.deepEqual(configs[3].config, { namespace: 'date_added', overwrite: true, custom: 0 })
+  await date
+    .getByRole('status')
+    .filter({ hasText: /^Saved$/ })
+    .waitFor()
+  assert.equal(configs.length, 3)
+  assert.equal(configs[2].row_version, 2)
+  assert.deepEqual(configs[2].config, { namespace: 'date_added', overwrite: true, custom: 0 })
   assert.equal(await date.getByLabel('Namespace').inputValue(), 'date_added')
-  await button('Global', date).click()
-  assert.equal(await date.getByLabel('Namespace').inputValue(), 'timestamp')
   await checkPluginLayout(page)
 })
 
@@ -3236,22 +3354,20 @@ test('admin configures a plugin, rotates a write-only secret and applies a legac
         const data = req.postDataJSON()
         assert.deepEqual(data, {
           plugin_id: pkg.id,
-          name: 'Title Tagger',
-          library_id: null,
           login_config_id: null,
           config: {},
           enabled: true,
           grants: manifest.capabilities,
           hook_events: [],
         })
-        configs = [{ ...data, id: 'config', row_version: 1 }]
+        configs = [{ ...data, id: 'config', name: manifest.name, library_id: null, row_version: 1 }]
         return json(configs[0], 201)
       }
       case 'PATCH /admin/plugin-configs/config': {
         const body = req.postDataJSON()
         assert.equal(body.row_version, configs[0].row_version)
         assert.equal(body.enabled, false)
-        assert.equal(body.name, 'Daily tagger')
+        assert.ok(!('name' in body))
         assert.deepEqual(body.grants, configs[0].grants)
         assert.deepEqual(body.config, {})
         assert.ok(!('library_id' in body || 'plugin_id' in body))
@@ -3313,9 +3429,8 @@ test('admin configures a plugin, rotates a write-only secret and applies a legac
   })
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
   const dialog = page.getByRole('dialog')
-  await page.goto(origin + '/admin')
-  await button('Plugins').click()
-  await page.getByRole('heading', { name: 'Runtime' }).waitFor()
+  await page.goto(origin + '/settings?tab=plugins')
+  await page.locator('.plugin-runtime summary').click()
   await page.getByText('Local', { exact: true }).waitFor()
   await button('Install plugin').click()
   await dialog.getByLabel('index.js', { exact: true }).fill(source)
@@ -3333,7 +3448,9 @@ test('admin configures a plugin, rotates a write-only secret and applies a legac
   const row = page.locator('.plugin-row'),
     summary = row.locator('.plugin-row-summary')
   await summary.getByText('Title Tagger', { exact: true }).click()
-  const advanced = row.locator('.plugin-subpanel > summary').filter({ hasText: /^Advanced$/ })
+  const advanced = row
+    .locator('.plugin-subpanel > summary > span')
+    .filter({ hasText: /^Advanced$/ })
   assert.equal(await row.locator('.plugin-subpanel[open]').count(), 0)
   assert.equal(
     await row.locator('.plugin-capabilities input, input[name="http.domains"]').count(),
@@ -3345,6 +3462,9 @@ test('admin configures a plugin, rotates a write-only secret and applies a legac
   await summary.getByText('Enabled').waitFor()
   await advanced.click()
   await button('Re-sync', row).click()
+  await dialog.getByText(/Title Tagger/).waitFor()
+  assert.equal(syncs, 0)
+  await button('Confirm', dialog).click()
   await row.locator('button:enabled').and(button('Re-sync', row)).waitFor()
   assert.equal(syncs, 1)
   const credentials = row.getByRole('region', { name: 'Secrets' })
@@ -3353,7 +3473,7 @@ test('admin configures a plugin, rotates a write-only secret and applies a legac
   const input = credentials.getByLabel('token')
   assert.equal(await input.getAttribute('type'), 'password')
   for (const [label, version] of [
-    ['Save', 1],
+    ['Save secret', 1],
     ['Rotate', 2],
   ]) {
     await input.fill(password)
@@ -3388,8 +3508,8 @@ test('admin configures a plugin, rotates a write-only secret and applies a legac
   await summary.click()
   await row.getByLabel('Enabled').uncheck()
   await advanced.click()
-  await row.getByLabel('Name', { exact: true }).fill('Daily tagger')
-  await button('Save', row.getByRole('form', { name: 'Configuration' })).click()
+  assert.equal(await row.getByLabel('Name', { exact: true }).count(), 0)
+  await button('Save', row).click()
   await summary.getByText('Disabled').waitFor()
   await advanced.click()
   await button('Revoke', credentials).and(page.locator('.danger')).click()
@@ -3411,6 +3531,10 @@ test('admin configures a plugin, rotates a write-only secret and applies a legac
   await page.reload()
   await page.getByRole('heading', { name: 'Settings', level: 1 }).waitFor()
   assert.equal(await button('Plugins').count(), 0)
+  assert.equal(
+    await page.locator('.settings-nav option[value="plugins"], .plugin-console').count(),
+    0,
+  )
 })
 
 test('admin can inspect, diagnose and reload TLS without uploading a key', async (t) => {
@@ -3457,10 +3581,10 @@ test('admin can inspect, diagnose and reload TLS without uploading a key', async
     }
     return r.fulfill({ json })
   })
-  const tab = page.getByRole('button', { name: 'System & TLS' }),
+  const picker = page.locator('.settings-nav select'),
     reload = page.getByRole('button', { name: 'Reload certificate' })
   await page.goto(origin + '/admin')
-  await tab.click()
+  await picker.selectOption({ label: 'System & TLS' })
   await page.getByText('CN=initial').waitFor()
   await page.getByText(tls.cert_file).waitFor()
   await page.getByText(status.allowed_origins[0]).waitFor()
@@ -3474,7 +3598,7 @@ test('admin can inspect, diagnose and reload TLS without uploading a key', async
   assert.equal(await page.getByRole('alert').count(), 0)
   status.tls = { enabled: false }
   await page.reload()
-  await tab.click()
+  assert.equal(await picker.inputValue(), 'system')
   await page.getByText('Disabled (HTTP)').waitFor()
   await page.getByText(/TLS_CERT_FILE.*TLS_KEY_FILE.*COOKIE_SECURE=true/).waitFor()
   assert.equal(await reload.count(), 0)
@@ -3482,7 +3606,8 @@ test('admin can inspect, diagnose and reload TLS without uploading a key', async
   role = 'manager'
   await page.reload()
   await page.getByRole('heading', { name: 'Settings', level: 1 }).waitFor()
-  assert.equal(await tab.count(), 0)
+  assert.equal(await picker.locator('option[value="system"]').count(), 0)
+  assert.equal(await picker.inputValue(), 'libraries')
 })
 
 test('two tabs share a login, send concurrent writes and coalesce stale-token recovery', async (t) => {
@@ -5966,8 +6091,8 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
             {
               id: 'main',
               plugin_key: 'test.main',
-              library_id: 'l',
-              name: 'Main only',
+              library_id: null,
+              name: 'Metadata',
               enabled: true,
             },
           ],
@@ -6310,7 +6435,7 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   await other.getByRole('checkbox', { name: 'New shelf', checked: true }).waitFor()
   assert.deepEqual(members.created, ['3'])
   await page.keyboard.press('Escape')
-  // Adding a manageable target from the second library excludes library-scoped configs.
+  // Both plugins are available for a single library and a cross-library selection.
   await check(2).click()
   await menuAction('Run plugin')
   await dialog.getByLabel('Configuration').waitFor()
@@ -6318,6 +6443,7 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   assert.doesNotMatch(await dialog.innerText(), /Run mode|Dry run|Auto-apply changes/i)
   assert.deepEqual(await dialog.locator('select').first().locator('option').allTextContents(), [
     'Tagger',
+    'Metadata',
   ])
   await page.keyboard.press('Escape')
   await check(2).click()
@@ -6329,7 +6455,7 @@ test('gallery search, four layouts, cross-page selection and atomic batch action
   await btn('Start batch', dialog).click()
   assert.ok(!writes.some(([k]) => k === 'POST /plugins/batch'))
   await delay.fill('2.5')
-  assert.equal(await dialog.getByRole('option', { name: 'Main only' }).count(), 1)
+  assert.equal(await dialog.getByRole('option', { name: 'Metadata' }).count(), 1)
   await checkPluginLayout(page)
   await btn('Start batch', dialog).click()
   await dialog.getByText(/Batch job queued/).waitFor()
@@ -7256,7 +7382,7 @@ test('Gallery Display previews, syncs and resets tag color rules across routes',
 
 for (const role of ['user', 'manager', 'admin']) {
   test(`Settings navigation and defaults for ${role}`, async (t) => {
-    const { origin, page } = await setup(t, layoutViewports[0], 'en')
+    const { origin, page } = await setup(t, layoutViewports[1], 'en')
     let prefs = { ...emptyPrefs, reader_settings: { fit: 'original' } }
     const adminRequests = []
     await page.route('**/api/v1/**', (route) => {
@@ -7312,14 +7438,33 @@ for (const role of ['user', 'manager', 'admin']) {
       await nav.getByRole('button', { pressed: true }).textContent(),
       role === 'user' ? tabs[0] : tabs[3],
     )
-    await checkResponsiveLayout(page)
+    const picker = nav.getByRole('combobox', { name: 'Settings' })
+    assert.equal(await picker.count(), 0)
+    await assertNoHorizontalOverflow(page)
+    await page.setViewportSize(layoutViewports[0])
+    await assertNoHorizontalOverflow(page)
     const autoSave = content.getByRole('checkbox', { name: 'Auto-save metadata' })
     if (role !== 'user') {
-      await nav.getByRole('button', { name: tabs[0] }).click()
+      assert.equal(await nav.getByRole('button').count(), 0)
+      assert.deepEqual(
+        await picker.locator('optgroup').evaluateAll((els) => els.map((el) => el.label)),
+        groups,
+      )
+      assert.deepEqual(await picker.locator('option').allTextContents(), tabs)
+      assert.equal(await picker.inputValue(), 'libraries')
+      await picker.selectOption('general')
+      await page.waitForURL(origin + '/settings?tab=general')
       assert.equal(await autoSave.isChecked(), false)
+      await assertNoHorizontalOverflow(page)
+      await page.setViewportSize(layoutViewports[1])
+      assert.equal(await nav.getByRole('button', { pressed: true }).textContent(), tabs[0])
+      await page.getByRole('link', { name: 'Back to library' }).click()
+      await page.waitForURL(catalog)
       if (role === 'manager') assert.deepEqual(adminRequests, [])
       return
     }
+    assert.equal(await picker.count(), 0)
+    assert.deepEqual(await nav.getByRole('button').allTextContents(), tabs)
     await content.getByText('Username: sam').waitFor()
     assert.equal(await autoSave.count(), 0)
     await content.getByLabel('Theme').waitFor()

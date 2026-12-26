@@ -583,7 +583,6 @@ function RunPluginDialog({
                   {configs.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
-                      {archive && ` · ${t(c.library_id ? 'reader.library' : 'categories.global')}`}
                       {archive && c.version && ` · v${c.version}`}
                     </option>
                   ))}

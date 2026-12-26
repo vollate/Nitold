@@ -5,7 +5,6 @@ import type { ReaderPreferences } from '../reader/preferences'
 import { LocaleSwitcher, useI18n } from '../i18n'
 import { ThemeSwitcher } from '../theme'
 import { catalogBack } from '../overview/pages'
-import { Heading } from '../ui'
 import { ArrowLeft } from '../ui/Icons'
 import { ToastRegion } from '../console/shared'
 import { AdminLibraries, ManagerLibraries } from '../console/Libraries'
@@ -90,6 +89,7 @@ export default function Settings({
   const tab =
     visible.flatMap((g) => [...g.tabs]).find((v) => v === requested) ??
     (user.role === 'user' ? 'general' : 'libraries')
+  const selectTab = (tab: string) => setParams({ tab }, { replace: true, state })
   const panels = {
     general: <General user={user} />,
     display: (
@@ -112,34 +112,45 @@ export default function Settings({
   }
   return (
     <main className="shell settings-shell">
-      <Link className="text-link inline-flex items-center gap-1.5" to={catalogBack(state?.back)}>
-        <ArrowLeft size={15} /> {t('console.back')}
-      </Link>
-      <Heading title={t('settings.title')} kicker={t('settings.kicker')}>
-        {t('settings.hint')}
-      </Heading>
+      <header className="settings-heading">
+        <Link className="text-link inline-flex items-center gap-1.5" to={catalogBack(state?.back)}>
+          <ArrowLeft size={15} /> {t('console.back')}
+        </Link>
+        <h1 id="settings-title">{t('settings.title')}</h1>
+      </header>
       <ToastRegion>
-        <div className="settings-layout">
-          <aside className="settings-nav">
-            <nav aria-label={t('settings.title')}>
+        <aside className="settings-nav">
+          {visible.length > 1 && (
+            <select
+              aria-labelledby="settings-title"
+              value={tab}
+              onChange={(e) => selectTab(e.target.value)}
+            >
               {visible.map(({ name, tabs }) => (
-                <section key={name}>
-                  <h2 className="eyebrow">{t(`settings.group.${name}`)}</h2>
+                <optgroup key={name} label={t(`settings.group.${name}`)}>
                   {tabs.map((v) => (
-                    <button
-                      key={v}
-                      aria-pressed={v === tab}
-                      onClick={() => setParams({ tab: v }, { replace: true, state })}
-                    >
+                    <option key={v} value={v}>
                       {t(`settings.tab.${v}`)}
-                    </button>
+                    </option>
                   ))}
-                </section>
+                </optgroup>
               ))}
-            </nav>
-          </aside>
-          <div className="settings-content">{panels[tab]}</div>
-        </div>
+            </select>
+          )}
+          <nav aria-labelledby="settings-title">
+            {visible.map(({ name, tabs }) => (
+              <section key={name}>
+                <h2 className="eyebrow">{t(`settings.group.${name}`)}</h2>
+                {tabs.map((v) => (
+                  <button key={v} aria-pressed={v === tab} onClick={() => selectTab(v)}>
+                    {t(`settings.tab.${v}`)}
+                  </button>
+                ))}
+              </section>
+            ))}
+          </nav>
+        </aside>
+        <div className="settings-content">{panels[tab]}</div>
       </ToastRegion>
     </main>
   )

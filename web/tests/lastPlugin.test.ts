@@ -35,7 +35,7 @@ test('remembered plugin is scoped to the user and storage failures are non-fatal
 
 test('only eligible remembered configurations can be preselected or run without input', () => {
   const first = { id: 'a', enabled: true } as RunnableConfig
-  const last = { id: 'z', enabled: true, library_id: 'lib' } as RunnableConfig
+  const last = { id: 'z', enabled: true, library_id: null } as RunnableConfig
   const targets = [{ library_id: 'lib' }]
   const data: RunnableConfigList = {
     runtime: { enabled: true, available: true },
@@ -60,6 +60,7 @@ test('only eligible remembered configurations can be preselected or run without 
   assert.equal(choices().quick, last)
   for (const invalid of [
     { ...last, enabled: false },
+    { ...last, library_id: 'lib' },
     { ...last, types: ['login'] as RunnableConfig['types'] },
   ]) {
     data.items = [first, invalid]
@@ -68,7 +69,7 @@ test('only eligible remembered configurations can be preselected or run without 
   }
   data.items = [first, last]
   targets.push({ library_id: 'other' })
-  assert.equal(choices().preferred, first)
-  assert.equal(choices().quick, undefined)
+  assert.equal(choices().preferred, last)
+  assert.equal(choices().quick, last)
   assert.equal(choices(first.id).quick, first)
 })

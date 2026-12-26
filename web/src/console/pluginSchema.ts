@@ -1,4 +1,9 @@
-import type { PluginCapabilities, PluginConfigBase } from '../api/types'
+import type {
+  InstalledPlugin,
+  PluginCapabilities,
+  PluginConfig,
+  PluginManifest,
+} from '../api/types'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -96,14 +101,33 @@ export function allDeclaredGrants(c: PluginCapabilities): PluginCapabilities {
   return grants
 }
 
-// Only pass compatible provider configs here; prefer the closest enabled scope.
-export function preferredLogin(configs: PluginConfigBase[], scope: string) {
-  return (
-    (
-      configs.find((c) => c.enabled && (c.library_id ?? '') === scope) ??
-      configs.find((c) => c.enabled)
-    )?.id ?? ''
-  )
+// Show a single opt-in when only one compatible global login exists.
+export function loginProviders(
+  manifest: PluginManifest,
+  plugins: InstalledPlugin[],
+  configs: PluginConfig[],
+) {
+  if (manifest.types.includes('login') || !(manifest.loginFrom || manifest.secretBindings?.length))
+    return []
+  return plugins.flatMap((p) => {
+    if (
+      !p.manifest.types.includes('login') ||
+      (manifest.loginFrom && manifest.loginFrom !== p.plugin_key)
+    )
+      return []
+    const login = configs.find((c) => c.plugin_id === p.id && c.library_id == null)
+    return login
+      ? [
+          {
+            id: login.id,
+            key: p.plugin_key,
+            name: p.manifest.name,
+            enabled: login.enabled,
+            version: p.version,
+          },
+        ]
+      : []
+  })
 }
 
 export function secretFieldSpec(property: unknown) {
